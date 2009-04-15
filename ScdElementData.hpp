@@ -17,7 +17,7 @@
 #define SCD_ELEMENT_DATA_HPP
 
 //
-// Class: ScdElementSeq
+// Class: ScdElementData
 //
 // Purpose: represent a rectangular element of mesh
 //
