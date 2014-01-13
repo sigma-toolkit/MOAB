@@ -108,7 +108,7 @@ void test_locator(SpatialLocator *sl)
   box_del = box.bMax - box.bMin;
 
   double denom = 1.0 / (double)RAND_MAX;
-  bool is_in;
+  int is_in;
   EntityHandle ent;
   for (int i = 0; i < npoints; i++) {    
       // generate a small number of random point to test
