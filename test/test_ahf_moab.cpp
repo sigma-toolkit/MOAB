@@ -34,7 +34,7 @@ void ahf_test()
   error = mbImpl->get_entities_by_dimension( 0, 3, cells);
 
   // Create an ahf instance
-  HalfFacetRep ahf(mbImpl);
+  HalfFacetRep ahf(&moab);
 
   // Call the initialize function which creates the maps for each dimension
   ahf.initialize();
@@ -47,7 +47,7 @@ void ahf_test()
   //IQ1: For every vertex, obtain incident edges
   for (Range::iterator i = verts.begin(); i != verts.end(); ++i) {
     adjents.clear();
-    error = ahf.get_upward_incidences( *i, 1, adjents);
+    error = ahf.get_up_adjacencies( *i, 1, adjents);
     CHECK_ERR(error);
     mbents.clear();
     error = mbImpl->get_adjacencies( &*i, 1, 1, false, mbents );
@@ -82,7 +82,7 @@ void ahf_test()
   //IQ2: For every edge, obtain incident faces
   for (Range::iterator i = edges.begin(); i != edges.end(); ++i) {
     adjents.clear();
-    error = ahf.get_upward_incidences( *i, 2, adjents);
+    error = ahf.get_up_adjacencies( *i, 2, adjents);
     CHECK_ERR(error);
     mbents.clear();
     error = mbImpl->get_adjacencies( &*i, 1, 2, false, mbents);
@@ -117,7 +117,7 @@ void ahf_test()
   // IQ 31: For every edge, obtain incident cells
   for (Range::iterator i = edges.begin(); i != edges.end(); ++i) {
     adjents.clear();
-    error = ahf.get_upward_incidences( *i, 3, adjents);
+    error = ahf.get_up_adjacencies( *i, 3, adjents);
     CHECK_ERR(error);
     mbents.clear();
     error = mbImpl->get_adjacencies(&*i, 1, 3, false, mbents);
@@ -134,7 +134,7 @@ void ahf_test()
   //IQ32: For every face, obtain incident cells
   for (Range::iterator i = faces.begin(); i != faces.end(); ++i) {
     adjents.clear();
-    error = ahf.get_upward_incidences( *i, 3, adjents);
+    error = ahf.get_up_adjacencies( *i, 3, adjents);
     CHECK_ERR(error);
     mbents.clear();
     error = mbImpl->get_adjacencies(&*i, 1, 3, false, mbents);
@@ -165,7 +165,7 @@ void ahf_test()
     CHECK(!mbents.size());
   }
 
-  ahf.deinitialize();
+  //ahf.deinitialize();
 
 }
 
