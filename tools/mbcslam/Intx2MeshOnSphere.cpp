@@ -7,7 +7,6 @@
 #include "Intx2MeshOnSphere.hpp"
 #include "moab/GeomUtil.hpp"
 #include "MBTagConventions.hpp"
-#include <queue>
 #ifdef USE_MPI
 #include "moab/ParallelComm.hpp"
 #endif
