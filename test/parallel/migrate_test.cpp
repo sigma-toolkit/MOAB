@@ -154,6 +154,7 @@ ErrorCode migrate(const char*filename, const char * outfile)
     CHECKRC(ierr, "can't register app2 ")
   }
 
+  int method = 0; // trivial partition for sending
   if (comm1 != MPI_COMM_NULL) {
 
       std::string   readopts("PARALLEL=READ_PART;PARTITION=PARALLEL_PARTITION;PARALLEL_RESOLVE_SHARED_ENTS");
@@ -162,12 +163,12 @@ ErrorCode migrate(const char*filename, const char * outfile)
 
       ierr = iMOAB_LoadMesh(pid1, filen.c_str(), readopts.c_str(), &nghlay, filen.length(), strlen(readopts.c_str()) );
       CHECKRC(ierr, "can't load mesh ")
-      ierr = iMOAB_SendMesh(pid1, &jcomm, &group2, &compid2); // send to component 2
+      ierr = iMOAB_SendMesh(pid1, &jcomm, &group2, &compid2, &method); // send to component 2
       CHECKRC(ierr, "cannot send elements" )
   }
 
   if (comm2 != MPI_COMM_NULL) {
-     ierr = iMOAB_ReceiveMesh(pid2, &jcomm, &group1, &compid1); // receive from component 1
+     ierr = iMOAB_ReceiveMesh(pid2, &jcomm, &group1, &compid1, &method); // receive from component 1
      CHECKRC(ierr, "cannot receive elements")
      std::string wopts;
      wopts   = "PARALLEL=WRITE_PART;";
