@@ -1,5 +1,5 @@
 /*
- * This imoab_read_map test will simulate coupling between 2 components
+ * This imoab_map2 test will simulate coupling between 2 components
  * 2 meshes will be loaded from 2 files (src, tgt), and one map file
  * after the map is read, in parallel, on coupler pes, with distributed rows, the
  * coupler meshes for source and target will be generated, in a migration step,
