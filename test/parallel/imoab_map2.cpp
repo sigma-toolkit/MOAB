@@ -1,5 +1,5 @@
 /*
- * This imoab_read_map test will simulate coupling between 2 components
+ * This imoab_map2 test will simulate coupling between 2 components
  * 2 meshes will be loaded from 2 files (src, tgt), and one map file
  * after the map is read, in parallel, on coupler pes, with distributed rows, the
  * coupler meshes for source and target will be generated, in a migration step,
@@ -220,8 +220,11 @@ int main( int argc, char* argv[] )
 
     if( couComm != MPI_COMM_NULL )
     {
-
-        ierr = iMOAB_LoadMappingWeightsFromFile( cplAtmOcnPID, intx_from_file_identifier.c_str(), mapFilename.c_str() );
+        int dummyCpl = -1;
+        int dummy_rowcol = -1;
+        int dummyType = 0;
+        ierr = iMOAB_LoadMappingWeightsFromFile( cplAtmOcnPID, &dummyCpl, &dummy_rowcol, &dummyType,
+              intx_from_file_identifier.c_str(), mapFilename.c_str() );
         CHECKIERR( ierr, "failed to load map file from disk" );
     }
 
