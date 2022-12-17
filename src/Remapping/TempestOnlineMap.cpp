@@ -2451,58 +2451,75 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
 
     MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeights" ) );
 
-    // The tag data is np*np*n_el_src
-    if( sents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
-                        "Getting local tag data failed" );
-
-    // Compute the application of weights on the suorce solution data and store it in the
-    // destination solution vector data Optionally, can also perform the transpose application of
-    // the weight matrix. Set the 3rd argument to true if this is needed
-    MB_CHK_SET_ERR( this->ApplyWeights( solSTagVals, solTTagVals, transpose ),
-                    "Applying remap operator onto source vector data failed" );
-
-    // The tag data is np*np*n_el_dest
-    if( tents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                        "Setting target tag data failed" );
-
-    if( caasType != CAAS_NONE )
+    if( !transpose )
     {
-        std::string tgtSolutionTagName;
-        MB_CHK_SET_ERR( m_interface->tag_get_name( tgtSolutionTag, tgtSolutionTagName ), "Getting tag name failed" );
+        // The tag data is np*np*n_el_src
+        if( sents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
+                            "Getting local tag data failed" );
 
-        // Perform CAAS iterations iteratively until convergence
-        constexpr int nmax_caas_iterations = 10;
-        double mismatch                    = 1.0;
-        int caasIteration                  = 0;
-        double initialMismatch             = 0.0;
-        while( ( fabs( mismatch / initialMismatch ) > 1e-15 && fabs( mismatch ) > 1e-15 ) &&
-               caasIteration++ < nmax_caas_iterations )  // iterate until convergence or a maximum of 5 iterations
+        // Compute the application of weights on the suorce solution data and store it in the
+        // destination solution vector data
+        MB_CHK_SET_ERR( this->ApplyWeights( solSTagVals, solTTagVals, transpose ),
+                        "Applying remap operator onto source vector data failed" );
+
+        // The tag data is np*np*n_el_dest
+        if( tents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                            "Setting target tag data failed" );
+
+        if( caasType != CAAS_NONE )
         {
-            double dMassDiffPostGlobal;
-            std::pair< double, double > mDefect =
-                this->ApplyBoundsLimiting( solSTagVals, solTTagVals, caasType, caasIteration, mismatch );
-#ifdef MOAB_HAVE_MPI
-            double dMassDiffPost = mDefect.second;
-            MPI_Allreduce( &dMassDiffPost, &dMassDiffPostGlobal, 1, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
-#else
-            dMassDiffPostGlobal = mDefect.second;
-#endif
-            if( caasIteration == 1 ) initialMismatch = mDefect.first;
-            if( m_remapper->verbose && is_root )
-            {
-                printf( "Field {%s} -> CAAS iteration: %d, mass defect: %3.4e, post-CAAS: %3.4e\n",
-                        tgtSolutionTagName.c_str(), caasIteration, mDefect.first, dMassDiffPostGlobal );
-            }
-            mismatch = dMassDiffPostGlobal;
+            std::string tgtSolutionTagName;
+            MB_CHK_SET_ERR( m_interface->tag_get_name( tgtSolutionTag, tgtSolutionTagName ), "Getting tag name failed" );
 
-            // The tag data is np*np*n_el_dest
-            if( tents.size() )
-                MB_CHK_SET_ERR(
-                    m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                    "Setting local tag data failed" );
+            // Perform CAAS iterations iteratively until convergence
+            constexpr int nmax_caas_iterations = 10;
+            double mismatch                    = 1.0;
+            int caasIteration                  = 0;
+            double initialMismatch             = 0.0;
+            while( ( fabs( mismatch / initialMismatch ) > 1e-15 && fabs( mismatch ) > 1e-15 ) &&
+                   caasIteration++ < nmax_caas_iterations )  // iterate until convergence or a maximum of 5 iterations
+            {
+                double dMassDiffPostGlobal;
+                std::pair< double, double > mDefect =
+                    this->ApplyBoundsLimiting( solSTagVals, solTTagVals, caasType, caasIteration, mismatch );
+#ifdef MOAB_HAVE_MPI
+                double dMassDiffPost = mDefect.second;
+                MPI_Allreduce( &dMassDiffPost, &dMassDiffPostGlobal, 1, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
+#else
+                dMassDiffPostGlobal = mDefect.second;
+#endif
+                if( caasIteration == 1 ) initialMismatch = mDefect.first;
+                if( m_remapper->verbose && is_root )
+                {
+                    printf( "Field {%s} -> CAAS iteration: %d, mass defect: %3.4e, post-CAAS: %3.4e\n",
+                            tgtSolutionTagName.c_str(), caasIteration, mDefect.first, dMassDiffPostGlobal );
+                }
+                mismatch = dMassDiffPostGlobal;
+
+                // The tag data is np*np*n_el_dest
+                if( tents.size() )
+                    MB_CHK_SET_ERR(
+                        m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting local tag data failed" );
+            }
         }
+    }
+    else
+    {
+        // Transpose (adjoint) application: read the target field, apply the transpose of the
+        // weight matrix and write the result back onto the source field.
+        if( tents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_get_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                            "Getting local tag data failed" );
+
+        MB_CHK_SET_ERR( this->ApplyWeights( solTTagVals, solSTagVals, transpose ),
+                        "Applying transpose remap operator onto target vector data failed" );
+
+        if( sents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
+                            "Setting source tag data failed" );
     }
 
     return moab::MB_SUCCESS;
