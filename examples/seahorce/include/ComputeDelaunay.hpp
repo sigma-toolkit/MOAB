@@ -5,13 +5,9 @@
 #include "tetgen.h"  // Defined tetgenio, tetrahedralize().
 #include "ComputeNN.hpp"
 #include <Eigen/Dense>
+#include "moab/Matrix3.hpp"
 
-// moab::ErrorCode ComputeDelaunayInterpolant( std::vector< double >& xyzd,
-//                                             std::vector< double >& fd,
-//                                             std::vector< double >& xyzi,
-//                                             std::vector< double >& fi );
-
-constexpr double mpas_radius = 6371220.0;
+constexpr double mpas_radius = 63712200.0;
 
 moab::ErrorCode SetupDelaunayInterpolant( RuntimeContext& context, std::vector< double >& xyzd )
 {
@@ -72,19 +68,43 @@ moab::ErrorCode SetupDelaunayInterpolant( RuntimeContext& context, std::vector< 
 
     context.dual_mpas_tetrahedron =
         Eigen::Map< Eigen::Matrix< int, Eigen::Dynamic, 4 > >( out.tetrahedronlist, ntetrahedrons, 4 );
-    context.dual_mpas_tetrahedron_centroids = std::vector< double >( ntetrahedrons, 0.0 );
+    std::vector< double > tetcentroids( ntetrahedrons, 0.0 );
+// #pragma omp parallel for shared( tetcentroids, xyzd )
     for( auto index = 0; index < ntetrahedrons; index++ )
     {
         const int offset = index * 3;
         for( auto eindex = 0; eindex < 4; eindex++ )
         {
             for( auto cindex = 0; cindex < 3; cindex++ )
-                context.dual_mpas_tetrahedron_centroids[offset + cindex] +=
+                tetcentroids[offset + cindex] +=
                     xyzd[context.dual_mpas_tetrahedron( index, eindex ) * 3 + cindex];
         }
         for( auto cindex = 0; cindex < 3; cindex++ )
-            context.dual_mpas_tetrahedron_centroids[offset + cindex] /= 4;  // centroid of the tetrahedron
+            tetcentroids[offset + cindex] /= 4;  // centroid of the tetrahedron
+        tetcentroids[offset + 2] /= mpas_radius;
+        // std::cout << "Tetrahedron: " << index << " Coordinates: " << tetcentroids[offset] << ", "
+        //           << tetcentroids[offset + 1] << ", " << tetcentroids[offset + 2] << std::endl;
     }
+    context.dual_mpas_tetrahedron_centroids = tetcentroids;
+
+    context.vertex_to_element = Eigen::Matrix< int, Eigen::Dynamic, Eigen::Dynamic >( nvertices, 128 );
+    context.vertex_to_element.setZero();
+    // Store vertex to element adjacency list
+    for( auto ie = 0; ie < ntetrahedrons; ++ie )
+    {
+        for( auto ic = 0; ic < 4; ic++ )
+        {
+            const int iv                              = context.dual_mpas_tetrahedron( ie, ic );
+            const int size                            = context.vertex_to_element( iv, 0 );
+            context.vertex_to_element( iv, size + 1 ) = ie;
+            context.vertex_to_element( iv, 0 )        = size + 1;
+        }
+    }
+
+    for( auto ie = 0; ie < nvertices; ++ie )
+        std::cout << "Vertex: " << ie << ",  nAdjacentelements: " << context.vertex_to_element( ie, 0 ) << std::endl;
+
+    std::cin.get();
     // context.dual_mpas_tetrahedron_centroids = std::vector< double >( ntetrahedrons, 0.0 );
     // for( auto index = 0; index < ntetrahedrons; index++ )
     // {
@@ -110,6 +130,7 @@ moab::ErrorCode SetupDelaunayInterpolant( RuntimeContext& context, std::vector< 
 typedef Eigen::Matrix< double, 3, 1 > Vec3d;
 typedef Eigen::Matrix< double, 4, 1 > Vec4d;
 typedef Eigen::Matrix< int, 4, 1 > Vec4i;
+typedef Eigen::Matrix< int, Eigen::Dynamic, 1 > VecXi;
 typedef Eigen::Matrix< double, 3, 3 > Mat3d;
 
 /// @brief Compute the barycentric coordinates of a tetrahedron in physical space
@@ -117,7 +138,7 @@ typedef Eigen::Matrix< double, 3, 3 > Mat3d;
 /// @param point Point for which barycentric coordinates are to be evaluated
 /// @param bcoords Barycentric coordinates to be returned
 /// @return True if point inside tetrahedron; False otherwise
-bool tetrahedron_barycentric( const double vcoords[12], const double point[3], Vec4d& bcoords )
+static bool tetrahedron_barycentric( const double vcoords[12], const double point[3], Vec4d& bcoords )
 {
     Eigen::Map< const Vec3d > a( vcoords ), b( vcoords + 3 ), c( vcoords + 6 ), d( vcoords + 9 ), p( point );
 
@@ -129,12 +150,14 @@ bool tetrahedron_barycentric( const double vcoords[12], const double point[3], V
     bcoords.setZero();
 
     // Barycentric coordinates
-    Eigen::ColPivHouseholderQR< Mat3d > dec( LHS );
-    bcoords.head( 3 ) = dec.solve( RHS );
+    // Eigen::ColPivHouseholderQR< Mat3d > dec( LHS );
+    // bcoords.head( 3 ) = dec.solve( RHS );
+    bcoords.head( 3 ) = LHS.inverse() * RHS;
     bcoords( 3 )      = 1.0 - bcoords( 0 ) - bcoords( 1 ) - bcoords( 2 );
 
     // ensure that all barycentric coordinates are positive to
     // indicate point \p is inside the tetrahedron
+    // std::cout << "Query: " << "point: " << p.transpose() << ", Barycentric coords: " << bcoords << std::endl;
     return !( ( bcoords.array() < 0 ).any() );
 }
 
@@ -155,11 +178,23 @@ moab::ErrorCode ComputeDelaunayInterpolant( RuntimeContext& context,
     // moab::Range& tetrahedrons = context.mpas3d_dual_elems;
     // std::vector< double > tet_xyz( tetrahedrons.size() * 3 );
     // runchk( context.moab_interface->get_coords( tetrahedrons, tet_xyz.data() ) );
-    PC3D< double > cloud( context.dual_mpas_tetrahedron_centroids );
+
+    std::vector< double > xyzld( xyzd );
+    for( size_t in = 0; in < ni; in++ )
+        xyzld[3 * in + 2] /= mpas_radius;
+    // PC3D< double > cloud( context.dual_mpas_tetrahedron_centroids );
+    PC3D< double > cloud( xyzld );
     KdTree tree( 3 /*dim*/, cloud, { 10 /* max leaf */ } );
+
+    KdTree::BoundingBox bbox_src;
+    tree.computeBoundingBox( bbox_src );
+    printf( "Source bounding boxes: (%f, %f), (%f, %f), (%3.10e, %3.10e)\n", bbox_src[0].low, bbox_src[0].high, bbox_src[1].low,
+            bbox_src[1].high, bbox_src[2].low, bbox_src[2].high );
+    std::cin.get();
 
     const size_t num_results = 3;
     nanoflann::KNNResultSet< double > resultSet( num_results );
+    int num_not_found = 0;
     for( size_t index = 0; index < ni; index++ )
     {
         // double* query_pt = &xyzi[index * 3];
@@ -179,6 +214,7 @@ moab::ErrorCode ComputeDelaunayInterpolant( RuntimeContext& context,
             // Perform the natural interpolation on the element
             size_t element_index = srcindx[jindex];
 
+#ifdef USE_DUAL_TETS
             Vec4i connectivity = context.dual_mpas_tetrahedron( element_index, Eigen::all );
             // int nnodes;
             // runchk( context.moab_interface->get_connectivity( element, connectivity, nnodes, true ) );
@@ -190,8 +226,10 @@ moab::ErrorCode ComputeDelaunayInterpolant( RuntimeContext& context,
             std::copy( xyzd.data() + connectivity( 2 ) * 3, xyzd.data() + connectivity( 2 ) * 3 + 3, vcoords + 6 );
             std::copy( xyzd.data() + connectivity( 3 ) * 3, xyzd.data() + connectivity( 3 ) * 3 + 3, vcoords + 9 );
             // runchk( context.moab_interface->get_coords( connectivity, nnodes, vcoords ) );
-            for( auto ic = 0; ic < 4; ++ic )
-                vcoords[ic * 3 + 2] /= mpas_radius;
+            vcoords[2] /= mpas_radius;
+            vcoords[5] /= mpas_radius;
+            vcoords[8] /= mpas_radius;
+            vcoords[11] /= mpas_radius;
 
             Vec4d bcoords;
             if( tetrahedron_barycentric( vcoords, query_pt, bcoords ) )
@@ -213,18 +251,59 @@ moab::ErrorCode ComputeDelaunayInterpolant( RuntimeContext& context,
                     minindex = srcindx[jindex];
                 }
             }
+#else
+            VecXi v2e =
+                context.vertex_to_element( element_index, Eigen::all );//.head( context.vertex_to_element( element_index, 0 ) + 1 );
+
+            printf( "%d: Found nearest vertex with element adjacencies: %d\n ", element_index, v2e( 0 ) );
+
+            for (int it = 1; it < v2e(0)+1; ++it)
+            {
+                Vec4i connectivity = context.dual_mpas_tetrahedron( v2e( it ), Eigen::all );
+                // int nnodes;
+                // runchk( context.moab_interface->get_connectivity( element, connectivity, nnodes, true ) );
+                // assert( nnodes == 4 ); // we are expecting only tetrahedrons
+
+                double vcoords[12];
+                std::copy( xyzld.data() + connectivity( 0 ) * 3, xyzld.data() + connectivity( 0 ) * 3 + 3, vcoords );
+                std::copy( xyzld.data() + connectivity( 1 ) * 3, xyzld.data() + connectivity( 1 ) * 3 + 3, vcoords + 3 );
+                std::copy( xyzld.data() + connectivity( 2 ) * 3, xyzld.data() + connectivity( 2 ) * 3 + 3, vcoords + 6 );
+                std::copy( xyzld.data() + connectivity( 3 ) * 3, xyzld.data() + connectivity( 3 ) * 3 + 3, vcoords + 9 );
+                // runchk( context.moab_interface->get_coords( connectivity, nnodes, vcoords ) );
+
+                Vec4d bcoords;
+                if( tetrahedron_barycentric( vcoords, query_pt, bcoords ) )
+                {
+                    // std::cout << "Query: " << "Connectivity: " << connectivity << ", Barycentric coords: " << bcoords << std::endl;
+                    fi[index] = 0.0;
+                    for( auto ic = 0; ic < 4; ++ic )
+                    {
+                        fi[index] += fd[connectivity( ic )] * bcoords( ic );
+                    }
+                    found = true;
+                    break;
+                }
+            }
+
+            if( found ) break;
+#endif
         }
         // assert( found );
         if( !found )
         {
-            std::cout << "Query point: (" << query_pt[0] << ", " << query_pt[1] << ", " << query_pt[2]
-                      << ") not found in the domain" << std::endl;
+            // std::cout << "Query point: (" << query_pt[0] << ", " << query_pt[1] << ", " << query_pt[2]
+            //           << ") not found in the domain; mindist = " << mindist << ", minindex = " << minindex << std::endl;
+
+            // std::cin.get();
             Vec4i connectivity = context.dual_mpas_tetrahedron( minindex, Eigen::all );
             fi[index]          = 1.0 / 4 *
                         ( fd[connectivity( 0 )] + fd[connectivity( 1 )] + fd[connectivity( 2 )] +
                           fd[connectivity( 3 )] );  // assign value of first vertex (extrapolant); this is arbitrary
+            num_not_found++;
         }
     }
+
+    printf( "Number of query points not found = %d/%d\n", num_not_found,  ni );
 
     return moab::MB_SUCCESS;
 }
