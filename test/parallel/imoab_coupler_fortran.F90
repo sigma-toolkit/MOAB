@@ -56,6 +56,7 @@ program imoab_coupler_fortran
    integer :: cplAtmOcnPID ! intx pid
    integer :: nghlay, partScheme, context_id
    integer :: fNoBubble, fMonotoneTypeID, fVolumetric, fNoConserve, fValidate, fInverseDistanceMap
+   integer :: filter_type
 
    integer, dimension(2) ::  tagIndex
    integer, dimension (2) :: tagTypes!  { DENSE_DOUBLE, DENSE_DOUBLE }
@@ -69,8 +70,6 @@ program imoab_coupler_fortran
    character(:), allocatable :: concat_fieldname, concat_fieldnameT, outputFileOcn
    integer :: tagIndexIn2 ! not really needed
    integer :: dummyCpl, dummyRC, dummyType
-   real*8  :: boxeps
-   integer :: gnomonic
 
    cmpatm = 5
    cplatm = 6
@@ -219,6 +218,7 @@ program imoab_coupler_fortran
    fNoConserve = 0
    fValidate = 0
    fInverseDistanceMap = 0
+   filter_type = 0
 
    if (cplComm .NE. MPI_COMM_NULL) then
 
@@ -319,17 +319,18 @@ program imoab_coupler_fortran
    end if
    if (cplComm .ne. MPI_COMM_NULL) then
 
-      outputFileOcn = "AtmOnCplF.h5m"//C_NULL_CHAR
+      outputFileOcn = "AtmOnCplF2.h5m"//C_NULL_CHAR
       fileWriteOptions = 'PARALLEL=WRITE_PART'//C_NULL_CHAR
       ierr = iMOAB_WriteMesh(cplAtmPID, outputFileOcn, fileWriteOptions)
-      call errorout(ierr, 'could not write AtmOnCpl.h5m to disk')
+      call errorout(ierr, 'could not write AtmOnCpl2.h5m to disk')
 
    end if
    if (cplComm .ne. MPI_COMM_NULL) then
 
       ! We have the remapping weights now. Let us apply the weights onto the tag we defined
       ! on the source mesh and get the projection on the target mesh
-      ierr = iMOAB_ApplyScalarProjectionWeights(cplAtmOcnPID, weights_identifier1, concat_fieldname, &
+      ierr = iMOAB_ApplyScalarProjectionWeights(cplAtmOcnPID, filter_type, weights_identifier1, &
+                                                concat_fieldname, &
                                                 concat_fieldnameT)
       call errorout(ierr, 'failed to compute projection weight application')
 
@@ -372,13 +373,13 @@ program imoab_coupler_fortran
 
    if (ocnComm .ne. MPI_COMM_NULL) then
 
-      outputFileOcn = "OcnWithProjF.h5m"//C_NULL_CHAR
+      outputFileOcn = "OcnWithProjF2.h5m"//C_NULL_CHAR
       fileWriteOptions = 'PARALLEL=WRITE_PART'//C_NULL_CHAR
       if (my_id .eq. 0) then
          print *, ' Writing ocean mesh file with projected solution to disk: ', outputFileOcn
       end if
       ierr = iMOAB_WriteMesh(cmpOcnPID, outputFileOcn, fileWriteOptions)
-      call errorout(ierr, 'could not write OcnWithProjF.h5m to disk')
+      call errorout(ierr, 'could not write OcnWithProjF2.h5m to disk')
 
    end if
 
