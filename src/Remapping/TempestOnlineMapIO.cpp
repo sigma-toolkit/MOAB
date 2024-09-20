@@ -1099,6 +1099,19 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 
         ERR_MBNC( mbnc_enddef( ncid ), "enddef" );
 
+        // Now that we are ready to write the data to disk, transform the row/col indices back
+        // to the original global IDs in case the entities were renumbered internally
+        // (TempestRemapper::renumber_entity_space)
+        {
+            const bool source_renumbered = m_remapper->source_renumbered;
+            const bool target_renumbered = m_remapper->target_renumbered;
+            for( int innz = 0; innz < nS; ++innz )
+            {
+                if( target_renumbered ) vecRow[innz] = m_remapper->ngid_to_ogid_tgt[vecRow[innz]];
+                if( source_renumbered ) vecCol[innz] = m_remapper->ngid_to_ogid_src[vecCol[innz]];
+            }
+        }
+
         // ---- collective data writes (every rank participates) ----
         size_t sA = (size_t)offbuf[0], cA = (size_t)nA;
         size_t sB = (size_t)offbuf[1], cB = (size_t)nB;

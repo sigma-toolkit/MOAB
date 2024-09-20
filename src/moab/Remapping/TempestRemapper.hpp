@@ -611,6 +611,8 @@ class TempestRemapper : public Remapper
      */
     static const bool verbose = true;
 
+    bool source_renumbered, target_renumbered;
+
   private:
     /**
      * @brief Convert all MOAB meshes to TempestRemap format.
@@ -741,6 +743,8 @@ class TempestRemapper : public Remapper
     // Forwarded to Intx2Mesh in ConstructCoveringSet; see SetIntersectionTolerances().
     double m_sliver_area_tol     = Intx2Mesh::DEFAULT_SLIVER_AREA_TOL;
     double m_vertex_collapse_tol = Intx2Mesh::DEFAULT_VERTEX_COLLAPSE_TOL;
+
+    std::map< int, int > ngid_to_ogid_src, ngid_to_ogid_tgt;
 
     bool rrmgrids       = false;
     bool is_parallel    = false;
