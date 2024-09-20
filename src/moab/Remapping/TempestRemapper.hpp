@@ -567,6 +567,18 @@ class TempestRemapper : public Remapper
     ErrorCode GetGridCenters( Remapper::IntersectionContext ctx, std::vector< double >& lon,
                               std::vector< double >& lat );
 
+    /**
+     * @brief Renumber the entities of the given context
+     *
+     * Copies the current GLOBAL_ID of the context's cells and vertices into GLOBAL_ID_ORIGINAL
+     * and assigns fresh contiguous global IDs, so maps can be computed on completely disjoint,
+     * culled or clipped meshes.
+     *
+     * @param ctx Intersection context
+     * @return ErrorCode indicating the status of the operation
+     */
+    moab::ErrorCode renumber_entity_space( Remapper::IntersectionContext ctx );
+
   public:  // public members
     /**
      * @brief Flag indicating whether the workflow is in offline mode.

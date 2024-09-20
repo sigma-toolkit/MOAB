@@ -2156,6 +2156,13 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
 
     if( ctx.computeWeights )
     {
+        // Renumber source and target entities (original IDs kept in GLOBAL_ID_ORIGINAL) so maps
+        // can be computed on completely disjoint, culled or clipped meshes
+        MB_CHK_SET_ERR( remapper.renumber_entity_space( Remapper::SourceMesh ),
+                        "Failed to renumber MOAB Source mesh" );
+        MB_CHK_SET_ERR( remapper.renumber_entity_space( Remapper::TargetMesh ),
+                        "Failed to renumber MOAB Target mesh" );
+
         // Convert MOAB to TempestRemap meshes
         MB_CHK_SET_ERR( remapper.ConvertMeshToTempest( Remapper::SourceMesh ),
                         "Failed to convert MOAB Source mesh to TempestRemap mesh" );
