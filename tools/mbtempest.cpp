@@ -1937,9 +1937,9 @@ int main( int argc, char* argv[] )
                 moab::Tag tgtProjectedFunctionMBA;
                 moab::EntityHandle meshset_source = remapper.GetMeshSet( moab::Remapper::CoveringMesh );
                 moab::EntityHandle meshset_target = remapper.GetMeshSet( moab::Remapper::TargetMesh );
-                MB_CHK_ERR( compute_mba_set< 2 >( mbCore, remapper, meshset_source, meshset_target,
+                MB_CHK_ERR( compute_mba_set< 3 >( mbCore, remapper, meshset_source, meshset_target,
                                                    srcAnalyticalFunction, "ProjectedSolnTgtMBA",
-                                                   tgtProjectedFunctionMBA, true /* bool normalize */ ) );
+                                                   tgtProjectedFunctionMBA, false /* bool normalize */ ) );
 
                 std::map< std::string, double > errMetricsMBA;
                 MB_CHK_ERR( weightMap->ComputeMetrics( moab::Remapper::TargetMesh, tgtAnalyticalFunction,
