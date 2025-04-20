@@ -1,15 +1,10 @@
 /*
  * This imoab_map_target test will simulate coupling between 2 components
  * 2 meshes will be loaded from 2 files (src, tgt), and one map file
- * the target mesh is migrated to coupler with a partitioning method
- * after the map is read, in parallel, on coupler pes, with row ownership from
- * target mesh, the
- * coupler meshes for source will be generated, in a migration step,
- * from source to coverage mesh mesh on coupler. During this migration, par comm graph
- *  will be established between source and coupler, which will assist
- *  in field transfer from source to coupler; the original migrate
- *  will be used for target mesh from coupler to target component
- *
+ * the coverage source mesh is migrated to coupler after map read by row
+ *  During this migration, par comm graph is computed between source and
+ *  source coverage.  Will assist
+ *  in field transfer from source to coupler;
  */
 
 #include "moab/Core.hpp"
