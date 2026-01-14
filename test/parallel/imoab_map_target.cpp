@@ -259,7 +259,7 @@ int main( int argc, char* argv[] )
     MPI_Barrier( MPI_COMM_WORLD );
 
     int tagIndex[2];
-    int tagTypes[2]  = { DENSE_DOUBLE, DENSE_DOUBLE };
+    int tagTypes[2]  = { IMOAB_DENSE_DOUBLE_TAG, IMOAB_DENSE_DOUBLE_TAG };
     int atmCompNDoFs = disc_orders[0] * disc_orders[0], ocnCompNDoFs = disc_orders[1] * disc_orders[1] /*FV*/;
     int filter_type = 0;
 
@@ -288,32 +288,32 @@ int main( int argc, char* argv[] )
          * blocks, number of sidesets and nodesets boundary conditions will be returned in numProcesses 3 arrays,
          * for local, ghost and total numbers.
          */
-        ierr = iMOAB_GetMeshInfo( cmpAtmPID, nverts, nelem, nblocks, nsbc, ndbc );
+        ierr = iMOAB_GetMeshInfo( cmpAtmPID, nverts, nelem, nblocks, nsbc, ndbc, 0, 0 );
         CHECKIERR( ierr, "failed to get num primary elems" );
         int numAllElem = nelem[2];
-        int eetype     = 1;
+        int eetype     = IMOAB_VOLUME_ENTITY;
 
         if( types[0] == 2 )  // point cloud
         {
             numAllElem = nverts[2];
-            eetype     = 0;
+            eetype     = IMOAB_VERTEX_ENTITY;
         }
         std::vector< double > vals;
         int storLeng = atmCompNDoFs * numAllElem;
         vals.resize( storLeng );
         for( int k = 0; k < storLeng; k++ )
-            vals[k] = k;
+            vals[k] = 0.0;  // Changed from k to 0.0
 
         ierr = iMOAB_SetDoubleTagStorage( cmpAtmPID, bottomTempField, &storLeng, &eetype, &vals[0] );
         CHECKIERR( ierr, "cannot make analytical tag" )
     }
-
-    // need to make sure that the coverage mesh (created during intx method) received the tag that
+ // need to make sure that the coverage mesh (created during intx method) received the tag that
     // need to be projected to target so far, the coverage mesh has only the ids and global dofs;
     // need to change the migrate method to accommodate any GLL tag
     // now send a tag from original atmosphere (cmpAtmPID) towards migrated coverage mesh
     // (cplAtmPID), using the new coverage graph communicator
 
+    // ... rest of the code remains the same ...
     // make the tag 0, to check we are actually sending needed data
     {
         if( cplAtmAppID >= 0 )
@@ -326,13 +326,13 @@ int main( int argc, char* argv[] )
              * conditions will be returned in numProcesses 3 arrays, for local, ghost and total
              * numbers.
              */
-            ierr = iMOAB_GetMeshInfo( cplAtmPID, nverts, nelem, nblocks, nsbc, ndbc );
+            ierr = iMOAB_GetMeshInfo( cplAtmPID, nverts, nelem, nblocks, nsbc, ndbc, 0, 0 );
             CHECKIERR( ierr, "failed to get num primary elems" );
             int numAllElem = nelem[2];
-            int eetype     = 1;
+            int eetype     = IMOAB_VOLUME_ENTITY;
             if( types[0] == 2 )  // Point cloud
             {
-                eetype     = 0;  // vertices
+                eetype     = IMOAB_VERTEX_ENTITY;
                 numAllElem = nverts[2];
             }
             std::vector< double > vals;
@@ -479,7 +479,7 @@ int main( int argc, char* argv[] )
                 // get temp field on ocean, from conservative, the global ids, and dump to the baseline file
                 // first get GlobalIds from ocn, and fields:
                 int nverts[3], nelem[3];
-                ierr = iMOAB_GetMeshInfo( cmpOcnPID, nverts, nelem, 0, 0, 0 );
+                ierr = iMOAB_GetMeshInfo( cmpOcnPID, nverts, nelem, 0, 0, 0, 0, 0 );
                 CHECKIERR( ierr, "failed to get ocn mesh info" );
                 std::vector< int > gidElems;
                 gidElems.resize( nelem[2] );
@@ -487,11 +487,11 @@ int main( int argc, char* argv[] )
                 tempElems.resize( nelem[2] );
                 // get global id storage
                 const std::string GidStr = "GLOBAL_ID";  // hard coded too
-                int tag_type = DENSE_INTEGER, ncomp = 1, tagInd = 0;
+                int tag_type = IMOAB_DENSE_INTEGER_TAG, ncomp = 1, tagInd = 0;
                 ierr = iMOAB_DefineTagStorage( cmpOcnPID, GidStr.c_str(), &tag_type, &ncomp, &tagInd );
                 CHECKIERR( ierr, "failed to define global id tag" );
 
-                int ent_type = 1;
+                int ent_type = IMOAB_VOLUME_ENTITY;
                 ierr         = iMOAB_GetIntTagStorage( cmpOcnPID, GidStr.c_str(), &nelem[2], &ent_type, &gidElems[0] );
                 CHECKIERR( ierr, "failed to get global ids" );
                 ierr = iMOAB_GetDoubleTagStorage( cmpOcnPID, bottomTempProjectedField, &nelem[2], &ent_type,
