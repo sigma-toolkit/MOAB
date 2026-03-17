@@ -82,6 +82,7 @@ if HAVE_TEMPESTREMAP
   imoab_dualmap_caas_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_spmv_bfb_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_gll_target_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  imoab_applymap_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   HDF5_TESTS += gll_assembly_test
   gll_assembly_test_SOURCES = gll_assembly_test.cpp
   gll_assembly_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
@@ -92,7 +93,7 @@ if HAVE_TEMPESTREMAP
   mesh_boundary_test_SOURCES = mesh_boundary_test.cpp
   mesh_boundary_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
-  HDF5_TESTS += test_mapweights_bcast
+  HDF5_TESTS += test_mapweights_bcast imoab_applymap
   test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)
 endif
 
@@ -302,4 +303,3 @@ LTPPF77COMPILE = $(LIBTOOL) $(AM_V_lt) --tag=F77 $(AM_LIBTOOLFLAGS) \
    $(AM_FFLAGS) $(FFLAGS)
 
 DISTCLEANFILES = a.out
-
