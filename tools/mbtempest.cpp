@@ -1757,6 +1757,8 @@ int main( int argc, char* argv[] )
                             "Failed to generate remapping weights" );
             runCtx->timer_pop();
 
+            std::cout << proc_id << ": About to write remapping weights\n";
+
             weightMap->PrintMapStatistics();
 
             // Invoke the CheckMap routine on the TempestRemap serial interface directly, if running

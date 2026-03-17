@@ -127,7 +127,8 @@ class TempestOnlineMap : public OfflineMap
                                      std::vector< double >& areaA,
                                      int& nA,
                                      std::vector< double >& areaB,
-                                     int& nB );
+                                     int& nB,
+                                     const std::vector< int >& src_edge_dof_ids = std::vector< int >() );
 
     ///	<summary>
     ///		Write the TempestOnlineMap to a parallel NetCDF file.
@@ -648,6 +649,14 @@ class TempestOnlineMap : public OfflineMap
     /// instead of aborting. Returns the number of columns dropped.
     int DropAbsentColumns();
 
+    // Edge DoF management methods
+    moab::ErrorCode set_col_edge_dofs( std::vector< int >& values_entities );
+    moab::ErrorCode set_row_edge_dofs( std::vector< int >& values_entities );
+
+    // Accessor methods for edge DoF information
+    const std::vector< int >& get_src_edge_gdofmap() const { return m_src_edge_gdofmap; }
+    int get_num_src_edge_dofs() const { return m_nSrcEdgeDofs; }
+
     // hack
     void SetMeshInput( Mesh* imesh )
     {
@@ -796,6 +805,9 @@ class TempestOnlineMap : public OfflineMap
     }
     void BuildApplyPlan();
 
+    // Edge DoF mappings (similar to row_dtoc_dofmap, col_dtoc_dofmap but for edges)
+    std::vector< int > row_edge_dtoc_dofmap, col_edge_dtoc_dofmap;
+
     std::map< int, int > rowMap, colMap;
     int m_input_order, m_output_order;
 
@@ -807,6 +819,11 @@ class TempestOnlineMap : public OfflineMap
     // count), this is preserved so the migration can compare the map's source
     // space against the actual (possibly masked) source mesh. -1 if unset.
     int m_nTotDofs_SrcGlobal;
+
+    // Edge DoF related member variables
+    std::vector< int > m_src_edge_gdofmap;           // Global edge DoF IDs for source mesh
+    std::map< int, int > m_src_edge_dof_to_local;    // Global to local edge DoF mapping
+    int m_nSrcEdgeDofs;                              // Total number of source edge DoFs
 
     // Key details about the current map
     int m_nDofsPEl_Src, m_nDofsPEl_Dest;
