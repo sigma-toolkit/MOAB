@@ -370,6 +370,15 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -L imoab_bfb
       COMMENT "Running all iMOAB BfB regression configs via ctest")
 
+    # 2-rank parallel variant of imoab_applymap (face, vertex, and element entity types)
+    if( MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2 )
+      add_test( imoab_applymap_parallel
+        ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+        ${EXECUTABLE_OUTPUT_PATH}/imoab_applymap ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( imoab_applymap_parallel PROPERTIES
+        TIMEOUT 300 LABELS "imoab;parallel" )
+    endif()
+
     # Fortran tests
     set( MBTRF_TESTS )
     if ( ENABLE_FORTRAN )
