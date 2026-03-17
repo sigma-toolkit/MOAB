@@ -493,8 +493,11 @@ int main( int argc, char* argv[] )
             int src_disc_type = 1;
             int tgt_disc_type = 3;
             int arearead      = 1;
+            int src_entity_type = IMOAB_FACE_ENTITY;
+            int tgt_entity_type = IMOAB_FACE_ENTITY;
             CHECKIERR( iMOAB_LoadMapFile( cplAtmPID, cplOcnPID, cplAtmOcnPID, &src_disc_type, &tgt_disc_type, &arearead,
-                                          weights_identifiers[0], ocnMapFile.c_str() ),
+                                          weights_identifiers[0], ocnMapFile.c_str(), &src_entity_type,
+                                          &tgt_entity_type ),
                        "failed to load OCN map file" );
             CHECKIERR( iMOAB_MigrateMapMesh( cplAtmPID, cplAtmOcnPID, &couComm, &couPEGroup, &couPEGroup,
                                              &src_disc_type, &cplatm, &atmocnid ),
@@ -533,9 +536,11 @@ int main( int argc, char* argv[] )
                 int src_disc_type                           = 1;
                 int tgt_disc_type                           = 3;
                 int arearead                                = 1;
+                int src_entity_type                         = IMOAB_FACE_ENTITY;
+                int tgt_entity_type                         = IMOAB_FACE_ENTITY;
                 CHECKIERR( iMOAB_LoadMapFile( cplAtmPID, cplOcnPID, cplAtmOcnPID, &src_disc_type, &tgt_disc_type,
                                               &arearead, intx_from_file_identifier.c_str(),
-                                              atmocn_map_file_name.c_str() ),
+                                              atmocn_map_file_name.c_str(), &src_entity_type, &tgt_entity_type ),
                            "failed to load map file from disk" );
             }
 #endif
