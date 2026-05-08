@@ -110,7 +110,7 @@ CMAKE_CONFIGURATION_FILES = CMakeLists.txt \
    config/git-archive-all.sh   config/cmake_uninstall.cmake.in moab.make.cmake config/logging.cmake config/dist.cmake config/distcheck.cmake \
    pymoab/CMakeLists.txt            config/cython_test.pyx
 
-INSTALL_SCRIPTS = install/install-moab.sh \
+install_moab_files = install/install-moab.sh \
                   install/install-moab-e3sm.sh \
                   install/INSTALL-MOAB.md \
                   install/CONTRIBUTING-MACHINES.md \
@@ -133,7 +133,7 @@ EXTRA_DIST = $(doc_DATA) \
 						 $(examples_apps_DATA) \
 						 $(examples_apps_earth_DATA) \
 						 suggest_configuration.sh \
-						 $(INSTALL_SCRIPTS)
+						 $(install_moab_files)
 
 # Automake doesn't seem to have a directory defined for
 # platform-dependent data (or include) files. So put
