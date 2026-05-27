@@ -1575,6 +1575,7 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
 
             tl_re.reset();  // clear memory, although this will go out of scope
             tl->reset();
+            delete tl;      // free the heap-allocated original TupleList before reassign
             tl = tl_back;
         }
 
@@ -1631,6 +1632,7 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             m_rowOwned.assign( m_nTotDofs_Dest, 1 );
             for( const auto& kv : rowOwnedOfGid ) m_rowOwned[rowMap[kv.first]] = kv.second;
         }
+        delete tl;  // free the heap-allocated TupleList (paired with new at line 1454 / re-pointed from tl_back)
     }
     else
 #endif
