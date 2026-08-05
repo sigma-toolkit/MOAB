@@ -639,6 +639,11 @@ AC_SUBST(enablenetcdf)
 # the real NetCDF API (e.g. netcdf.h) directly.
 AM_CONDITIONAL(HAVE_NETCDF_OR_PNETCDF, [test "xyes" = "x$enablenetcdf" || test "xyes" = "x$enablepnetcdf"])
 
+# The climate NetCDF grid readers/writers (src/climate/io) build when either
+# NetCDF or PNetCDF is available.
+AM_CONDITIONAL(HAVE_CLIMATE_NETCDF,
+               [test "xno" != "x$enablenetcdf" || test "xyes" = "x$enablepnetcdf"])
+
 
 ################################################################################
 #                             CGNS OPTIONS
@@ -1177,6 +1182,8 @@ AC_CONFIG_FILES([Makefile
                  src/Makefile
                  src/io/Makefile
                  src/io/mhdf/Makefile
+                 src/climate/Makefile
+                 src/climate/io/Makefile
                  test/Makefile
                  test/h5file/Makefile
                  test/obb/Makefile
