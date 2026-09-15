@@ -1065,6 +1065,23 @@ if(MOAB_HAVE_TEMPESTREMAP)
 endif()
 set(MOAB_TPL_LINK_LIBRARIES "")
 foreach(_moab_lib IN LISTS MOAB_LIBRARIES)
+  # Packages found through their own CMake config package hand back imported
+  # target names rather than paths - HDF5 gives "hdf5_hl-shared".  A target name
+  # means nothing to a makefile, and the linker reads it as a filename, so
+  # resolve it to the library it stands for or drop it.
+  if(TARGET "${_moab_lib}")
+    get_target_property(_moab_imploc "${_moab_lib}" IMPORTED_LOCATION)
+    foreach(_moab_cfg RELEASE RELWITHDEBINFO MINSIZEREL DEBUG NOCONFIG)
+      if(NOT _moab_imploc)
+        get_target_property(_moab_imploc "${_moab_lib}" IMPORTED_LOCATION_${_moab_cfg})
+      endif()
+    endforeach()
+    if(_moab_imploc)
+      set(_moab_lib "${_moab_imploc}")
+    else()
+      continue()
+    endif()
+  endif()
   if(_moab_lib STREQUAL "" OR _moab_lib MATCHES "::" OR _moab_lib MATCHES "^\\$<")
     continue() # imported targets / generator expressions mean nothing to make
   elseif(_moab_lib MATCHES "^[-/]" OR _moab_lib MATCHES "^[A-Za-z]:")
