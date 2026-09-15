@@ -1100,7 +1100,7 @@ endforeach()
 string(STRIP "${MOAB_TPL_INCLUDE_FLAGS}" MOAB_TPL_INCLUDE_FLAGS)
 list(JOIN MOAB_TPL_LINK_LIBRARIES " " MOAB_TPL_LINK_FLAGS)
 # Feature flags in moab.make read yes/no, as in the autotools moab.make.
-foreach(_moab_feat MPI HDF5 NETCDF PNETCDF TEMPESTREMAP METIS PARMETIS ZOLTAN)
+foreach(_moab_feat MPI HDF5 NETCDF PNETCDF TEMPESTREMAP METIS PARMETIS ZOLTAN EIGEN3)
   if(MOAB_HAVE_${_moab_feat})
     set(MOAB_MAKE_${_moab_feat}_ENABLED yes)
   else()
@@ -1284,7 +1284,10 @@ SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/advanced/smoothing/makefile
   examples/advanced/smoothing/LaplacianSmoother.cpp
-  examples/advanced/smoothing/OptimizeMeshMesquite.cpp )
+  examples/advanced/smoothing/MeshOptimizationMetrics.hpp
+  examples/advanced/smoothing/MeshOptimizerCore.hpp
+  examples/advanced/smoothing/MeshOptimization.cpp
+  examples/advanced/smoothing/SphericalCVTOptimization.cpp )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/fortran/makefile
   examples/fortran/DirectAccessNoHolesF90.F90

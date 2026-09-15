@@ -19,6 +19,7 @@ MOAB_TEMPESTREMAP_ENABLED = @MOAB_MAKE_TEMPESTREMAP_ENABLED@
 MOAB_METIS_ENABLED = @MOAB_MAKE_METIS_ENABLED@
 MOAB_PARMETIS_ENABLED = @MOAB_MAKE_PARMETIS_ENABLED@
 MOAB_ZOLTAN_ENABLED = @MOAB_MAKE_ZOLTAN_ENABLED@
+MOAB_EIGEN3_ENABLED = @MOAB_MAKE_EIGEN3_ENABLED@
 
 # Library and include paths. This file is generated twice: the copy in the
 # build tree points at the build/source trees, the installed copy at the
