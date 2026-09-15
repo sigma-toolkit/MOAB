@@ -41,6 +41,9 @@ MOAB_EXT_LIBS = @MOAB_TPL_LINK_FLAGS@
 # A shared libMOAB is found at run time through an rpath to MOAB_LIBDIR (as a
 # CMake consumer gets automatically); empty for a static libMOAB.
 MOAB_RPATH = @MOAB_MAKE_RPATH@
+# The C++ runtime, for the Fortran examples: libMOAB is C++ but they are linked
+# by the Fortran driver, which does not pull it in on its own.
+MOAB_CXX_RUNTIME_LIBS = @MOAB_MAKE_CXX_RUNTIME@
 MOAB_LIBS_LINK = ${MOAB_LDFLAGS} -L${MOAB_LIBDIR} $(MOAB_RPATH) -lMOAB $(MOAB_EXT_LIBS)
 DAGMC_LIBS_LINK = ${MOAB_LDFLAGS} -L${MOAB_LIBDIR} $(MOAB_RPATH) @DAGMC_LIBS@ -lMOAB $(MOAB_EXT_LIBS)
 
