@@ -1159,9 +1159,25 @@ SET(MOAB_DOCS ${MOAB_DOCS}
 )
 install(FILES ${MOAB_DOCS} DESTINATION ${MOABDocLocation})
 
+# The example makefiles used to depend on ${MOAB_LIBDIR}/libMOAB.la, a libtool
+# archive that only the autotools build produces; under CMake the dependency was
+# unsatisfiable and every link failed with "No rule to make target".  They now
+# depend on ${MOAB_LIBFILE}, which each makefile.config template fills in.
+if( BUILD_SHARED_LIBS )
+  set( MOAB_MAKE_LIBNAME "${CMAKE_SHARED_LIBRARY_PREFIX}MOAB${CMAKE_SHARED_LIBRARY_SUFFIX}" )
+else()
+  set( MOAB_MAKE_LIBNAME "${CMAKE_STATIC_LIBRARY_PREFIX}MOAB${CMAKE_STATIC_LIBRARY_SUFFIX}" )
+endif()
+
 CONFIGURE_FILE(examples/makefile.config.cmake "${PROJECT_BINARY_DIR}/share/examples/makefile.config" @ONLY)
+# Must land beside the installed example sources, which moab_install_docs() puts
+# under ${MOABDocLocation}/examples.  Installing it to ${CMAKE_INSTALL_DATADIR}
+# instead split the two halves across separate trees, so the "include
+# ../makefile.config" at the top of every example makefile could never resolve
+# and no installed example was buildable.  ${MOABDocLocation} also carries the
+# SKBUILD prefix that ${CMAKE_INSTALL_DATADIR} only gets applied to separately.
 install(FILES ${PROJECT_BINARY_DIR}/share/examples/makefile.config
-  DESTINATION ${CMAKE_INSTALL_DATADIR}/examples)
+  DESTINATION ${MOABDocLocation}/examples)
 
 SET(MOAB_EXAMPLES
   examples/makefile
