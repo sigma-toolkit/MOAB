@@ -10,13 +10,15 @@ set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)
 find_package(MOAB REQUIRED
   HINTS ${MOAB_ROOT} ${MOAB_ROOT}/lib/cmake/MOAB)
 
+# Reuse the compilers and flags MOAB itself was built with.  The names exported
+# by MOABConfig.cmake are MOAB_CFLAGS/MOAB_CXXFLAGS/MOAB_FCFLAGS - with no
+# underscore before FLAGS - so they have to be spelled exactly that way here.
 set ( CMAKE_C_COMPILER ${MOAB_CC} )
 set ( CMAKE_CXX_COMPILER ${MOAB_CXX} )
 set ( CMAKE_Fortran_COMPILER ${MOAB_FC} )
-set ( CMAKE_C_FLAGS ${MOAB_C_FLAGS} )
-set ( CMAKE_CXX_FLAGS ${MOAB_CXX_FLAGS} )
-set ( CMAKE_Fortran_FLAGS ${MOAB_FC_FLAGS} )
-set ( CMAKE_CXX_LINK_FLAGS ${CMAKE_CXX_LINK_FLAGS} )
+set ( CMAKE_C_FLAGS "${MOAB_CFLAGS}" )
+set ( CMAKE_CXX_FLAGS "${MOAB_CXXFLAGS}" )
+set ( CMAKE_Fortran_FLAGS "${MOAB_FCFLAGS}" )
 
 enable_language(C)
 enable_language(CXX)
@@ -29,6 +31,13 @@ find_package(MOAB REQUIRED
   HINTS ${MOAB_ROOT} ${MOAB_ROOT}/lib/cmake/MOAB)
 
 message ( "++ Found MOAB configuration details at: ${MOAB_DIR}" )
+# MOAB may have been configured against MPI through FindMPI rather than through
+# the compiler wrappers, in which case MOAB_CC/MOAB_CXX are the plain compilers
+# and nothing above supplies the MPI headers.  Locate MPI ourselves so that
+# moab_mpi.h can find mpi.h either way.
+if ( MOAB_USE_MPI )
+  find_package( MPI REQUIRED )
+endif ( MOAB_USE_MPI )
 
 set ( BEGINNER_EXAMPLES
   beginner/mbex1.cpp
@@ -109,11 +118,20 @@ set ( APPS_EXAMPLES
   apps/earth/addPCdata.cpp
 )
 
-include_directories(${MOAB_INCLUDE_DIRS})
+# MOAB's own headers, plus the third-party headers its public headers include
+# (Eigen from Matrix3.hpp, NetCDF/TempestRemap from the climate headers, ...).
+include_directories(${MOAB_INCLUDE_DIRS} ${MOAB_PACKAGE_INCLUDES})
+if ( MOAB_USE_MPI )
+  include_directories(${MPI_CXX_INCLUDE_PATH})
+endif ( MOAB_USE_MPI )
 
 set ( ALLCXXEXAMPLES ${BEGINNER_EXAMPLES} ${BASIC_EXAMPLES} ${INTERMEDIATE_EXAMPLES} ${ADVANCED_EXAMPLES} ${APPS_EXAMPLES} )
 
-set ( CMAKE_LINKER ${MOAB_CXX} )
+set ( EXAMPLE_LIBRARIES ${MOAB_LIBRARIES} )
+if ( MOAB_USE_MPI )
+  list ( APPEND EXAMPLE_LIBRARIES ${MPI_CXX_LIBRARIES} )
+endif ( MOAB_USE_MPI )
+
 foreach( fname ${ALLCXXEXAMPLES} )
   string( REPLACE ".cpp" "" base ${fname} )
   get_filename_component(base ${base} NAME_WE)
@@ -123,7 +141,7 @@ foreach( fname ${ALLCXXEXAMPLES} )
   if ( base STREQUAL "ParallelRemapTemplate" )
     set_target_properties( ${base} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF )
   endif()
-  target_link_libraries( ${base} LINK_PUBLIC ${${base}_DEPS} ${MOAB_LIBRARIES} )
+  target_link_libraries( ${base} LINK_PUBLIC ${${base}_DEPS} ${EXAMPLE_LIBRARIES} )
   add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
 endforeach()
 
