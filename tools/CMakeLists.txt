@@ -159,15 +159,10 @@ if ( MOAB_BUILD_MBSLAVEPART )
   add_moab_tool( mbslavepart mbslavepart.cpp MOAB_HAVE_MBSLAVEPART )
 endif( )
 
-# MBTEMPEST
+# MBTEMPEST - the TempestRemap tools now live in tools/earthsystem
 if ( MOAB_BUILD_MBTEMPEST )
-  add_moab_tool( mbtempest mbtempest.cpp MOAB_HAVE_MBTEMPEST "${TEMPESTREMAP_LIBRARIES}")
+  add_subdirectory( earthsystem )
   SET(MOAB_DOCS ${MOAB_DOCS} docs/mbtempest.md)
-endif( )
-
-# H5MTOSCRIP — bundles with mbtempest in autotools; same here.
-if ( MOAB_BUILD_H5MTOSCRIP )
-  add_moab_tool( h5mtoscrip h5mtoscrip.cpp MOAB_HAVE_H5MTOSCRIP "${TEMPESTREMAP_LIBRARIES}")
 endif( )
 
 # MBINTXCHK — verifies a precomputed intersection's per-cell areas.
