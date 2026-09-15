@@ -19,8 +19,8 @@
  */
 
 #include "moab/Core.hpp"
-#include "moab/climate/remapping/SharedDofDirectory.hpp"
-#include "moab/climate/remapping/GllRowAssembler.hpp"
+#include "moab/earthsystem/remapping/SharedDofDirectory.hpp"
+#include "moab/earthsystem/remapping/GllRowAssembler.hpp"
 #include "TestUtil.hpp"
 
 #include <algorithm>

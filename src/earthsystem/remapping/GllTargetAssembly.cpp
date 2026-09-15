@@ -24,9 +24,9 @@
  *      the source cells carrying them into the coverage once, so the apply is purely local.
  */
 
-#include "moab/climate/remapping/TempestOnlineMap.hpp"
-#include "moab/climate/remapping/SharedDofDirectory.hpp"
-#include "moab/climate/remapping/GllRowAssembler.hpp"
+#include "moab/earthsystem/remapping/TempestOnlineMap.hpp"
+#include "moab/earthsystem/remapping/SharedDofDirectory.hpp"
+#include "moab/earthsystem/remapping/GllRowAssembler.hpp"
 #include "moab/TupleList.hpp"
 #ifdef MOAB_HAVE_MPI
 #include "moab/gs.hpp"

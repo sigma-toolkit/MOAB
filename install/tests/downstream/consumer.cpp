@@ -18,8 +18,8 @@
 #include "moab/MetisPartitioner.hpp"
 #endif
 #ifdef MOAB_HAVE_TEMPESTREMAP
-#include "moab/climate/remapping/TempestRemapper.hpp"
-#include "moab/climate/remapping/TempestOnlineMap.hpp"
+#include "moab/earthsystem/remapping/TempestRemapper.hpp"
+#include "moab/earthsystem/remapping/TempestOnlineMap.hpp"
 #endif
 #include <cstdio>
 #include <string>

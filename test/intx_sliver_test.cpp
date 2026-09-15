@@ -12,8 +12,8 @@
 
 #include "TestUtil.hpp"
 #include "moab/Core.hpp"
-#include "moab/climate/intx_mesh/Intx2MeshOnSphere.hpp"
-#include "moab/climate/intx_mesh/IntxUtils.hpp"
+#include "moab/earthsystem/intx_mesh/Intx2MeshOnSphere.hpp"
+#include "moab/earthsystem/intx_mesh/IntxUtils.hpp"
 
 #include <cmath>
 #include <vector>

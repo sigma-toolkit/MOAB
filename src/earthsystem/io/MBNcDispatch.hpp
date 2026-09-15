@@ -18,7 +18,7 @@
 //   handles the file.
 //
 //   Selection logic (per ReadParallelMap pattern in
-//   src/climate/remapping/TempestOnlineMapIO.cpp):
+//   src/earthsystem/remapping/TempestOnlineMapIO.cpp):
 //     - Classic (CDF-1/2/5)   : prefer PNetCDF; fall back to nc_*_par;
 //                               last resort, buffered serial+scatter.
 //     - NetCDF-4 (HDF5)       : nc_*_par; last resort, buffered serial.

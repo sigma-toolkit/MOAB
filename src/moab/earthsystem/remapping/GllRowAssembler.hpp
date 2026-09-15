@@ -36,7 +36,7 @@
 
 #include "moab/MOABConfig.h"
 #include "moab/Types.hpp"
-#include "moab/climate/remapping/SharedDofDirectory.hpp"
+#include "moab/earthsystem/remapping/SharedDofDirectory.hpp"
 
 #include <map>
 #include <vector>

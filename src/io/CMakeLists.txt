@@ -39,9 +39,9 @@ set( MOABIO_LIB_SRCS
         WriteVtk.hpp      WriteVtk.cpp )
 
 if( MOAB_HAVE_NETCDF )
-  # ExodusII (NetCDF-based) reader/writer.  The climate NetCDF grid
+  # ExodusII (NetCDF-based) reader/writer.  The Earth system NetCDF grid
   # readers/writers that used to live here (including the MBNcDispatch layer
-  # that lets them run on NetCDF-C or PnetCDF) now build from src/climate/io.
+  # that lets them run on NetCDF-C or PnetCDF) now build from src/earthsystem/io.
   set( MOAB_NETCDF_SRCS
           ReadNCDF.hpp      ReadNCDF.cpp
           WriteNCDF.hpp     WriteNCDF.cpp
@@ -55,7 +55,7 @@ if( MOAB_HAVE_NETCDF )
     include_directories(${PNETCDF_INCLUDES})
   endif( MOAB_HAVE_PNETCDF )
 elseif( MOAB_HAVE_PNETCDF )
-  # PnetCDF without NetCDF-C: the climate NetCDF layer in src/climate/io still
+  # PnetCDF without NetCDF-C: the Earth system NetCDF layer in src/earthsystem/io still
   # builds; the Exodus and SLAC sources here need NetCDF-C itself.
   set( MOAB_NETCDF_SRCS )
   set( MOABIO_LIBS ${MOABIO_LIBS} ${PNETCDF_LIBRARIES} )

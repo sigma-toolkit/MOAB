@@ -44,7 +44,7 @@ The function returns `0.0` for entity types it does not handle.
 
 ### Conventions
 
-- All formulas assume **3-D Cartesian** coordinates. Spherical-polygon area on the unit sphere is not provided here — see `moab::IntxAreaUtils` (`moab/climate/intx_mesh/IntxUtils.hpp`) for that.
+- All formulas assume **3-D Cartesian** coordinates. Spherical-polygon area on the unit sphere is not provided here — see `moab::IntxAreaUtils` (`moab/earthsystem/intx_mesh/IntxUtils.hpp`) for that.
 - The polygon area formula uses fan triangulation around the centroid, summing the unsigned areas of the triangles: this is exact for planar convex polygons and an approximation otherwise. It does **not** handle self-intersecting polygons.
 - Hex volume uses the canonical 5-tet decomposition; this follows the MOAB vertex ordering and is an approximation when the faces are not planar.
 

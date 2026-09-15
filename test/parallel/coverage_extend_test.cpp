@@ -21,7 +21,7 @@
  * it keeps those apart) and where a polygon is stored padded.
  */
 #include "moab/Core.hpp"
-#include "moab/climate/remapping/TempestRemapper.hpp"
+#include "moab/earthsystem/remapping/TempestRemapper.hpp"
 #include "TestUtil.hpp"
 #include <algorithm>
 #include <map>

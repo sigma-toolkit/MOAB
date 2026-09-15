@@ -26,9 +26,9 @@
 #include "DebugOutput.hpp"
 #include "moab/AdaptiveKDTree.hpp"
 
-#include "moab/climate/remapping/TempestOnlineMap.hpp"
-#include "moab/climate/remapping/GllRowAssembler.hpp"
-#include "moab/climate/remapping/SharedDofDirectory.hpp"
+#include "moab/earthsystem/remapping/TempestOnlineMap.hpp"
+#include "moab/earthsystem/remapping/GllRowAssembler.hpp"
+#include "moab/earthsystem/remapping/SharedDofDirectory.hpp"
 #include <string>
 #include <map>
 #include "moab/TupleList.hpp"

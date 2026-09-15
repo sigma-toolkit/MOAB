@@ -9,7 +9,7 @@
 #include <sstream>
 #include <algorithm>  // std::max
 //
-#include "moab/climate/intx_mesh/Intx2Mesh.hpp"
+#include "moab/earthsystem/intx_mesh/Intx2Mesh.hpp"
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"
 #include "MBParallelConventions.h"
@@ -120,7 +120,7 @@ ErrorCode Intx2Mesh::FindMaxEdges( EntityHandle set1, EntityHandle set2 )
                                     << max_edges << " vertices, which exceeds MAXEDGES (" << MAXEDGES
                                     << "); source mesh max = " << max_edges_1
                                     << ", target mesh max = " << max_edges_2
-                                    << ". Increase MAXEDGES in moab/climate/intx_mesh/IntxUtils.hpp and rebuild." );
+                                    << ". Increase MAXEDGES in moab/earthsystem/intx_mesh/IntxUtils.hpp and rebuild." );
     }
 
     return MB_SUCCESS;

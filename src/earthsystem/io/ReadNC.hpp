@@ -30,7 +30,7 @@
 // Runtime dispatch layer. Replaces the previous compile-time switch
 // between the standard NetCDF C API (nc_*) and Parallel-NetCDF
 // (ncmpi_*) with a per-file backend selection based on the on-disk
-// format detected at open time. See src/climate/io/MBNcDispatch.hpp for the
+// format detected at open time. See src/earthsystem/io/MBNcDispatch.hpp for the
 // full rationale and the wrapper API surface.
 //
 // The NCFUNC* macros below preserve every existing call site verbatim;

@@ -42,7 +42,7 @@
 #endif
 
 #ifdef MOAB_HAVE_TEMPESTREMAP
-#include "moab/climate/remapping/TempestRemapper.hpp"
+#include "moab/earthsystem/remapping/TempestRemapper.hpp"
 #ifdef MOAB_HAVE_NETCDF
 #include <netcdf.h>
 #endif
