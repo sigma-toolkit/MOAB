@@ -614,7 +614,8 @@ if ( ENABLE_NETCDF )
     # Check for parallel NetCDF I/O support:
     # MOAB_HAVE_NETCDFPAR requires NetCDF built with parallel HDF5 (nc-config --has-parallel4).
     # This is independent of PNetCDF — NETCDFPAR provides the netcdf_par.h / ParNcFile interface
-    # used by TempestRemap for parallel SCRIP map file writes.
+    # used by TempestRemap for parallel SCRIP map file writes.  Without it every rank opens the
+    # map file through the serial NcFile writer, so parallel map I/O fails at more than one rank.
     if (ENABLE_MPI AND NETCDF_PARALLEL)
       set (MOAB_HAVE_NETCDFPAR 1)
       set (MOAB_HAVE_NETCDF_PAR_H 1)
