@@ -9,7 +9,7 @@
 #include <sstream>
 #include <algorithm>  // std::max
 //
-#include "moab/IntxMesh/Intx2Mesh.hpp"
+#include "moab/climate/intx_mesh/Intx2Mesh.hpp"
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"
 #include "MBParallelConventions.h"
