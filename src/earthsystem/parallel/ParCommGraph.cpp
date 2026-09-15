@@ -5,7 +5,7 @@
 
 #include <cstring>
 
-#include "moab/ParCommGraph.hpp"
+#include "moab/earthsystem/parallel/ParCommGraph.hpp"
 
 #include <algorithm>
 // we need to recompute adjacencies for merging to work
