@@ -18,6 +18,11 @@ add_subdirectory(perf)
 
 set(TEST_COMP_FLAGS "-DMESHDIR=${MOAB_ABSSRC_DIR}/MeshFiles/unittest")
 
+# Earth system tests (intersection, remapping, NetCDF/SCRIP, coupler
+# workflows).  Added after TEST_COMP_FLAGS so the subdirectory inherits it, and
+# it does its own MPI/TempestRemap gating.
+add_subdirectory(earthsystem)
+
 set( TESTS range_test.cpp
            verdict_test.cpp
            test_Matrix3.cpp
@@ -41,9 +46,6 @@ set( TESTS range_test.cpp
            adj_moab_test.cpp
            test_boundbox.cpp
            spherical_area_test.cpp
-           arc_intx_tests.cpp
-           intx_in_plane_test.cpp
-           intx_on_sphere_test.cpp
            intx_sliver_test.cpp
            dual_test.cpp )
 
@@ -65,12 +67,6 @@ if(MOAB_HAVE_HDF5)
   set( HDF5_C_TESTS  imoab_test.c )
 endif()
 
-if(MOAB_HAVE_NETCDF)
-  set ( TESTS ${TESTS}
-              intx_rll_cs_sphere_test.cpp
-              intx_orientation_test.cpp )
-endif()
-
 foreach( fname ${HDF5_C_TESTS} )
   string( REPLACE ".c" "" base ${fname} )
   add_executable( ${base} ${fname})
@@ -86,19 +82,6 @@ foreach( fname ${TESTS} )
   target_link_libraries( ${base} MOAB )
   add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
 endforeach()
-
-if(MOAB_HAVE_TEMPESTREMAP)
-  set( MBTR_TESTS imoab_remap.cpp test_remapping.cpp )
-  
-  foreach( fname ${MBTR_TESTS} )
-    string( REPLACE ".cpp" "" base ${fname} )
-    add_executable( ${base} ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp ${fname})
-    set_target_properties( ${base} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
-    target_link_libraries( ${base} MOAB ${TEMPESTREMAP_LIBRARIES} )
-    add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
-  endforeach()
-
-endif()
 
 if(ENABLE_PYMOAB)
   ADD_SUBDIRECTORY(pymoab)
@@ -257,27 +240,6 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
   add_test( TestParallel
     ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/parallel_unit_tests ${MPIEXEC_POSTFLAGS} )
 
-  # Parallel reads of MPAS and GCRM files, with a gather set on one rank; as in autotools, GCRM needs NetCDF
-  set( NC_PAR_TESTS )
-  if( MOAB_HAVE_NETCDF OR MOAB_HAVE_PNETCDF )
-    list( APPEND NC_PAR_TESTS mpastrvpart )
-  endif()
-  if( MOAB_HAVE_NETCDF )
-    list( APPEND NC_PAR_TESTS gcrm_par )
-  endif()
-  foreach( base ${NC_PAR_TESTS} )
-    set_source_files_properties( parallel/${base}.cpp
-      COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
-    add_executable( ${base} parallel/${base}.cpp )
-    target_link_libraries( ${base} MOAB )
-    foreach( np 2 4 )
-      add_test( NAME ${base}_np${np}
-                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
-                        ${EXECUTABLE_OUTPUT_PATH}/${base} ${MPIEXEC_POSTFLAGS} )
-      set_tests_properties( ${base}_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 )
-    endforeach()
-  endforeach()
-
   set_source_files_properties( parallel/pcomm_serial.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( pcomm_serial parallel/pcomm_serial.cpp )
@@ -288,13 +250,10 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
 
 
   if(MOAB_HAVE_TEMPESTREMAP)
-    set( MBTR_TESTS parallel/imoab_coupler.cpp parallel/imoab_coupler_bilin.cpp parallel/imoab_coupler_twohop.cpp
-                    parallel/imoab_domain_culling.cpp parallel/imoab_map_r2l.cpp parallel/imoab_map_target.cpp
-                    parallel/imoab_ptest2.cpp parallel/imoab_read_compute_map.cpp
-                    parallel/imoab_scrip.cpp parallel/imoab_setwithGid.cpp parallel/imoab_phatm_ocn_coupler.cpp
-                    parallel/imoab_apg2_ol_coupler.cpp parallel/imoab_spmv_bfb.cpp
-                    parallel/imoab_dualmap_caas.cpp parallel/imoab_gll_target.cpp )
-    
+    # The coupler drivers moved to test/earthsystem/parallel; imoab_ptest2 is a
+    # generic iMOAB exercise over whole.h5m and stays here.
+    set( MBTR_TESTS parallel/imoab_ptest2.cpp )
+
     foreach( fname ${MBTR_TESTS} )
       string( REPLACE ".cpp" "" base ${fname} )
       string( REPLACE "parallel/" "" noparbase ${base} )
@@ -385,10 +344,11 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -L imoab_bfb
       COMMENT "Running all iMOAB BfB regression configs via ctest")
 
-    # Fortran tests
+    # Fortran tests.  The Fortran coupler drivers moved to
+    # test/earthsystem/parallel; imoab_ptest.F is generic and stays.
     set( MBTRF_TESTS )
     if ( ENABLE_FORTRAN )
-      set( MBTRF_TESTS parallel/imoab_ptest.F parallel/imoab_coupler_fortran.F90 parallel/imoab_coupler_caas.F90  )
+      set( MBTRF_TESTS parallel/imoab_ptest.F )
     endif ( ENABLE_FORTRAN )
 
     foreach( fname ${MBTRF_TESTS} )
