@@ -169,15 +169,16 @@ if ( MOAB_BUILD_MBSLAVEPART )
   SET(MOAB_DOCS ${MOAB_DOCS} docs/mbslavepart.md)
 endif( )
 
-# MBTEMPEST
+# MBTEMPEST - the TempestRemap tools now live in tools/earthsystem
 if ( MOAB_BUILD_MBTEMPEST )
-  add_moab_tool( mbtempest mbtempest.cpp MOAB_HAVE_MBTEMPEST "${TEMPESTREMAP_LIBRARIES}")
+  add_subdirectory( earthsystem )
   SET(MOAB_DOCS ${MOAB_DOCS} docs/mbtempest.md)
 endif( )
 
-# H5MTOSCRIP — bundles with mbtempest in autotools; same here.
+# H5MTOSCRIP — bundles with mbtempest in autotools.  The target is registered in
+# tools/earthsystem/CMakeLists.txt, which is where h5mtoscrip.cpp now lives; its
+# documentation is listed here so MOAB_DOCS stays in this scope.
 if ( MOAB_BUILD_H5MTOSCRIP )
-  add_moab_tool( h5mtoscrip h5mtoscrip.cpp MOAB_HAVE_H5MTOSCRIP "${TEMPESTREMAP_LIBRARIES}")
   SET(MOAB_DOCS ${MOAB_DOCS} docs/h5mtoscrip.md)
 endif( )
 
