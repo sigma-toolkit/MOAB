@@ -15,7 +15,7 @@
  * hole is shared, so a rank that reasons from its shared vertices alone sees a closed mesh.
  */
 #include "moab/Core.hpp"
-#include "moab/Remapping/TempestRemapper.hpp"
+#include "moab/climate/remapping/TempestRemapper.hpp"
 #include "TestUtil.hpp"
 #include <map>
 #include <vector>

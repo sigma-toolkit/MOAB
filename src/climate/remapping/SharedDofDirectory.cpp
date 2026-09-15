@@ -1,4 +1,4 @@
-#include "moab/Remapping/SharedDofDirectory.hpp"
+#include "moab/climate/remapping/SharedDofDirectory.hpp"
 
 #include "moab/ErrorHandler.hpp"
 

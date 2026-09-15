@@ -25,8 +25,8 @@
 #include <cmath>
 #include <iostream>
 #include "moab/Core.hpp"
-#include "moab/Remapping/TempestRemapper.hpp"
-#include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/climate/remapping/TempestRemapper.hpp"
+#include "moab/climate/remapping/TempestOnlineMap.hpp"
 
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"

@@ -22,7 +22,7 @@
 #include "kdtree.h"
 #include "SparseMatrix.h"
 #include "DebugOutput.hpp"
-#include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/climate/remapping/TempestOnlineMap.hpp"
 
 #include <algorithm>
 #include <cmath>

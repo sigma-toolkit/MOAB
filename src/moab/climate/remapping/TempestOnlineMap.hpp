@@ -13,7 +13,7 @@
 #error Re-configure with TempestRemap
 #endif
 
-#include "moab/Remapping/TempestRemapper.hpp"
+#include "moab/climate/remapping/TempestRemapper.hpp"
 #include <map>
 
 // Tempest includes

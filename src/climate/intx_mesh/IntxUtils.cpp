@@ -15,7 +15,7 @@
 #include <iomanip>
 #include <limits>
 
-#include "moab/IntxMesh/IntxUtils.hpp"
+#include "moab/climate/intx_mesh/IntxUtils.hpp"
 
 #include "moab/MergeMesh.hpp"
 #include "moab/ReadUtilIface.hpp"
