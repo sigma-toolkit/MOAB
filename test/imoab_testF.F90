@@ -70,7 +70,7 @@ program fdriver
    my_id = 0
    num_procs = 1
    ierr = 0
-   fname = 'unittest/io/p8ex1.h5m'//C_NULL_CHAR
+   fname = 'unittest/io/p8ex1.h5m'
 
 #ifdef MOAB_HAVE_MPI
    call MPI_INIT(ierr)
@@ -92,7 +92,7 @@ program fdriver
    ierr = iMOAB_Initialize()
    call errorout(ierr, 'fail to initialize iMOAB')
 
-   appname = 'PROTEUS'//C_NULL_CHAR
+   appname = 'PROTEUS'
    ! give a unique external id; here we just use 8?
    compid = 8
    !  number of ghost layers needed by application
@@ -115,8 +115,8 @@ program fdriver
 
    nghlay = 1
    parreadopts = 'PARALLEL=READ_PART;PARTITION=PARALLEL_PARTITION;'// &
-              'PARALLEL_RESOLVE_SHARED_ENTS'//C_NULL_CHAR
-   serreadopts = C_NULL_CHAR
+              'PARALLEL_RESOLVE_SHARED_ENTS'
+   serreadopts = ''
 
    !  now let us load the mesh in parallel
    if (nprocs .gt. 1) then
@@ -163,11 +163,11 @@ program fdriver
    enttype(1) = 0                                  ! on verts
    enttype(2) = 1                                  ! on elem
    num_co = 1
-   tagname1 = 'INTFIELD'//C_NULL_CHAR
+   tagname1 = 'INTFIELD'
    ierr = iMOAB_DefineTagStorage(pid, tagname1, tagtype(1), num_co, tagindex(1))
    call errorout(ierr, 'failed to get tag INTFIELD')
 
-   tagname2 = 'DFIELD'//C_NULL_CHAR
+   tagname2 = 'DFIELD'
    ierr = iMOAB_DefineTagStorage(pid, tagname2, tagtype(2), num_co, tagindex(2))
    call errorout(ierr, 'failed to get tag DFIELD')
 
@@ -311,9 +311,9 @@ program fdriver
       call errorout(ierr, 'fail at barrier')
    end do
 
-   outfile = 'fnew2.h5m'//C_NULL_CHAR
-   parwopts = 'PARALLEL=WRITE_PART'//C_NULL_CHAR
-   serwopts = C_NULL_CHAR
+   outfile = 'fnew2.h5m'
+   parwopts = 'PARALLEL=WRITE_PART'
+   serwopts = ''
 
    !     write out the mesh file to disk
    if (nprocs .gt. 1) then
