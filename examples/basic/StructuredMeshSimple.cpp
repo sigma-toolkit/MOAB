@@ -145,11 +145,11 @@ int main( int argc, char** argv )
     }
 
     // 1. Determine local parameters based on parallel/serial and rank
-    int rank  = 0;
-    int ilow  = 0;
-    int ihigh = elements_per_side;
-
+    int rank   = 0;
     int nprocs = 1;
+    int ilow   = 0;
+    int ihigh  = elements_per_side;
+
 #ifdef MOAB_HAVE_MPI
     MPI_Comm_rank( MPI_COMM_WORLD, &rank );
     MPI_Comm_size( MPI_COMM_WORLD, &nprocs );
@@ -187,7 +187,7 @@ int main( int argc, char** argv )
     // Create the structured mesh box
     MB_CHK_SET_ERR( scd_interface->construct_box( low, high,
                                                   nullptr,  // No coordinates array
-                                                  0,        // No coordinates
+                                                  0,        // Number of coordinates
                                                   box,      // Output parameter
                                                   nullptr,  // Periodicity
                                                   nullptr,  // Parallel data
@@ -209,6 +209,8 @@ int main( int argc, char** argv )
     MB_CHK_SET_ERR( moab_instance->get_entities_by_dimension( 0, 0, vertices ), "Failed to get vertices" );
     MB_CHK_SET_ERR( moab_instance->get_entities_by_dimension( 0, dimension, elements ), "Failed to get elements" );
 
+    // Serially the local counts are already the global ones; the reduction below
+    // is what makes them global when there is more than one rank.
     std::size_t global_entities_size[2] = { vertices.size(), elements.size() };
 #ifdef MOAB_HAVE_MPI
     std::size_t local_entities_size[2] = { vertices.size(), elements.size() };
