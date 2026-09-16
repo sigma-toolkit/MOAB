@@ -1,25 +1,33 @@
 # Config file for MOAB; use the CMake find_package() function to pull this into
 # your own CMakeLists.txt file.
 #
-# Preferred use:
+# The supported way to consume MOAB is the imported target:
+#
 #   find_package(MOAB REQUIRED)
 #   target_link_libraries(myapp PRIVATE MOAB::MOAB)
-# MOAB::MOAB (and the plain MOAB target) carry MOAB's include directories,
-# those of the TPLs it was built with, the compile definitions its headers
-# need, and its link dependencies. The same targets and variables are
-# provided by the MOABConfig.cmake of an autotools-built MOAB.
 #
-# This file also defines the following variables:
+# which carries MOAB's include directories, those of the TPLs it was built
+# with, the compile definitions its headers need, and its link dependencies.
+# MOAB::mbcoupler is available when MOAB was built with the mesh coupler.
+#
+# The variables below are still defined, in terms of those targets, so that
+# existing projects keep building.  Prefer the target in new code.
+#
 # MOAB_FOUND        - boolean indicating that MOAB is found
 # MOAB_VERSION      - version of MOAB
 # MOAB_INCLUDE_DIRS - include directories from which to pick up MOAB includes (MOAB's and its TPLs')
 # MOAB_DEFINITIONS  - compile definitions MOAB's headers need (e.g. HAVE_TEMPEST_CONFIG_H)
 # MOAB_LIBRARY_DIRS - directory holding libMOAB
-# MOAB_LIBRARIES    - list of link items for MOAB and its dependencies; use this in target_link_libraries for MOAB-dependent targets
+# MOAB_LIBRARIES    - what to link against; this is now the MOAB::MOAB target
 # MOAB_CXX, MOAB_CC, MOAB_F77, MOAB_FC - compilers used to compile MOAB
-# MOAB_CXXFLAGS, MOAB_CCFLAGS, MOAB_FFLAGS, MOAB_FCFLAGS - compiler flags used to compile MOAB; possibly need to use these in add_definitions or CMAKE_<LANG>_FLAGS_<MODE> 
+# MOAB_CXXFLAGS, MOAB_CCFLAGS, MOAB_FFLAGS, MOAB_FCFLAGS - compiler flags used to compile MOAB; possibly need to use these in add_definitions or CMAKE_<LANG>_FLAGS_<MODE>
 
-set(MOAB_VERSION @PACKAGE_VERSION@)
+@PACKAGE_INIT@
+
+# @PACKAGE_VERSION@ was used here, but that variable is only ever set much later
+# in the top-level CMakeLists, so MOAB_VERSION came out empty in every generated
+# config and find_package(MOAB 5.6) could not check anything.
+set(MOAB_VERSION @MOAB_VERSION_STRING@)
 
 set(MOAB_CC "@CMAKE_C_COMPILER@")
 set(MOAB_CXX "@CMAKE_CXX_COMPILER@")
@@ -70,6 +78,21 @@ set(MOAB_PACKAGE_INCLUDES "@MOAB_TPL_INCLUDE_DIRS@")
 set(MOAB_DEFINITIONS "@MOAB_TPL_DEFINITIONS@")
 set(MOAB_PACKAGE_LIBS "@MOAB_TPL_LINK_LIBRARIES@")
 
+# ---------------------------------------------------------------------------
+# Dependencies
+# ---------------------------------------------------------------------------
+include(CMakeFindDependencyMacro)
+
+# moab_mpi.h is a public header and includes <mpi.h>, so a consumer of a
+# parallel MOAB needs the MPI include path whether or not it uses MPI itself.
+# The other third-party include directories still arrive through the
+# MOAB_PACKAGE_INCLUDES paths recorded above; they move to find_dependency()
+# when the link interface starts naming imported targets instead of absolute
+# library paths.
+if(MOAB_USE_MPI AND NOT TARGET MPI::MPI_CXX)
+  find_dependency(MPI COMPONENTS CXX)
+endif()
+
 # Target information
 if(MOAB_USE_HDF5)
   if(EXISTS "@HDF5_DIR@/share/cmake/hdf5/hdf5-config.cmake")
@@ -119,48 +142,60 @@ if(MOAB_USE_SKBUILD)
   file(TO_CMAKE_PATH "${MOAB_LIBRARY_DIRS}/cmake/MOAB/MOABTargets.cmake" MOAB_TARGETS_FILE)
   include(${MOAB_TARGETS_FILE})
 
-  # Add the core library to the list of libraries
   set(MOAB_INCLUDE_DIRS ${MOAB_INCLUDE_DIRS} ${MOAB_PACKAGE_INCLUDES})
-  set(MOAB_LIBRARIES MOAB ${MOAB_PACKAGE_LIBS})
-else()
-  if(NOT TARGET MOAB AND NOT MOAB_BINARY_DIR)
+elseif(@MOAB_CONFIG_IS_BUILD_TREE@)
+  if(NOT TARGET MOAB::MOAB AND NOT MOAB_BINARY_DIR)
     include("${MOAB_CMAKE_DIR}/MOABTargets.cmake")
   endif()
-  set(MOAB_LIBRARY_DIRS "@CMAKE_INSTALL_FULL_LIBDIR@")
-  set(MOAB_INCLUDE_DIRS "@CMAKE_INSTALL_FULL_INCLUDEDIR@" ${MOAB_PACKAGE_INCLUDES})
-  set(MOAB_LIBS "-lMOAB")
-  # Give the installed libMOAB as a full path: CMake then adds a run path to it
-  # for consumers, which it cannot do for "-L<dir> -lMOAB".
-  set(_moab_lib "")
-  foreach(_moab_cand libMOAB.so libMOAB.dylib libMOAB.a MOAB.lib)
-    if(EXISTS "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
-      set(_moab_lib "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
-      break()
+  set(MOAB_LIBRARY_DIRS "@PROJECT_BINARY_DIR@/lib")
+  set(MOAB_INCLUDE_DIRS "@CMAKE_SOURCE_DIR@/src" "@PROJECT_BINARY_DIR@/src" ${MOAB_PACKAGE_INCLUDES})
+else()
+  if(NOT TARGET MOAB::MOAB AND NOT MOAB_BINARY_DIR)
+    include("${MOAB_CMAKE_DIR}/MOABTargets.cmake")
+  endif()
+  # PACKAGE_PREFIX_DIR is set by the package-init preamble above and is derived
+  # from where this file actually sits, so an install tree that has been moved
+  # or relocated still resolves.  These used to be the configure-time prefix.
+  # (Do not name the init placeholder in a comment here: it is a substitution
+  # token, so configure_package_config_file() would expand it a second time.)
+  set_and_check(MOAB_INCLUDE_DIR "${PACKAGE_PREFIX_DIR}/include")
+  set_and_check(MOAB_LIBRARY_DIRS "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@")
+  set(MOAB_INCLUDE_DIRS "${MOAB_INCLUDE_DIR}" ${MOAB_PACKAGE_INCLUDES})
+endif()
+
+# The exported MOAB::MOAB target carries its link dependencies; add the TPL
+# include dirs and compile definitions its public headers need (once).  Inside
+# a MOAB build tree MOAB::MOAB is an ALIAS, so set them on the aliased target.
+if(TARGET MOAB::MOAB)
+  set(_moab_real_target MOAB::MOAB)
+  get_target_property(_moab_aliased MOAB::MOAB ALIASED_TARGET)
+  if(_moab_aliased)
+    set(_moab_real_target ${_moab_aliased})
+  endif()
+  get_property(_moab_iface_done TARGET ${_moab_real_target} PROPERTY MOAB_CONFIG_INTERFACE_DONE)
+  if(NOT _moab_iface_done)
+    set_property(TARGET ${_moab_real_target} APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${MOAB_PACKAGE_INCLUDES})
+    if(MOAB_DEFINITIONS)
+      set_property(TARGET ${_moab_real_target} APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS ${MOAB_DEFINITIONS})
     endif()
-  endforeach()
-  if(_moab_lib)
-    set(MOAB_LIBRARIES "${_moab_lib}" ${MOAB_PACKAGE_LIBS})
-  else()
-    set(MOAB_LIBRARIES "-L${MOAB_LIBRARY_DIRS}" ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS})
+    set_property(TARGET ${_moab_real_target} PROPERTY MOAB_CONFIG_INTERFACE_DONE TRUE)
   endif()
 endif()
 
-# The exported MOAB target carries its link dependencies; add the TPL include
-# dirs and compile definitions its public headers need (once), and provide
-# the namespaced MOAB::MOAB.
-if(TARGET MOAB)
-  get_property(_moab_iface_done TARGET MOAB PROPERTY MOAB_CONFIG_INTERFACE_DONE)
-  if(NOT _moab_iface_done)
-    set_property(TARGET MOAB APPEND PROPERTY INTERFACE_INCLUDE_DIRECTORIES ${MOAB_PACKAGE_INCLUDES})
-    if(MOAB_DEFINITIONS)
-      set_property(TARGET MOAB APPEND PROPERTY INTERFACE_COMPILE_DEFINITIONS ${MOAB_DEFINITIONS})
-    endif()
-    set_property(TARGET MOAB PROPERTY MOAB_CONFIG_INTERFACE_DONE TRUE)
-  endif()
-  if(NOT TARGET MOAB::MOAB)
-    add_library(MOAB::MOAB INTERFACE IMPORTED)
-    set_property(TARGET MOAB::MOAB PROPERTY INTERFACE_LINK_LIBRARIES MOAB)
-  endif()
+# MOAB_LIBRARIES was a raw "-L<prefix>/lib -lMOAB <third party libs>" string.
+# CMake rejects a link item with leading or trailing whitespace outright, and
+# even when it did not, the string bypassed the imported target: none of MOAB's
+# include directories, compile features or transitive dependencies came with it.
+# Name the target instead - target_link_libraries(${MOAB_LIBRARIES}) keeps
+# working for every existing consumer, and now carries the usage requirements.
+set(MOAB_LIBRARIES MOAB::MOAB)
+
+# Projects written against older MOAB releases link the un-namespaced "MOAB"
+# name directly.  The export is namespaced now, so give them an INTERFACE
+# target that forwards.  It is IMPORTED, so nothing is built for it.
+if(NOT TARGET MOAB)
+  add_library(MOAB INTERFACE IMPORTED)
+  set_target_properties(MOAB PROPERTIES INTERFACE_LINK_LIBRARIES MOAB::MOAB)
 endif()
 
 # Include standard argument handling for finding packages
@@ -171,3 +206,7 @@ find_package_handle_standard_args(MOAB
   REQUIRED_VARS MOAB_LIBRARIES MOAB_INCLUDE_DIRS
   VERSION_VAR MOAB_VERSION
   )
+
+# Defined by the package-init preamble.  MOAB exports no optional components,
+# so this only reports an error if a caller asks for one that does not exist.
+check_required_components(MOAB)
