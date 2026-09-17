@@ -1236,8 +1236,19 @@ install(
         "${PROJECT_BINARY_DIR}/MOABConfigVersion.cmake"
   DESTINATION ${MOABConfigLocation}
   )
+# MOABConfig.cmake re-runs these Find modules on the consumer's machine to
+# recreate the imported targets libMOAB's link interface names, so they have to
+# ship with the package - the consumer has no other copy of them.
 install(
   FILES "${PROJECT_SOURCE_DIR}/config/ResolveCompilerPaths.cmake"
+        "${PROJECT_SOURCE_DIR}/config/MOABTPLTargets.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindEigen3.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindMETIS.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindNETCDF.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindPARMETIS.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindPNETCDF.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindTEMPESTREMAP.cmake"
+        "${PROJECT_SOURCE_DIR}/config/FindZOLTAN.cmake"
   DESTINATION ${MOABConfigLocation}
   )
 
