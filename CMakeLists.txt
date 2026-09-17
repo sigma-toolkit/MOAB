@@ -1300,7 +1300,6 @@ install(
 install(
   FILES "${PROJECT_SOURCE_DIR}/config/ResolveCompilerPaths.cmake"
         "${PROJECT_SOURCE_DIR}/config/MOABTPLTargets.cmake"
-        "${PROJECT_SOURCE_DIR}/config/FindEigen3.cmake"
         "${PROJECT_SOURCE_DIR}/config/FindMETIS.cmake"
         "${PROJECT_SOURCE_DIR}/config/FindNETCDF.cmake"
         "${PROJECT_SOURCE_DIR}/config/FindPARMETIS.cmake"
