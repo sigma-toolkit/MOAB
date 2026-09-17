@@ -411,48 +411,93 @@ if ( ENABLE_EIGEN )
     endif()
   endif ( DOWNLOAD_EIGEN AND ENABLE_CPM )
 
-  # Prefer the Eigen3Config.cmake an Eigen install provides (Eigen3_DIR or
-  # CMAKE_PREFIX_PATH). Eigen's SameMajorVersion package rejects ranges
-  # spanning major versions.
-  find_package(Eigen3 3.4 NO_MODULE QUIET)
+  # An explicit EIGEN3_INCLUDE_DIR wins over find_package.  Eigen is header-only
+  # and is commonly used straight from an unpacked source tree, which ships no
+  # Eigen3Config.cmake - find_package(NO_MODULE) cannot see such a tree and would
+  # silently bind to whatever system-wide Eigen it does find instead.  This probe
+  # mirrors autotools' --with-eigen3=PATH (config/eigen3.m4), which accepts any
+  # directory containing Eigen/Eigen, so both build systems resolve the same copy.
+  if (EIGEN3_INCLUDE_DIR AND EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/Eigen")
 
-  # Bridge find_package(Eigen3) variables to the EIGEN3_ naming convention
-  # used by SET_VARS_IF_FOUND (which sets MOAB_HAVE_EIGEN3) and all source
-  # code #ifdef guards
-  if (Eigen3_FOUND)
-    set(EIGEN3_FOUND TRUE)
-    get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
-  else()
-    # Header-only installs without CMake package files (e.g. a copied
-    # include/eigen3 tree, or a distro package): locate Eigen/Dense from the
-    # usual hints and check the version from Eigen/src/Core/util/Macros.h.
-    find_path(EIGEN3_INCLUDE_DIR NAMES Eigen/Dense signature_of_eigen3_matrix_library
-      HINTS ${EIGEN3_INCLUDE_DIR} ${EIGEN3_DIR} ${EIGEN3_ROOT} ${EIGEN_DIR} ${EIGEN_ROOT} ${Eigen3_DIR} ${Eigen3_ROOT}
-            ENV EIGEN3_DIR ENV EIGEN3_ROOT ENV EIGEN_DIR ENV EIGEN_ROOT
-      PATH_SUFFIXES include/eigen3 eigen3 include)
-    if (EIGEN3_INCLUDE_DIR AND EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
-      file(STRINGS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h" _moab_eigen_ver
-           REGEX "#define[ \t]+EIGEN_(WORLD|MAJOR|MINOR)_VERSION[ \t]+[0-9]+")
-      string(REGEX REPLACE ".*EIGEN_WORLD_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ew "${_moab_eigen_ver}")
-      string(REGEX REPLACE ".*EIGEN_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_em "${_moab_eigen_ver}")
-      string(REGEX REPLACE ".*EIGEN_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_en "${_moab_eigen_ver}")
-      set(EIGEN3_VERSION "${_moab_ew}.${_moab_em}.${_moab_en}")
-      if (EIGEN3_VERSION VERSION_LESS 3.4 OR NOT _moab_ew EQUAL 3)
-        message(FATAL_ERROR "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or a later 3.x")
-      endif()
-      set(EIGEN3_FOUND TRUE)
-      if (NOT TARGET Eigen3::Eigen)
-        add_library(Eigen3::Eigen INTERFACE IMPORTED)
-        set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
-      endif()
-      message(STATUS "Found Eigen3 ${EIGEN3_VERSION} headers (no Eigen3Config.cmake): ${EIGEN3_INCLUDE_DIR}")
-    else()
-      message(FATAL_ERROR "ENABLE_EIGEN is on but Eigen3 was not found: set Eigen3_DIR to the directory holding "
-                          "Eigen3Config.cmake, or EIGEN3_DIR to an Eigen install prefix or include directory")
+    set(_eigen_macros "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
+    if (NOT EXISTS "${_eigen_macros}")
+      message(FATAL_ERROR
+        "EIGEN3_INCLUDE_DIR=${EIGEN3_INCLUDE_DIR} has Eigen/Eigen but no "
+        "Eigen/src/Core/util/Macros.h; it does not look like an Eigen3 tree.")
     endif()
-  endif()
+    file(READ "${_eigen_macros}" _eigen_macros_txt)
+    string(REGEX MATCH "#define EIGEN_WORLD_VERSION[ \t]+([0-9]+)" _m "${_eigen_macros_txt}")
+    set(_eigen_world ${CMAKE_MATCH_1})
+    string(REGEX MATCH "#define EIGEN_MAJOR_VERSION[ \t]+([0-9]+)" _m "${_eigen_macros_txt}")
+    set(_eigen_major ${CMAKE_MATCH_1})
+    string(REGEX MATCH "#define EIGEN_MINOR_VERSION[ \t]+([0-9]+)" _m "${_eigen_macros_txt}")
+    set(_eigen_minor ${CMAKE_MATCH_1})
+    set(EIGEN3_VERSION "${_eigen_world}.${_eigen_major}.${_eigen_minor}")
 
-  message(STATUS "Found Eigen3: ${EIGEN3_INCLUDE_DIR}")
+    # Same rule as the search below: Eigen 3.4 or a later 3.x.
+    if (EIGEN3_VERSION VERSION_LESS 3.4 OR NOT _eigen_world EQUAL 3)
+      message(FATAL_ERROR
+        "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or a later 3.x")
+    endif()
+
+    # src/CMakeLists.txt puts Eigen3::Eigen on MOAB's public link interface, so
+    # the target has to exist on this path too, not just the find_package one.
+    if (NOT TARGET Eigen3::Eigen)
+      add_library(Eigen3::Eigen INTERFACE IMPORTED)
+      set_target_properties(Eigen3::Eigen PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
+    endif()
+    set(EIGEN3_FOUND TRUE)
+    set(Eigen3_FOUND TRUE)
+    message(STATUS "Found Eigen3 ${EIGEN3_VERSION}: ${EIGEN3_INCLUDE_DIR}")
+
+  else ()
+
+    # Prefer the Eigen3Config.cmake an Eigen install provides (Eigen3_DIR or
+    # CMAKE_PREFIX_PATH). Eigen's SameMajorVersion package rejects ranges
+    # spanning major versions.
+    find_package(Eigen3 3.4 NO_MODULE QUIET)
+
+    # Bridge find_package(Eigen3) variables to the EIGEN3_ naming convention
+    # used by SET_VARS_IF_FOUND (which sets MOAB_HAVE_EIGEN3) and all source
+    # code #ifdef guards
+    if (Eigen3_FOUND)
+      set(EIGEN3_FOUND TRUE)
+      get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+    else()
+      # Header-only installs without CMake package files (e.g. a copied
+      # include/eigen3 tree, or a distro package): locate Eigen/Dense from the
+      # usual hints and check the version from Eigen/src/Core/util/Macros.h.
+      find_path(EIGEN3_INCLUDE_DIR NAMES Eigen/Dense signature_of_eigen3_matrix_library
+        HINTS ${EIGEN3_INCLUDE_DIR} ${EIGEN3_DIR} ${EIGEN3_ROOT} ${EIGEN_DIR} ${EIGEN_ROOT} ${Eigen3_DIR} ${Eigen3_ROOT}
+              ENV EIGEN3_DIR ENV EIGEN3_ROOT ENV EIGEN_DIR ENV EIGEN_ROOT
+        PATH_SUFFIXES include/eigen3 eigen3 include)
+      if (EIGEN3_INCLUDE_DIR AND EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
+        file(STRINGS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h" _moab_eigen_ver
+             REGEX "#define[ \t]+EIGEN_(WORLD|MAJOR|MINOR)_VERSION[ \t]+[0-9]+")
+        string(REGEX REPLACE ".*EIGEN_WORLD_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ew "${_moab_eigen_ver}")
+        string(REGEX REPLACE ".*EIGEN_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_em "${_moab_eigen_ver}")
+        string(REGEX REPLACE ".*EIGEN_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_en "${_moab_eigen_ver}")
+        set(EIGEN3_VERSION "${_moab_ew}.${_moab_em}.${_moab_en}")
+        if (EIGEN3_VERSION VERSION_LESS 3.4 OR NOT _moab_ew EQUAL 3)
+          message(FATAL_ERROR "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or a later 3.x")
+        endif()
+        set(EIGEN3_FOUND TRUE)
+        if (NOT TARGET Eigen3::Eigen)
+          add_library(Eigen3::Eigen INTERFACE IMPORTED)
+          set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
+        endif()
+        message(STATUS "Found Eigen3 ${EIGEN3_VERSION} headers (no Eigen3Config.cmake): ${EIGEN3_INCLUDE_DIR}")
+      else()
+        message(FATAL_ERROR "ENABLE_EIGEN is on but Eigen3 was not found: set Eigen3_DIR to the directory holding "
+                            "Eigen3Config.cmake, or EIGEN3_DIR to an Eigen install prefix or include directory")
+      endif()
+    endif()
+
+    message(STATUS "Found Eigen3: ${EIGEN3_INCLUDE_DIR}")
+
+  endif ()
+
   # Use the upper-case package name so the macro defines MOAB_HAVE_EIGEN3,
   # the symbol the config header and all source-level guards test for.
   SET_VARS_IF_FOUND(EIGEN3 RECOMMENDED "Eigen3" "Eigen3 headers as supplement to BLAS/LAPACK implementations" EIGEN3_INCLUDE_DIR EIGEN3_LIBRARIES )
