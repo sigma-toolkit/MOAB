@@ -685,6 +685,11 @@ if ( ENABLE_ZOLTAN )
   endif (MOAB_HAVE_ZOLTAN)
 endif (ENABLE_ZOLTAN )
 
+# Set below once the E3SM meshes the coupler tests read are known to be on
+# disk.  Declared here so the tests can be gated on it even when TempestRemap
+# is off and the download block never runs.
+set(MOAB_HAVE_EXTMESHES FALSE)
+
 # Check for TempestRemap availability if Eigen3 headers have been found already
 if ( ENABLE_TEMPESTREMAP )
   if (NOT EIGEN3_FOUND)
@@ -711,6 +716,15 @@ if ( ENABLE_TEMPESTREMAP )
       # and GCC predefines "linux" as 1, so a build directory such as moab-linux-full compiles
       # to moab-1-full and the tests look for meshes in a directory that does not exist.
       set(MOAB_DEFINES "${MOAB_DEFINES} -DEXT_DATA_DIR=\\\"${EXT_DATA_DIR}/\\\"")
+
+      # The autotools build has gated this on --download-extmeshfiles since
+      # forever; CMake had no equivalent and always fetched.  Keep the fetching
+      # as the default - these meshes are only good for the coupler tests, and
+      # those only exist when TempestRemap resolved, so getting this far is
+      # itself the request for them - but make it possible to say no and
+      # configure without touching the network.
+      option(MOAB_DOWNLOAD_EXT_MESHES
+        "Download the external E3SM mesh files that the coupler tests read" ON)
 
       # file(DOWNLOAD url dest) truncates dest before it starts and, with no STATUS argument,
       # reports nothing when it fails -- so every reconfigure on a machine that cannot reach the
@@ -750,16 +764,54 @@ if ( ENABLE_TEMPESTREMAP )
         endif()
       endfunction()
 
-      # case: ne4pg2_o240
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/AtmPhys_pg2.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/AtmPhys_pg2.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/land_p8.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/land_p8.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/ne4pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/ne4pg2_p8.h5m")
+      set(MOAB_E3SM_MESH_URL
+        "https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm")
+      set(MOAB_MISSING_E3SM_MESHES "")
+      foreach(mesh
+          ne4pg2_o240/AtmPhys_pg2.h5m
+          ne4pg2_o240/land_p8.h5m
+          ne4pg2_o240/ne4pg2_p8.h5m
+          ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m
+          ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m
+          ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m
+          ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m )
+        # The helper leaves a mesh that is already here alone, so a tree that
+        # already has the meshes keeps its coupler tests when downloading is
+        # switched off.
+        if(MOAB_DOWNLOAD_EXT_MESHES)
+          moab_download_external_mesh("${MOAB_E3SM_MESH_URL}/${mesh}" "${EXT_E3SM_DATA_DIR}/${mesh}")
+        endif()
+        set(mesh_size 0)
+        if(EXISTS "${EXT_E3SM_DATA_DIR}/${mesh}")
+          file(SIZE "${EXT_E3SM_DATA_DIR}/${mesh}" mesh_size)
+        endif()
+        if(NOT mesh_size GREATER 0)
+          list(APPEND MOAB_MISSING_E3SM_MESHES "${mesh}")
+        endif()
+      endforeach()
 
-      # case: ne30pg2_r05_oECv3_ICG
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m")
+      # A test whose input is missing cannot pass, so it should not be built at
+      # all rather than be built and fail - which is what the autotools build
+      # has always done by gating those tests on HAVE_EXTMESHES.
+      if(MOAB_MISSING_E3SM_MESHES)
+        string(REPLACE ";" "\n    " MOAB_MISSING_E3SM_MESHES
+          "${MOAB_MISSING_E3SM_MESHES}")
+        if(MOAB_DOWNLOAD_EXT_MESHES)
+          # Asked for and did not get (the helper already warned per file).
+          message(STATUS
+            "Skipping the coupler tests that read these E3SM meshes:\n    "
+            "${MOAB_MISSING_E3SM_MESHES}\n"
+            "Drop the files into ${EXT_E3SM_DATA_DIR} and reconfigure to get "
+            "those tests back." )
+        else()
+          message(STATUS
+            "MOAB_DOWNLOAD_EXT_MESHES is off and these E3SM meshes are not "
+            "present, so the coupler tests that read them are skipped:\n    "
+            "${MOAB_MISSING_E3SM_MESHES}" )
+        endif()
+      else()
+        set(MOAB_HAVE_EXTMESHES TRUE)
+      endif()
     endif(MOAB_HAVE_TEMPESTREMAP)
   endif (NOT EIGEN3_FOUND)
 endif( ENABLE_TEMPESTREMAP )
