@@ -1,6 +1,6 @@
 cmake_minimum_required( VERSION 3.20 )
 
-set (CMAKE_CXX_STANDARD 14)
+set (CMAKE_CXX_STANDARD 17)
 set (CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if (NOT WIN32)
@@ -1456,6 +1456,7 @@ SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/advanced/smoothing/makefile
   examples/advanced/smoothing/LaplacianSmoother.cpp
   examples/advanced/smoothing/LloydRelaxation.cpp
+  examples/advanced/smoothing/BoundaryDensity.hpp
   examples/advanced/smoothing/MeshOptimizationMetrics.hpp
   examples/advanced/smoothing/MeshOptimizerCore.hpp
   examples/advanced/smoothing/MeshOptimization.cpp
@@ -1488,7 +1489,8 @@ SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/earthsystem/earth/AddFieldtoPG2.cpp
   examples/earthsystem/earth/copyPartition.cpp
   examples/earthsystem/earth/ExtractLand.cpp
-  examples/earthsystem/earth/addConnec.cpp )
+  examples/earthsystem/earth/addConnec.cpp
+  examples/earthsystem/earth/ParallelRemapTemplate.cpp )
 
 include(AutoconfHeader)
 moab_install_docs(${MOAB_EXAMPLES})

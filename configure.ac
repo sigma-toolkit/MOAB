@@ -117,9 +117,9 @@ AM_CONDITIONAL([HAVE_ZCAT],[test "x" = "x$ZCAT"])
 # Check for Pthread usage
 AX_PTHREAD
 
-# Check how to add std=c++14 flag enabled
-# VSM: C++14 is a hard requirement from 5.7.0+ (C++11 was required from 5.2.1 to 5.6.0)
-AX_CXX_COMPILE_STDCXX([14],noext,[mandatory])
+# C++17 is required by the modern iMOAB examples and parallel tests.
+# (C++11 was required from 5.2.1 to 5.6.0, and C++14 for 5.7.0.)
+AX_CXX_COMPILE_STDCXX([17],noext,[mandatory])
 
 FATHOM_TEMPLATE_SPECIALIZATION
 FATHOM_TEMPLATE_FUNC_SPECIALIZATION

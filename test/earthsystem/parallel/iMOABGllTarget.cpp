@@ -1,5 +1,5 @@
 /*
- * imoab_gll_target.cpp
+ * iMOABGllTarget.cpp
  *
  * Online iMOAB projection onto a continuous spectral-element (CGLL) target, checked for the two
  * properties the cross-rank row assembly promises:
@@ -39,7 +39,7 @@
 #include "TestUtil.hpp"
 #include "moab/CpuTimer.hpp"
 #include "moab/ProgOptions.hpp"
-#include "imoab_coupler_utils.hpp"
+#include "iMOABCouplerUtils.hpp"
 
 #include <algorithm>
 #include <cmath>

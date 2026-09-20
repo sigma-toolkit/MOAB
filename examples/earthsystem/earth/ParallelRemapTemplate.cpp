@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -146,7 +147,7 @@ class iMOABRuntime
     bool initialized_;
 };
 
-enum class DiscretizationMethod
+enum class DiscretizationMethod : std::uint8_t  // NOLINT(performance-enum-size)
 {
     FiniteVolume,
     ContinuousGll,
@@ -209,13 +210,13 @@ class RemapConfiguration
 {
   public:
     RemapConfiguration( std::string source_mesh, std::string target_mesh, std::optional< std::string > output_mesh,
-                        std::optional< std::string > map_file,
-                        std::string read_options, std::string weights_id, Discretization source_discretization,
-                        Discretization target_discretization, std::string source_field, std::string target_field,
-                        int ghost_layers, int filter_type, bool write_local_intersection )
+                         std::optional< std::string > map_file,
+                         std::string read_options, std::string weights_id, Discretization source_discretization_value,
+                         Discretization target_discretization_value, std::string source_field, std::string target_field,
+                         int ghost_layers, int filter_type, bool write_local_intersection )
         : source_mesh( std::move( source_mesh ) ), target_mesh( std::move( target_mesh ) ), output_mesh( std::move( output_mesh ) ),
           map_file( std::move( map_file ) ), read_options( std::move( read_options ) ), weights_id( std::move( weights_id ) ),
-          source_discretization( std::move( source_discretization ) ), target_discretization( std::move( target_discretization ) ),
+          source_discretization( source_discretization_value ), target_discretization( target_discretization_value ),
           source_field( std::move( source_field ), source_discretization ), target_field( std::move( target_field ), target_discretization ),
           ghost_layers( ghost_layers ), filter_type( filter_type ), write_local_intersection( write_local_intersection )
     {
@@ -557,11 +558,12 @@ RemapConfiguration parse_command_line( int argc, char* argv[] )
 }  // namespace
 
 int main( int argc, char* argv[] )
+try
 {
-    RemapConfiguration configuration = parse_command_line( argc, argv );
     MpiSession mpi( &argc, &argv );
     try
     {
+        const RemapConfiguration configuration = parse_command_line( argc, argv );
         RemapWorkflow( configuration, mpi, argc, argv ).run();
     }
     catch( const std::exception& error )
@@ -571,4 +573,9 @@ int main( int argc, char* argv[] )
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
+}
+catch( const std::exception& error )
+{
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
 }
