@@ -299,8 +299,11 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       COMMENT "Running all iMOAB BfB regression configs via ctest")
 
     # Fortran tests
-    set( MBTRF_TESTS parallel/imoab_ptest.F parallel/imoab_coupler_fortran.F90 parallel/imoab_coupler_caas.F90  )
-    
+    set( MBTRF_TESTS )
+    if ( ENABLE_FORTRAN )
+      set( MBTRF_TESTS parallel/imoab_ptest.F parallel/imoab_coupler_fortran.F90 parallel/imoab_coupler_caas.F90  )
+    endif ( ENABLE_FORTRAN )
+
     foreach( fname ${MBTRF_TESTS} )
       string( REPLACE ".F90" "" base ${fname} ) # For F90
       string( REPLACE ".F" "" base ${base} ) # For F77
