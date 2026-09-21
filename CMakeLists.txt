@@ -369,7 +369,9 @@ if ( ENABLE_EIGEN )
   endif()
 
   message(STATUS "Found Eigen3: ${EIGEN3_INCLUDE_DIR}")
-  SET_VARS_IF_FOUND(Eigen3 RECOMMENDED "Eigen3" "Eigen3 headers as supplement to BLAS/LAPACK implementations" EIGEN3_INCLUDE_DIR EIGEN3_LIBRARIES )
+  # Use the upper-case package name so the macro defines MOAB_HAVE_EIGEN3,
+  # the symbol the config header and all source-level guards test for.
+  SET_VARS_IF_FOUND(EIGEN3 RECOMMENDED "Eigen3" "Eigen3 headers as supplement to BLAS/LAPACK implementations" EIGEN3_INCLUDE_DIR EIGEN3_LIBRARIES )
 
   LIST(APPEND LOGGING_WATCHED_VARIABLES
     EIGEN3_INCLUDE_DIR )
