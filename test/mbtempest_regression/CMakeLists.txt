@@ -47,6 +47,7 @@ set(MBTEMPEST_EXE ${EXECUTABLE_OUTPUT_PATH}/mbtempest)
 set(MBCMPMAPS_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpmaps)
 set(MBCMPFILES_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpfiles)
 set(MBPART_EXE ${EXECUTABLE_OUTPUT_PATH}/mbpart)
+set(MBCMPFILES_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpfiles)
 
 # Working directory for test outputs (per-build, not committed)
 set(MBTEMPEST_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/work)
@@ -337,6 +338,23 @@ macro(add_partition_test)
       set_tests_properties(${PT_NAME} PROPERTIES
         DEPENDS "${PT_DEPENDS}"
       )
+    endif()
+    # The partitioned copies must be the same mesh, to the bit, as the files the serial run
+    # reads: a serial-vs-parallel compare on perturbed inputs measures the perturbation, not
+    # the decomposition (mbpart --scale_sphere used to move ~20% of the coordinates by an ulp).
+    if(MOAB_HAVE_HDF5)
+      add_test(NAME ${PT_NAME}_target_fidelity
+        COMMAND ${MBCMPFILES_EXE} -c -i ${PT_TARGET} -j ${PT_OUTPUT_TARGET}
+        WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+      add_test(NAME ${PT_NAME}_source_fidelity
+        COMMAND ${MBCMPFILES_EXE} -c -i ${PT_SOURCE} -j ${PT_OUTPUT_INFERRED}
+        WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+      set_tests_properties(${PT_NAME}_target_fidelity ${PT_NAME}_source_fidelity PROPERTIES
+        LABELS "mbtempest;mbtempest_partition;mbtempest_fidelity"
+        DEPENDS "${PT_NAME}"
+        TIMEOUT 120)
+      _mbt_require_meshes(${PT_NAME}_target_fidelity)
+      _mbt_require_meshes(${PT_NAME}_source_fidelity)
     endif()
   endif()
   _mbt_require_meshes(${PT_NAME})
