@@ -369,11 +369,15 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     else
     {
         DataArray3D< double > dataGLLJacobianSrc;
+        // Node numbering first, coordinates from it second. A discontinuous source numbers its
+        // nodes per element (face*nP*nP + p*nP + q, the convention the kernels and the DoF maps
+        // use), so the coordinate arrays get one entry per element node, like the DGLL areas;
+        // with continuous numbering they had one per unique node and the dimension check below
+        // failed for every DGLL map.
+        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc,
+                          m_srcDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshInput, m_nDofsPEl_Src, dataGLLNodesSrc, dSourceCenterLon,
                                                dSourceCenterLat, dSourceVertexLon, dSourceVertexLat );
-
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc );
 
         if( m_srcDiscType == DiscretizationType_CGLL )
         {
@@ -402,11 +406,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     else
     {
         DataArray3D< double > dataGLLJacobianDest;
+        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest,
+                          m_destDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshOutput, m_nDofsPEl_Dest, dataGLLNodesDest, dTargetCenterLon,
                                                dTargetCenterLat, dTargetVertexLon, dTargetVertexLat );
-
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest );
 
         if( m_destDiscType == DiscretizationType_CGLL )
         {
@@ -920,11 +923,15 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     else
     {
         DataArray3D< double > dataGLLJacobianSrc;
+        // Node numbering first, coordinates from it second. A discontinuous source numbers its
+        // nodes per element (face*nP*nP + p*nP + q, the convention the kernels and the DoF maps
+        // use), so the coordinate arrays get one entry per element node, like the DGLL areas;
+        // with continuous numbering they had one per unique node and the dimension check below
+        // failed for every DGLL map.
+        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc,
+                          m_srcDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshInput, m_nDofsPEl_Src, dataGLLNodesSrc, dSourceCenterLon,
                                                dSourceCenterLat, dSourceVertexLon, dSourceVertexLat );
-
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc );
 
         if( m_srcDiscType == DiscretizationType_CGLL )
         {
@@ -951,11 +958,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     else
     {
         DataArray3D< double > dataGLLJacobianDest;
+        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest,
+                          m_destDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshOutput, m_nDofsPEl_Dest, dataGLLNodesDest, dTargetCenterLon,
                                                dTargetCenterLat, dTargetVertexLon, dTargetVertexLat );
-
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest );
 
         if( m_destDiscType == DiscretizationType_CGLL )
         {
