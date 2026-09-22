@@ -161,6 +161,14 @@ set(MBTEMPEST_MESH_FIXTURE "mbtempest_base_meshes")
 # Attach the fixture requirement to a test unless it is one of the generators itself. The
 # TEST guard matters: the MPI and partition macros below add nothing at all when MPI or Zoltan
 # is missing, and set_tests_properties on an absent test is a hard configure error.
+# Turn a DEPENDS relation into a CTest fixture.
+#
+# DEPENDS only *orders* two tests that are both in the run; it does not pull the producer in.
+# So `ctest -R <one remap>` ran without its partitioned inputs, and `ctest -R compare` compared
+# whatever maps happened to be on disk from an earlier build. A fixture does pull the producer
+# in, and is also what makes `ctest -j` safe: every producer of a file this test reads is
+# guaranteed to have finished. Each producer becomes the setup of a fixture named after itself,
+# and each consumer requires those fixtures in addition to keeping DEPENDS for the ordering.
 # Every file a test writes into the work directory is claimed here, and the end of this file
 # refuses to configure if any file has two writers. Two tests writing one file under ctest -j
 # is a race that presents as something else entirely -- "mbpart did not produce", a segfault in
@@ -209,14 +217,6 @@ macro(_mbt_claim_map_output tname args)
     endif()
   endforeach()
 endmacro()
-
-# NOTE (split/bfb-regression-harness vs split/cli-tool-fixes boundary): this macro's true
-# original-history creator is 6f12ee232, categorized in split/cli-tool-fixes (stacks AFTER this
-# branch). It is restored here, out of its true commit, because 999dc4d87 (genuinely bucket-3)
-# already calls it two call sites down (mbtempest_parity_native_${NP_CASE} /
-# mbtempest_parity_compare_${NP_CASE}) and CMake requires the macro defined before use in file
-# order. split/cli-tool-fixes cherry-picking 6f12ee232 will re-conflict on this exact definition
-# as a harmless already-present duplicate; drop its copy and keep this one.
 macro(_mbt_link_deps tname deps)
   if(TEST ${tname})
     set(_mbt_fx "")
@@ -267,6 +267,7 @@ macro(add_mbtempest_test)
     )
   endif()
   _mbt_require_meshes(${MT_NAME})
+  _mbt_link_deps(${MT_NAME} "${MT_DEPENDS}")
   _mbt_claim_map_output(${MT_NAME} "${MT_ARGS}")
   if(NOT MT_NORECORD)
     if("${MT_LABELS}" MATCHES "mbtempest_gen")
@@ -299,6 +300,7 @@ macro(add_mbtempest_mpi_test)
     endif()
   endif()
   _mbt_require_meshes(${MT_NAME})
+  _mbt_link_deps(${MT_NAME} "${MT_DEPENDS}")
   _mbt_claim_map_output(${MT_NAME} "${MT_ARGS}")
   _mbt_record("MPI|${MT_NAME}|${MT_NPROCS}|${MT_ARGS}")
 endmacro()
@@ -339,6 +341,7 @@ macro(add_map_compare_test)
       )
     endif()
   endif()
+  _mbt_link_deps(${MC_NAME} "${MC_DEPENDS}")
   set(_mc_fields 0)
   if(MC_CHECK_FIELDS)
     set(_mc_fields 1)
@@ -370,6 +373,7 @@ macro(add_file_compare_test)
       DEPENDS "${FC_DEPENDS}"
     )
   endif()
+  _mbt_link_deps(${FC_NAME} "${FC_DEPENDS}")
   set(_fc_extra "")
   if(FC_TAG)
     set(_fc_extra "${_fc_extra}-n ${FC_TAG} ")
@@ -416,6 +420,7 @@ macro(add_baseline_test)
       DEPENDS "${BL_DEPENDS}"
     )
   endif()
+  _mbt_link_deps(${BL_NAME} "${BL_DEPENDS}")
 endmacro()
 
 # Add a mesh partitioning test using mbpart with --inferred for co-partitioning
@@ -462,9 +467,12 @@ macro(add_partition_test)
         TIMEOUT 120)
       _mbt_require_meshes(${PT_NAME}_target_fidelity)
       _mbt_require_meshes(${PT_NAME}_source_fidelity)
+      _mbt_link_deps(${PT_NAME}_target_fidelity "${PT_NAME}")
+      _mbt_link_deps(${PT_NAME}_source_fidelity "${PT_NAME}")
     endif()
   endif()
   _mbt_require_meshes(${PT_NAME})
+  _mbt_link_deps(${PT_NAME} "${PT_DEPENDS}")
   _mbt_claim_output(${PT_NAME} "${PT_OUTPUT_TARGET}")
   _mbt_claim_output(${PT_NAME} "${PT_OUTPUT_INFERRED}")
   _mbt_record("PART|${PT_NAME}|${PT_NPROCS}|${PT_TARGET}|${PT_SOURCE}|${PT_OUTPUT_TARGET}|${PT_OUTPUT_INFERRED}")

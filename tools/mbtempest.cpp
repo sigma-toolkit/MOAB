@@ -65,6 +65,9 @@
 
 // standard C++ includes
 #include <iostream>
+
+// Listed by --diagnostics; defined below, next to main().
+static void print_diagnostic_variables( std::ostream& os );
 #include <iomanip>
 #include <cstdlib>
 #include <vector>
@@ -131,6 +134,7 @@ class ToolContext
     bool kdtreeSearch{ true };                ///< Enable KD-tree for spatial searches
     bool advFrontSearch{ false };             ///< Set by "--advfront/-a"; disables kdtreeSearch after parsing
     bool fCheck{ false };                     ///< Enable additional checking during remapping
+    bool fListDiagnostics{ false };           ///< --diagnostics: list the debugging dumps and exit
     std::string gllAssembly{ "exchange" };     ///< --gll_assembly: exchange | legacy
     bool fVolumetric{ false };                ///< Enable volumetric (3D) remapping
     bool useGnomonicProjection{ false };      ///< Use gnomonic projection for certain operations
@@ -370,6 +374,11 @@ class ToolContext
 
         opts.addOpt< void >( "checkmap", "Check the generated map for conservation and consistency", &fCheck );
 
+        opts.addOpt< void >( "diagnostics",
+                             "List the environment variables that make mbtempest dump internal "
+                             "orderings for bit-for-bit debugging, and exit",
+                             &fListDiagnostics );
+
         opts.addOpt< void >( "verify",
                              "Verify the accuracy of the maps by projecting analytical functions from source to target "
                              "grid by applying the maps",
@@ -408,6 +417,12 @@ class ToolContext
 
         // Parse command line
         opts.parseCommandLine( argc, argv );
+
+        if( fListDiagnostics )
+        {
+            print_diagnostic_variables( std::cout );
+            exit( 0 );
+        }
 
         // "--advfront/-a" requests the advancing-front algorithm, i.e. NOT the Kd-tree search.
         if( advFrontSearch ) kdtreeSearch = false;
@@ -1019,6 +1034,51 @@ static inline double sample_stationary_vortex( double dLon, double dLat ) noexce
 /////////////////////////////////////////////////////////////
 
 //#define MOAB_DBG
+// Every environment variable mbtempest reads. These write internal orderings and intermediate
+// quantities that no command-line output exposes, and they exist because a bit-for-bit
+// difference between two runs is almost always a difference in one of them. Keep this list in
+// step with the getenv() calls in src/Remapping and src/IntxMesh -- it is what --diagnostics
+// prints, and it is the only place they are documented.
+static void print_diagnostic_variables( std::ostream& os )
+{
+    os << "\nmbtempest diagnostic dumps\n"
+       << "--------------------------\n"
+       << "Set a variable to a path PREFIX; each MPI rank writes <prefix>.<rank>. They are\n"
+       << "independent, cost nothing when unset, and do not change the computed map.\n\n"
+
+       << "MBTEMPEST_DUMP_OVERLAP_ORDER=<prefix>\n"
+       << "    Every overlap (intersection) polygon in the order this rank visits it:\n"
+       << "        <source GLOBAL_ID> <target GLOBAL_ID> <ghost flag> <area> | <x y z> ...\n"
+       << "    The visiting order is what the per-cell area sums depend on, and the vertices\n"
+       << "    are written at 17 digits because a mesh export is not precise enough to compare\n"
+       << "    intersection geometry. Use it when cell areas or conservative weights differ\n"
+       << "    between two runs: it separates a differing piece SET from differing piece AREAS\n"
+       << "    from a differing polygon.\n\n"
+
+       << "MBTEMPEST_DUMP_STENCIL=<prefix>\n"
+       << "    The reconstruction stencil of every source cell, in the order the least-squares\n"
+       << "    fit consumes it:\n"
+       << "        <source GLOBAL_ID> <n> <adjacent GLOBAL_ID>:<ring distance> ...\n"
+       << "    Use it for high-order FV (-o 2 and above): a differing stencil set means the\n"
+       << "    coverage is truncating a ring, which needs more ghost layers, not a fix in the\n"
+       << "    fit.\n\n"
+
+       << "MBTEMPEST_DUMP_GLL_ASSEMBLY=<prefix>\n"
+       << "    For a continuous-GLL source, the term list of each degree of freedom's nodal\n"
+       << "    area, in the order the direct-stiffness sum adds them:\n"
+       << "        <GLOBAL_DOFS> <n> <element GLOBAL_ID>:<element Jacobian> ... = <sum>\n"
+       << "    Use it when area_a differs for a CGLL source: a differing term SET means the\n"
+       << "    sum is partial on that rank and the nodes need cross-rank assembly; the same\n"
+       << "    set in a different ORDER means only the summation order needs fixing.\n\n"
+
+       << "MBTEMPEST_DUMP_INCIRCLE=<prefix>\n"
+       << "    Near-degenerate in-circle tests from the native Delaunay kernel: the quads whose\n"
+       << "    four points are co-circular to within the tolerance, where the diagonal is\n"
+       << "    chosen by the GLOBAL_ID tie-break rather than by geometry.\n\n"
+
+       << "Comparison scripts for these dumps live with the regression suite.\n\n";
+}
+
 int main( int argc, char* argv[] )
 {
     try

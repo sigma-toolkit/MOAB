@@ -131,6 +131,12 @@ int main( int argc, char* argv[] )
                                 "partition based on cuts computed for original master mesh.",
                                 &slave_file_name );
 
+    std::string inferred_output_name;
+    opts.addOpt< std::string >( "inferred_output",
+                                "(Zoltan) Write the partitioned inferred slave mesh to this file "
+                                "(default: the slave file name with _inferred appended).",
+                                &inferred_output_name );
+
     bool rescale_spherical_radius = false;
     opts.addOpt< void >( "scale_sphere",
                          "(Zoltan) If the meshes are defined on a sphere, rescale radius as needed "
@@ -513,9 +519,16 @@ int main( int argc, char* argv[] )
                           << " seconds" << std::endl;
             }
 
-            size_t lastindex                 = slave_file_name.find_last_of( "." );
-            std::string inferred_output_file = slave_file_name.substr( 0, lastindex ) + "_inferred" +
-                                               slave_file_name.substr( lastindex, slave_file_name.size() );
+            // The default name is derived from the slave file, so two runs that infer a
+            // partition for the same source mesh against different masters write the same
+            // file and race when run concurrently. --inferred_output names it directly.
+            std::string inferred_output_file = inferred_output_name;
+            if( inferred_output_file.empty() )
+            {
+                size_t lastindex     = slave_file_name.find_last_of( "." );
+                inferred_output_file = slave_file_name.substr( 0, lastindex ) + "_inferred" +
+                                       slave_file_name.substr( lastindex, slave_file_name.size() );
+            }
 
             // Save the resulting mesh
             std::cout << "Saving inferred file to " << inferred_output_file << "..." << std::endl;
