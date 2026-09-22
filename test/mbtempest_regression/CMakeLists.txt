@@ -416,7 +416,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_o1_np2
 add_map_compare_test(NAME mbtempest_compare_ne30_rll90_fv_fv_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_o1;mbtempest_remap_ne30_rll90_fv_fv_o1_np2")
 
@@ -438,7 +438,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_o1_np4
 add_map_compare_test(NAME mbtempest_compare_ne30_rll90_fv_fv_o1_serial_vs_np4
   MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_o1_np4.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_o1;mbtempest_remap_ne30_rll90_fv_fv_o1_np4")
 
@@ -472,7 +472,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_ico30_fv_fv_o1_np2
 add_map_compare_test(NAME mbtempest_compare_ne30_ico30_fv_fv_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_ico30_fv_fv_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_ico30_fv_fv_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ne30_ico30_fv_fv_o1;mbtempest_remap_ne30_ico30_fv_fv_o1_np2")
 
@@ -506,7 +506,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o1_np2
 add_map_compare_test(NAME mbtempest_compare_ne30_icod30_fv_fv_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_icod30_fv_fv_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_icod30_fv_fv_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ne30_icod30_fv_fv_o1;mbtempest_remap_ne30_icod30_fv_fv_o1_np2")
 
@@ -540,7 +540,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_rll90_ne30_fv_fv_o1_np2
 add_map_compare_test(NAME mbtempest_compare_rll90_ne30_fv_fv_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_rll90_ne30_fv_fv_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_rll90_ne30_fv_fv_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_rll90_ne30_fv_fv_o1;mbtempest_remap_rll90_ne30_fv_fv_o1_np2")
 
@@ -574,7 +574,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_ico30_ne30_fv_fv_o1_np2
 add_map_compare_test(NAME mbtempest_compare_ico30_ne30_fv_fv_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_ico30_ne30_fv_fv_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_ico30_ne30_fv_fv_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ico30_ne30_fv_fv_o1;mbtempest_remap_ico30_ne30_fv_fv_o1_np2")
 
@@ -602,7 +602,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o2_np2
 add_map_compare_test(NAME mbtempest_compare_ne30_icod30_fv_fv_o2_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_icod30_fv_fv_o2.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_icod30_fv_fv_o2_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ne30_icod30_fv_fv_o2;mbtempest_remap_ne30_icod30_fv_fv_o2_np2")
 
@@ -709,7 +709,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_cgll_fv_o4_o1_np2
 add_map_compare_test(NAME mbtempest_compare_cgll_fv_o4_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_cgll_fv_o4_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_cgll_fv_o4_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel;mbtempest_se"
   DEPENDS "mbtempest_remap_cgll_fv_o4_o1;mbtempest_remap_cgll_fv_o4_o1_np2")
 
@@ -732,7 +732,7 @@ add_mbtempest_mpi_test(NAME mbtempest_remap_cgll_fv_o2_o1_np2
 add_map_compare_test(NAME mbtempest_compare_cgll_fv_o2_o1_serial_vs_np2
   MAP1 ${MBTEMPEST_TEST_DIR}/map_cgll_fv_o2_o1.nc
   MAP2 ${MBTEMPEST_TEST_DIR}/map_cgll_fv_o2_o1_np2.nc
-  TOL 1e-12
+  TOL 0.0
   LABELS "mbtempest_parallel;mbtempest_se"
   DEPENDS "mbtempest_remap_cgll_fv_o2_o1;mbtempest_remap_cgll_fv_o2_o1_np2")
 

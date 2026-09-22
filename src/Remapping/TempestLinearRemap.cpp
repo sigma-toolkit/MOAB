@@ -398,10 +398,9 @@ double moab::TempestOnlineMap::QLTLimiter( int caasIteration,
     constexpr bool useMOABAdjacencies = true;
 #ifdef USE_ComputeAdjacencyRelations
     if( useMOABAdjacencies )
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, m_remapper->m_target_entities,
-                                   useMOABAdjacencies );
+        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies );
     else
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, m_remapper->m_target_entities, useMOABAdjacencies,
+        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies,
                                    this->m_remapper->m_target );
 #else
     moab::MeshTopoUtil mtu( m_interface );
@@ -428,14 +427,13 @@ double moab::TempestOnlineMap::QLTLimiter( int caasIteration,
             if( useMOABAdjacencies )
             {
                 moab::Range ents;
-                // ents.insert( m_remapper->m_target_entities.index( m_remapper->m_target_entities[index] ) );
-                ents.insert( m_remapper->m_target_entities[index] );
+                ents.insert( m_remapper->m_target_ordered.handles[index] );
                 moab::Range adjEnts;
                 moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
                 for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
                 {
                     // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = m_remapper->m_target_entities.index( *it );
+                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::TargetMesh, *it );
                     // printf("rank: %d, Element %lu, entity: %lu, adjIndex %d\n", rank, index, *it, adjIndex);
                     if( adjIndex >= 0 ) vecAdjTargetFaces[index].insert( adjIndex );
                 }
@@ -664,14 +662,13 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
         if( useMOABAdjacencies )
         {
             moab::ErrorCode rval =
-                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, m_remapper->m_covering_source_entities,
-                                           useMOABAdjacencies );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
+                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, Remapper::CoveringMesh, useMOABAdjacencies );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
         }
         else
         {
             moab::ErrorCode rval =
-                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, m_remapper->m_covering_source_entities,
-                                           useMOABAdjacencies, m_meshInputCov );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
+                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, Remapper::CoveringMesh, useMOABAdjacencies,
+                                           m_meshInputCov );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
         }
     }
 #else
@@ -702,12 +699,12 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
             if( useMOABAdjacencies )
             {
                 moab::Range ents;
-                ents.insert( m_remapper->m_covering_source_entities[ixS] );
+                ents.insert( m_remapper->m_covering_source_ordered.handles[ixS] );
                 moab::Range adjEnts;
                 moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
                 for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
                 {
-                    int adjIndex = m_remapper->m_covering_source_entities.index( *it );
+                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::CoveringMesh, *it );
                     if( adjIndex >= 0 ) vecSourceOvTarget[ixT].insert( adjIndex );
                 }
             }

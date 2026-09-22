@@ -136,6 +136,10 @@ ErrorCode TempestRemapper::clear()
     m_covering_source_vertices.clear();
     m_target_entities.clear();
     m_target_vertices.clear();
+    m_source_ordered.clear();
+    m_covering_source_ordered.clear();
+    m_target_ordered.clear();
+    m_overlap_ordered.clear();
     m_overlap_entities.clear();
 
     return MB_SUCCESS;
@@ -600,7 +604,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         if( !m_source ) m_source = new Mesh();
         if( outputEnabled ) dbgprint.printf( 0, "Converting (source) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_source, m_source_set, m_source_entities,
-                                                         &m_source_vertices ),
+                                                         &m_source_vertices, m_source_ordered ),
                         "Can't convert source mesh to Tempest" );
         if( m_source_entities.size() == 0 && m_source_vertices.size() != 0 )
         {
@@ -613,7 +617,8 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         if( outputEnabled )
             dbgprint.printf( 0, "Converting (covering source) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_covering_source, m_covering_source_set,
-                                                         m_covering_source_entities, &m_covering_source_vertices ),
+                                                         m_covering_source_entities, &m_covering_source_vertices,
+                                                         m_covering_source_ordered ),
                         "Can't convert convering source mesh to TempestRemap format" );
     }
     else if( ctx == Remapper::TargetMesh )
@@ -621,7 +626,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         if( !m_target ) m_target = new Mesh();
         if( outputEnabled ) dbgprint.printf( 0, "Converting (target) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_target, m_target_set, m_target_entities,
-                                                         &m_target_vertices ),
+                                                         &m_target_vertices, m_target_ordered ),
                         "Can't convert target mesh to Tempest" );
         if( m_target_entities.size() == 0 && m_target_vertices.size() != 0 ) this->point_cloud_target = true;
     }
@@ -639,10 +644,62 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
     return moab::MB_SUCCESS;
 }
 
+void TempestRemapper::OrderedEntities::build_lookup()
+{
+    lookup.resize( handles.size() );
+    for( size_t i = 0; i < handles.size(); ++i ) lookup[i] = std::make_pair( handles[i], (int)i );
+    std::sort( lookup.begin(), lookup.end() );
+}
+
+int TempestRemapper::OrderedEntities::index_of( moab::EntityHandle eh ) const
+{
+    auto it = std::lower_bound( lookup.begin(), lookup.end(), std::make_pair( eh, -1 ) );
+    if( it == lookup.end() || it->first != eh ) return -1;
+    return it->second;
+}
+
+const std::vector< moab::EntityHandle >& TempestRemapper::GetMeshEntitiesOrdered(
+    Remapper::IntersectionContext ctx ) const
+{
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            return m_source_ordered.handles;
+        case Remapper::TargetMesh:
+            return m_target_ordered.handles;
+        case Remapper::OverlapMesh:
+            return m_overlap_ordered.handles;
+        case Remapper::CoveringMesh:
+            return m_covering_source_ordered.handles;
+        case Remapper::DEFAULT:
+        default:
+            MB_SET_ERR_RET_VAL( "Invalid context passed to GetMeshEntitiesOrdered", m_overlap_ordered.handles );
+    }
+}
+
+int TempestRemapper::GetMeshEntityIndex( Remapper::IntersectionContext ctx, moab::EntityHandle eh ) const
+{
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            return m_source_ordered.index_of( eh );
+        case Remapper::TargetMesh:
+            return m_target_ordered.index_of( eh );
+        case Remapper::OverlapMesh:
+            return m_overlap_ordered.index_of( eh );
+        case Remapper::CoveringMesh:
+            return m_covering_source_ordered.index_of( eh );
+        case Remapper::DEFAULT:
+        default:
+            return -1;
+    }
+}
+
 ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
                                                             EntityHandle mesh_set,
                                                             moab::Range& elems,
-                                                            moab::Range* pverts )
+                                                            moab::Range* pverts,
+                                                            OrderedEntities& ordered )
 {
     NodeVector& nodes = mesh->nodes;
     FaceVector& faces = mesh->faces;
@@ -674,25 +731,26 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
         useRange = false;
     }
 
+    // Tempest face order is ascending GLOBAL_ID, ties (e.g. GLOBAL_ID unset) broken by handle.
+    // Handle order is an accident of file layout and, in parallel, of migration arrival order;
+    // ordering by GLOBAL_ID makes every downstream accumulation over faces (areas, DoF maps,
+    // overlap-piece sums) identical for any element order and any decomposition. The ordered
+    // handle list is kept in `ordered` so callers can pair Tempest face i with its entity.
     std::vector< int > globIds( nelems );
     moab::Tag gid = m_interface->globalId_tag();
-    MB_CHK_ERR( m_interface->tag_get_data( gid, elems, &globIds[0] ) );
-    std::vector< size_t > sortedIdx;
-    if( offlineWorkflow )
-    {
-        sortedIdx.resize( nelems );
-        // initialize original index locations
-        std::iota( sortedIdx.begin(), sortedIdx.end(), 0 );
-        // sort indexes based on comparing values in v, using std::stable_sort instead of std::sort
-        // to avoid unnecessary index re-orderings when v contains elements of equal values
-        std::sort( sortedIdx.begin(), sortedIdx.end(),
-                   [&globIds]( size_t i1, size_t i2 ) { return globIds[i1] < globIds[i2]; } );
-    }
+    if( nelems ) MB_CHK_ERR( m_interface->tag_get_data( gid, elems, &globIds[0] ) );
+    std::vector< size_t > sortedIdx( nelems );
+    std::iota( sortedIdx.begin(), sortedIdx.end(), 0 );
+    std::stable_sort( sortedIdx.begin(), sortedIdx.end(),
+                      [&globIds]( size_t i1, size_t i2 ) { return globIds[i1] < globIds[i2]; } );
 
+    ordered.clear();
+    ordered.handles.resize( nelems );
     for( unsigned iface = 0; iface < nelems; ++iface )
     {
-        Face& face           = faces[iface];
-        EntityHandle ehandle = ( offlineWorkflow ? elems[sortedIdx[iface]] : elems[iface] );
+        Face& face             = faces[iface];
+        EntityHandle ehandle   = elems[sortedIdx[iface]];
+        ordered.handles[iface] = ehandle;
 
         // get the connectivity for each edge
         const EntityHandle* connectface;
@@ -710,6 +768,7 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
             face.SetNode( iverts, indx );
         }
     }
+    ordered.build_lookup();
 
     unsigned nnodes = verts.size();
     nodes.resize( nnodes );
@@ -749,12 +808,11 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
 
 ///////////////////////////////////////////////////////////////////////////////////
 
-bool IntPairComparator( const std::array< int, 3 >& a, const std::array< int, 3 >& b )
+static bool OverlapOrderComparator( const std::array< int, 4 >& a, const std::array< int, 4 >& b )
 {
-    if( std::get< 1 >( a ) == std::get< 1 >( b ) )
-        return std::get< 2 >( a ) < std::get< 2 >( b );
-    else
-        return std::get< 1 >( a ) < std::get< 1 >( b );
+    if( std::get< 1 >( a ) != std::get< 1 >( b ) ) return std::get< 1 >( a ) < std::get< 1 >( b );
+    if( std::get< 3 >( a ) != std::get< 3 >( b ) ) return std::get< 3 >( a ) < std::get< 3 >( b );
+    return std::get< 0 >( a ) < std::get< 0 >( b );
 }
 
 moab::ErrorCode moab::TempestRemapper::GetOverlapAugmentedEntities( moab::Range& sharedGhostEntities )
@@ -805,8 +863,13 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
     // Allocate for the overlap mesh
     if( !m_overlap ) m_overlap = new Mesh();
 
-    std::vector< std::array< int, 3 > > sorted_overlap_order( n_overlap_entitites,
-                                                              std::array< int, 3 >( { -1, -1, -1 } ) );
+    // Per overlap face: { original index, source local index, target local index, target GLOBAL_ID }.
+    // The sort key is (source local index, target GLOBAL_ID, original index): local indices are
+    // GLOBAL_ID-ordered, so within one source face the pieces are visited in ascending target
+    // GLOBAL_ID -- also for pieces whose target is owned by another rank (local index -1), which
+    // keeps the per-source accumulations identical on every rank that holds the source face.
+    std::vector< std::array< int, 4 > > sorted_overlap_order( n_overlap_entitites,
+                                                              std::array< int, 4 >( { -1, -1, -1, -1 } ) );
     {
         Tag srcParentTag, tgtParentTag;
         MB_CHK_ERR( m_interface->tag_get_handle( "SourceParent", srcParentTag ) );
@@ -817,9 +880,14 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
 
         // We need a global to local numbering
         Tag gidtag = m_interface->globalId_tag();
-        std::vector< int > gids_src( m_covering_source_entities.size(), -1 ), gids_tgt( m_target_entities.size(), -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( gidtag, m_covering_source_entities, gids_src.data() ) );
-        MB_CHK_ERR( m_interface->tag_get_data( gidtag, m_target_entities, gids_tgt.data() ) );
+        // Local (Tempest face) indices follow the GLOBAL_ID-ordered handle lists, not the ranges.
+        const std::vector< EntityHandle >& src_ordered = m_covering_source_ordered.handles;
+        const std::vector< EntityHandle >& tgt_ordered = m_target_ordered.handles;
+        std::vector< int > gids_src( src_ordered.size(), -1 ), gids_tgt( tgt_ordered.size(), -1 );
+        if( !src_ordered.empty() )
+            MB_CHK_ERR( m_interface->tag_get_data( gidtag, src_ordered.data(), src_ordered.size(), gids_src.data() ) );
+        if( !tgt_ordered.empty() )
+            MB_CHK_ERR( m_interface->tag_get_data( gidtag, tgt_ordered.data(), tgt_ordered.size(), gids_tgt.data() ) );
 
         // Global-id -> local-index lookup.
         //
@@ -881,16 +949,21 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
             }
             else
                 std::get< 2 >( sorted_overlap_order[ix] ) = find_lid( index_tgt, rbids_tgt[ix] );
+            std::get< 3 >( sorted_overlap_order[ix] ) = rbids_tgt[ix];
         }
-        // now sort the overlap elements such that they are ordered by source parent first
-        // and then target parent next
-        std::sort( sorted_overlap_order.begin(), sorted_overlap_order.end(), IntPairComparator );
+        // order by source parent, then target parent GLOBAL_ID, then original index (a fixed
+        // total order, so the result does not depend on how the overlap set was assembled)
+        std::sort( sorted_overlap_order.begin(), sorted_overlap_order.end(), OverlapOrderComparator );
 
+        m_overlap_ordered.clear();
+        m_overlap_ordered.handles.resize( n_overlap_entitites );
         for( unsigned ie = 0; ie < n_overlap_entitites; ++ie )
         {
-            m_overlap->vecSourceFaceIx[ie] = std::get< 1 >( sorted_overlap_order[ie] );
-            m_overlap->vecTargetFaceIx[ie] = std::get< 2 >( sorted_overlap_order[ie] );
+            m_overlap->vecSourceFaceIx[ie]  = std::get< 1 >( sorted_overlap_order[ie] );
+            m_overlap->vecTargetFaceIx[ie]  = std::get< 2 >( sorted_overlap_order[ie] );
+            m_overlap_ordered.handles[ie]   = m_overlap_entities[std::get< 0 >( sorted_overlap_order[ie] )];
         }
+        m_overlap_ordered.build_lookup();
     }
 
     FaceVector& faces = m_overlap->faces;
@@ -1430,6 +1503,7 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
                                                          // incrementing the reference?
         m_covering_source_vertices = m_source_vertices;  // this is a tempest mesh object; careful about
                                                          // incrementing the reference?
+        m_covering_source_ordered  = m_source_ordered;
 #ifdef MOAB_HAVE_MPI
     }
 #endif
@@ -2269,8 +2343,9 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
             }
             else
             {
-                masks.resize( m_source_entities.size() );
-                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_source_entities, &masks[0] ),
+                masks.resize( m_source_ordered.handles.size() );
+                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_source_ordered.handles.data(),
+                                                           m_source_ordered.handles.size(), &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
             }
             return MB_SUCCESS;
@@ -2284,8 +2359,9 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
             }
             else
             {
-                masks.resize( m_target_entities.size() );
-                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_target_entities, &masks[0] ),
+                masks.resize( m_target_ordered.handles.size() );
+                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_target_ordered.handles.data(),
+                                                           m_target_ordered.handles.size(), &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
             }
             return MB_SUCCESS;
