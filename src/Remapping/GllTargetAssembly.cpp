@@ -200,7 +200,9 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
     std::map< int, int > localRowOf, localColOf;
     for( size_t i = 0; i < rowGdofOfLocal.size(); ++i )
         if( rowGdofOfLocal[i] != UINT_MAX ) localRowOf[(int)rowGdofOfLocal[i]] = (int)i;
-    for( size_t j = 0; j < col_gdofmap.size(); ++j )
+    m_nColsAppended = 0;
+    m_appColOfGid.clear();
+    for( size_t j = 0; j < col_gdofmap.size() && (int)j < m_nTotDofs_SrcCov; ++j )
         if( col_gdofmap[j] != UINT_MAX ) localColOf.emplace( (int)col_gdofmap[j], (int)j );
 
     m_rowOwned.assign( rowGdofOfLocal.size(), 0 );
@@ -220,14 +222,189 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
             if( lc == localColOf.end() )
             {
                 // A source DoF this rank never had in coverage: it reached us inside a
-                // neighbour's element row. Give it a column index of its own.
-                col_gdofmap.push_back( (unsigned)cv.first );
-                col_dtoc_dofmap.push_back( -1 );
-                lc = localColOf.emplace( cv.first, (int)col_gdofmap.size() - 1 ).first;
+                // neighbour's element row. It becomes the next column after the coverage
+                // columns, so the matrix width m_nTotDofs_SrcCov + m_nColsAppended covers it
+                // (col_gdofmap of a continuous source has an unused tail past the unique DoFs;
+                // reuse it before growing).
+                const int newCol = m_nTotDofs_SrcCov + m_nColsAppended++;
+                if( (size_t)newCol >= col_gdofmap.size() ) col_gdofmap.resize( newCol + 1, UINT_MAX );
+                col_gdofmap[newCol] = (unsigned)cv.first;
+                lc                  = localColOf.emplace( cv.first, newCol ).first;
+                m_appColOfGid[cv.first] = newCol;
             }
             smatMap( lr->second, lc->second ) = cv.second / J;
         }
     }
+    MB_CHK_ERR( this->SetupExchangeApply( dir, localRowOf ) );
+    return MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::SetupExchangeApply( const SharedDofDirectory& dir,
+                                                            const std::map< int, int >& localRowOf )
+{
+    m_appColSendTo.clear();
+    m_appColSendCol.clear();
+    m_appColSendGid.clear();
+    m_rowSendTo.clear();
+    m_rowSendRow.clear();
+    m_rowSendGid.clear();
+    m_rowOfGid.clear();
+    m_applyExchange = true;
+#ifdef MOAB_HAVE_MPI
+    if( !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
+    const int rank = m_pcomm->rank(), P = m_pcomm->size();
+
+    // Rows: the owner of a shared node sends its value to every other holder.
+    const std::vector< int >& uniq = dir.unique_gdofs();
+    for( size_t iu = 0; iu < uniq.size(); ++iu )
+    {
+        auto lr = localRowOf.find( uniq[iu] );
+        if( lr == localRowOf.end() ) continue;
+        if( dir.owner( (int)iu ) == rank )
+        {
+            const int* sh = dir.sharers( (int)iu );
+            for( int k = 0; k < dir.num_sharers( (int)iu ); ++k )
+                if( sh[k] != rank )
+                {
+                    m_rowSendTo.push_back( sh[k] );
+                    m_rowSendRow.push_back( lr->second );
+                    m_rowSendGid.push_back( uniq[iu] );
+                }
+        }
+        else
+            m_rowOfGid[uniq[iu]] = lr->second;
+    }
+
+    // Appended columns: rendezvous at rank gid % P. Every rank offers the gids of its coverage
+    // columns and requests its appended ones; the rendezvous names the lowest offering rank as
+    // provider and tells it who needs what.
+    std::map< int, int > covColOfGid;
+    for( int j = 0; j < m_nTotDofs_SrcCov && j < (int)col_gdofmap.size(); ++j )
+        if( col_gdofmap[j] != UINT_MAX ) covColOfGid.emplace( (int)col_gdofmap[j], j );
+    TupleList tlA;
+    tlA.initialize( 4, 0, 0, 0, (unsigned)std::max< size_t >( 1, covColOfGid.size() + m_appColOfGid.size() ) );
+    tlA.enableWriteAccess();
+    auto pushA = [&]( int gid, int kind ) {
+        const unsigned n   = tlA.get_n();
+        tlA.vi_wr[4 * n]     = gid % P;
+        tlA.vi_wr[4 * n + 1] = gid;
+        tlA.vi_wr[4 * n + 2] = kind;  // 0 offer, 1 request
+        tlA.vi_wr[4 * n + 3] = rank;
+        tlA.inc_n();
+    };
+    for( const auto& kv : covColOfGid ) pushA( kv.first, 0 );
+    for( const auto& kv : m_appColOfGid ) pushA( kv.first, 1 );
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlA, 0 );
+
+    std::map< int, int > provider;                          // gid -> lowest offering rank
+    std::vector< std::pair< int, int > > requests;          // (gid, requester)
+    for( unsigned i = 0; i < tlA.get_n(); ++i )
+    {
+        const int gid = tlA.vi_rd[4 * i + 1], kind = tlA.vi_rd[4 * i + 2], who = tlA.vi_rd[4 * i + 3];
+        if( kind == 0 )
+        {
+            auto it = provider.find( gid );
+            if( it == provider.end() || who < it->second ) provider[gid] = who;
+        }
+        else
+            requests.emplace_back( gid, who );
+    }
+    int missing = 0;
+    TupleList tlB;
+    tlB.initialize( 3, 0, 0, 0, (unsigned)std::max< size_t >( 1, requests.size() ) );
+    tlB.enableWriteAccess();
+    for( const auto& rq : requests )
+    {
+        auto it = provider.find( rq.first );
+        if( it == provider.end() )
+        {
+            missing++;
+            continue;
+        }
+        const unsigned n   = tlB.get_n();
+        tlB.vi_wr[3 * n]     = it->second;
+        tlB.vi_wr[3 * n + 1] = rq.first;
+        tlB.vi_wr[3 * n + 2] = rq.second;
+        tlB.inc_n();
+    }
+    int missingAll = 0;
+    MPI_Allreduce( &missing, &missingAll, 1, MPI_INT, MPI_SUM, m_pcomm->comm() );
+    if( missingAll )
+        MB_SET_ERR( MB_FAILURE, missingAll << " appended source columns are in no rank's coverage" );
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlB, 0 );
+    for( unsigned i = 0; i < tlB.get_n(); ++i )
+    {
+        const int gid = tlB.vi_rd[3 * i + 1], who = tlB.vi_rd[3 * i + 2];
+        auto c        = covColOfGid.find( gid );
+        if( c == covColOfGid.end() ) MB_SET_ERR( MB_FAILURE, "named provider of column " << gid << " does not hold it" );
+        m_appColSendTo.push_back( who );
+        m_appColSendCol.push_back( c->second );
+        m_appColSendGid.push_back( gid );
+    }
+#else
+    (void)dir;
+    (void)localRowOf;
+#endif
+    return MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::ExchangeAppendedColumns()
+{
+#ifdef MOAB_HAVE_MPI
+    if( !m_applyExchange || !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
+    TupleList tl;
+    tl.initialize( 2, 0, 0, 1, (unsigned)std::max< size_t >( 1, m_appColSendTo.size() ) );
+    tl.enableWriteAccess();
+    for( size_t k = 0; k < m_appColSendTo.size(); ++k )
+    {
+        const unsigned n = tl.get_n();
+        tl.vi_wr[2 * n]     = m_appColSendTo[k];
+        tl.vi_wr[2 * n + 1] = m_appColSendGid[k];
+        tl.vr_wr[n]         = m_colVector( m_appColSendCol[k] );
+        tl.inc_n();
+    }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+    size_t got = 0;
+    for( unsigned i = 0; i < tl.get_n(); ++i )
+    {
+        auto it = m_appColOfGid.find( tl.vi_rd[2 * i + 1] );
+        if( it == m_appColOfGid.end() ) MB_SET_ERR( MB_FAILURE, "received an unrequested column value" );
+        m_colVector( it->second ) = tl.vr_rd[i];
+        got++;
+    }
+    if( got != m_appColOfGid.size() )
+        MB_SET_ERR( MB_FAILURE, "received " << got << " of " << m_appColOfGid.size() << " appended column values" );
+#endif
+    return MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::ExchangeOwnedRows()
+{
+#ifdef MOAB_HAVE_MPI
+    if( !m_applyExchange || !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
+    TupleList tl;
+    tl.initialize( 2, 0, 0, 1, (unsigned)std::max< size_t >( 1, m_rowSendTo.size() ) );
+    tl.enableWriteAccess();
+    for( size_t k = 0; k < m_rowSendTo.size(); ++k )
+    {
+        const unsigned n = tl.get_n();
+        tl.vi_wr[2 * n]     = m_rowSendTo[k];
+        tl.vi_wr[2 * n + 1] = m_rowSendGid[k];
+        tl.vr_wr[n]         = m_rowVector( m_rowSendRow[k] );
+        tl.inc_n();
+    }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+    size_t got = 0;
+    for( unsigned i = 0; i < tl.get_n(); ++i )
+    {
+        auto it = m_rowOfGid.find( tl.vi_rd[2 * i + 1] );
+        if( it == m_rowOfGid.end() ) MB_SET_ERR( MB_FAILURE, "received a row value for a node this rank does not hold" );
+        m_rowVector( it->second ) = tl.vr_rd[i];
+        got++;
+    }
+    if( got != m_rowOfGid.size() )
+        MB_SET_ERR( MB_FAILURE, "received " << got << " of " << m_rowOfGid.size() << " non-owned row values" );
+#endif
     return MB_SUCCESS;
 }
 
@@ -324,14 +501,30 @@ void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
                                                  dVertexLat );
 
     // Which side are we? The writer calls this with the owned source or the owned target mesh.
+    // Everything below is collective, so every early exit must be taken by all ranks together.
     const bool isSrc = ( &mesh == m_meshInput );
-    if( !isSrc && &mesh != m_meshOutput ) return;
     const std::vector< unsigned >& gmap = isSrc ? srccol_gdofmap : row_gdofmap;
     const std::vector< EntityHandle >& ents =
         m_remapper->GetMeshEntitiesOrdered( isSrc ? Remapper::SourceMesh : Remapper::TargetMesh );
-    if( ents.size() != mesh.faces.size() || gmap.empty() ) return;
+    int usable = ( ( isSrc || &mesh == m_meshOutput ) && ents.size() == mesh.faces.size() ) ? 1 : 0;
+    for( int k = 0; usable && k < dataGLLnodes.GetSubColumns(); k++ )
+        for( int i = 0; usable && i < dataGLLnodes.GetRows(); i++ )
+            for( int j = 0; usable && j < dataGLLnodes.GetColumns(); j++ )
+            {
+                const int iNode = dataGLLnodes[i][j][k] - 1;
+                if( iNode < 0 || (size_t)iNode >= gmap.size() || gmap[iNode] == UINT_MAX ) usable = 0;
+            }
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm && m_pcomm->size() > 1 )
+    {
+        int u = usable;
+        MPI_Allreduce( &u, &usable, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+    }
+#endif
+    if( !usable ) return;  // keep the base-class coordinates, on every rank
     std::vector< int > gid( ents.size(), -1 );
-    if( MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), ents.data(), ents.size(), gid.data() ) )
+    if( !ents.empty() &&
+        MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), ents.data(), ents.size(), gid.data() ) )
         _EXCEPTIONT( "cannot read element GLOBAL_IDs for GLL node coordinates" );
 
     DataArray1D< double > dG;
@@ -345,7 +538,6 @@ void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
             for( int j = 0; j < dataGLLnodes.GetColumns(); j++ )
             {
                 const int iNode = dataGLLnodes[i][j][k] - 1;
-                if( (size_t)iNode >= gmap.size() || gmap[iNode] == UINT_MAX ) return;  // no ids: keep base
                 Node node;
                 ApplyLocalMap( face, mesh.nodes, dG[j], dG[i], node );
                 double lon, lat;
@@ -394,8 +586,9 @@ moab::ErrorCode moab::TempestOnlineMap::CheckGllDofCounts( DiscretizationType sr
                             { "target", tgtType, m_nDofsPEl_Dest, &row_gdofmap, Remapper::TargetMesh, m_meshOutput } };
     for( const Side& sd : sides )
     {
+        // the discretization type is the same on every rank, so this skip is collective-safe;
+        // an empty DoF map on one rank is not, so it is not a reason to skip
         if( sd.type != DiscretizationType_CGLL && sd.type != DiscretizationType_DGLL ) continue;
-        if( !sd.mesh || sd.gmap->empty() ) continue;
         std::vector< int > ids;
         ids.reserve( sd.gmap->size() );
         for( unsigned g : *sd.gmap )
@@ -411,8 +604,9 @@ moab::ErrorCode moab::TempestOnlineMap::CheckGllDofCounts( DiscretizationType sr
                                             << " elements, expected " << nOwnedElems * np2
                                             << " (is the DoF tag the per-element numbering?)" );
         int allQuads = 1;
-        for( size_t k = 0; k < sd.mesh->faces.size(); ++k )
-            if( sd.mesh->faces[k].edges.size() != 4 ) allQuads = 0;
+        if( sd.mesh )
+            for( size_t k = 0; k < sd.mesh->faces.size(); ++k )
+                if( sd.mesh->faces[k].edges.size() != 4 ) allQuads = 0;
         long nElemsGlobal = nOwnedElems;
         long nDofsGlobal  = (long)nLocalDistinct;
         SharedDofDirectory dir;
