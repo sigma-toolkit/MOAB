@@ -27,6 +27,8 @@
 #include "moab/AdaptiveKDTree.hpp"
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include <string>
+#include <map>
 #include "moab/TupleList.hpp"
 #include "moab/MeshTopoUtil.hpp"
 
@@ -198,6 +200,40 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
         AdjacentFaceVector vecAdjFaces;
 
         GetAdjacentFaceVectorByEdge( *m_meshInputCov, ixFirst, nRequiredFaceSetSize, vecAdjFaces );
+
+        // BfB diagnostics: the reconstruction stencil of every source cell, as
+        //     <source GLOBAL_ID> <n> <adjacent GLOBAL_ID>:<distance> ...
+        // in the order the fit uses them. GetAdjacentFaceVectorByEdge grows the set ring by
+        // ring and stops as soon as it holds nRequiredFaceSetSize faces, so a cell whose ring
+        // is incomplete -- which is what the coverage boundary produces, the edgemap returning
+        // InvalidFace there -- gets a different stencil, not merely a different order. Compare
+        // a serial dump against the union of the per-rank dumps to see which it is.
+        if( const char* stencilfile = getenv( "MBTEMPEST_DUMP_STENCIL" ) )
+        {
+            static std::map< const Mesh*, std::vector< int > > covGIDCache;
+            auto itc = covGIDCache.find( m_meshInputCov );
+            if( itc == covGIDCache.end() )
+            {
+                const std::vector< EntityHandle >& covH =
+                    m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+                std::vector< int > gids( covH.size(), -1 );
+                if( covH.size() )
+                    m_interface->tag_get_data( m_interface->globalId_tag(), covH.data(), covH.size(), gids.data() );
+                itc = covGIDCache.emplace( m_meshInputCov, std::move( gids ) ).first;
+            }
+            const std::vector< int >& covGID = itc->second;
+            auto gid_of                      = [&covGID]( int lid ) {
+                return ( lid >= 0 && (size_t)lid < covGID.size() ? covGID[lid] : -1 );
+            };
+            static std::map< std::string, std::ofstream > streams;
+            const std::string key = std::string( stencilfile ) + "." + std::to_string( rank );
+            auto its              = streams.find( key );
+            if( its == streams.end() ) its = streams.emplace( key, std::ofstream( key ) ).first;
+            its->second << gid_of( ixFirst ) << " " << vecAdjFaces.size();
+            for( size_t k = 0; k < vecAdjFaces.size(); k++ )
+                its->second << " " << gid_of( vecAdjFaces[k].first ) << ":" << vecAdjFaces[k].second;
+            its->second << "\n";
+        }
 
         // Number of adjacent Faces
         int nAdjFaces = vecAdjFaces.size();
