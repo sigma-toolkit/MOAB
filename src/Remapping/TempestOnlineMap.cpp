@@ -171,7 +171,7 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapTags( const std::string srcDofT
 ///////////////////////////////////////////////////////////////////////////////
 
 
-moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas()
+moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas( const std::vector< char >& corrected )
 {
     // Nothing to do when the coverage mesh *is* the owned source mesh (serial), or when there
     // is nobody to exchange with.
@@ -229,7 +229,11 @@ moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas()
     tlArea.enableWriteAccess();
     for( size_t i = 0; i < ncov; ++i )
     {
-        if( covGID[i] < 0 ) continue;
+        // Only a cell whose area was actually replaced by its overlap sum has anything to
+        // report. A coverage cell with no local pieces (a ghost-layer cell, or one whose
+        // overlaps all live on another rank) still holds its geometric area, and sending that
+        // would overwrite the owner's corrected value with an uncorrected one.
+        if( covGID[i] < 0 || i >= corrected.size() || !corrected[i] ) continue;
         const int n             = tlArea.get_n();
         tlArea.vi_wr[3 * n]     = bucket_of( covGID[i] );
         tlArea.vi_wr[3 * n + 1] = covGID[i];
@@ -1028,14 +1032,18 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 };
 
                 size_t nUncoveredTarget = 0;
+                std::vector< char > srcAreaCorrected( m_meshInputCov->faces.size(), 0 );
                 for( size_t i = 0; i < m_meshInputCov->faces.size(); i++ )
                 {
                     if( accept_area( dSourceArea[i], m_meshInputCov->vecFaceArea[i] ) )
+                    {
                         m_meshInputCov->vecFaceArea[i] = dSourceArea[i];
+                        srcAreaCorrected[i]            = 1;
+                    }
                 }
                 // The kernels read the coverage areas just corrected above; the map writer
                 // reads the owned source mesh, which in parallel is a different object.
-                MB_CHK_ERR( this->PropagateCorrectedSourceAreas() );
+                MB_CHK_ERR( this->PropagateCorrectedSourceAreas( srcAreaCorrected ) );
                 for( size_t i = 0; i < m_meshOutput->faces.size(); i++ )
                 {
                     if( accept_area( dTargetArea[i], m_meshOutput->vecFaceArea[i] ) )
