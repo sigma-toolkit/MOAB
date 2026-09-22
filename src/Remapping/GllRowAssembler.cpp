@@ -76,9 +76,10 @@ void GllRowAssembler::flush_pieces()
 #ifdef MOAB_HAVE_MPI
 ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir,
                                            ParallelComm* pcomm,
-                                           std::vector< double >& out ) const
+                                           std::vector< double >& out,
+                                           Reduction red ) const
 #else
-ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::vector< double >& out ) const
+ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::vector< double >& out, Reduction red ) const
 #endif
 {
     const size_t nu = dir.num_unique();
@@ -110,6 +111,10 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
                 if( dest == myrank ) continue;  // already have it
                 if( tl.get_n() == tl.get_max() )
                     tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
+                // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
+                tl.enableWriteAccess();
+                    // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
+                    tl.enableWriteAccess();
                 const int n         = tl.get_n();
                 tl.vi_wr[3 * n]     = dest;
                 tl.vi_wr[3 * n + 1] = t.gdof;
@@ -145,6 +150,8 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
             for( size_t i = i0; i < i1; ++i )
                 run.emplace_back( terms[i].egid, terms[i].val );
             MB_CHK_ERR( sum_run( run, "nodal", out[it - dir.unique_gdofs().begin()] ) );
+            // the run is sorted by element GLOBAL_ID: its first term is the canonical choice
+            if( red == Reduction::FirstByElement ) out[it - dir.unique_gdofs().begin()] = run.front().second;
         }
         i0 = i1;
     }
@@ -186,6 +193,8 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
             }
             if( tl.get_n() == tl.get_max() )
                 tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
+                // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
+                tl.enableWriteAccess();
             const int n         = tl.get_n();
             tl.vi_wr[4 * n]     = dir.owner( iu );
             tl.vi_wr[4 * n + 1] = t.gdof;
