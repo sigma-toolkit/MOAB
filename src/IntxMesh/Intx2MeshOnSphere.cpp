@@ -1000,8 +1000,10 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
     int size_gdofs_tag = 0;
     std::vector< int > valsDOFs;
     Tag gdsTag = nullptr;
-    // do not check errors. If gdsTag == nullptr, then no tag found
-    mb->tag_get_handle( "GLOBAL_DOFS", gdsTag );
+    // do not check errors. If gdsTag == nullptr, then no tag found. The name is the source's
+    // DoF tag (GLOBAL_DOFS unless set_coverage_dof_tag_name() said otherwise); GLOBAL_ID is
+    // already carried separately.
+    if( coverageDofTagName != "GLOBAL_ID" ) mb->tag_get_handle( coverageDofTagName.c_str(), gdsTag );
 
     // detect GRID_IMASK tag (set by SCRIP reader on masked meshes; default=1=unmasked)
     int size_imask_tag = 0;
@@ -1532,7 +1534,7 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
                 valsDOFs[j] = TLq.vi_wr[sizeTuple * i + currentIndexIntTuple + j];
             }
             MB_CHK_SET_ERR( mb->tag_set_data( gdsTag, &new_element, 1, &valsDOFs[0] ),
-                            "can't set GLOBAL_DOFS data on coverage mesh" );
+                            "can't set DoF tag data on coverage mesh" );
         }
         // check if we need to retrieve and set GRID_IMASK data on covering source cells
         if( size_imask_tag )

@@ -1451,6 +1451,7 @@ int main( int argc, char* argv[] )
                           << runCtx->nlayers << "); pass '--ghost 0' to force the gnomonic coverage path.\n";
             runCtx->useGnomonicProjection = false;
         }
+        remapper.SetSourceDofTagName( runCtx->doftag_names[0] );
         MB_CHK_SET_ERR( remapper.ConstructCoveringSet( runCtx->epsrel, 1.0, 1.0, runCtx->boxeps, runCtx->rrmGrids,
                                                        runCtx->useGnomonicProjection, runCtx->nlayers ),
                         "Failed to construct covering set" );

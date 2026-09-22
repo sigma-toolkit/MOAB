@@ -638,6 +638,11 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
     }
 #endif
 
+    // The DoF numbering each side was given must produce the number of distinct ids its
+    // discretization implies; a wrong tag (continuous ids on a DGLL side, say) is caught here
+    // rather than as a map with the wrong number of columns.
+    MB_CHK_ERR( this->CheckGllDofCounts( srcType, destType ) );
+
     return moab::MB_SUCCESS;
 }
 
@@ -1601,12 +1606,17 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
     }
     catch( Exception& e )
     {
-        dbgprint.printf( 0, "%s", e.ToString().c_str() );
-        return ( moab::MB_FAILURE );
+        // Through the error handler, not dbgprint: that goes to std::cout, which is buffered and
+        // thrown away when the caller aborts MPI, so a failing rank reported nothing at all.
+        MB_SET_ERR( moab::MB_FAILURE, "TempestRemap exception in GenerateRemappingWeights: " << e.ToString() );
+    }
+    catch( std::exception& e )
+    {
+        MB_SET_ERR( moab::MB_FAILURE, "exception in GenerateRemappingWeights: " << e.what() );
     }
     catch( ... )
     {
-        return ( moab::MB_FAILURE );
+        MB_SET_ERR( moab::MB_FAILURE, "unknown exception in GenerateRemappingWeights" );
     }
     return moab::MB_SUCCESS;
 }
