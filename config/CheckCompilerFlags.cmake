@@ -35,8 +35,27 @@ if ( CMAKE_COMPILER_IS_GNUCXX OR (CMAKE_CXX_COMPILER_ID MATCHES "Clang") )
   ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-fstack-protector-all")
   ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-fpermissive")
   ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-fsignaling-nans")
-  ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-ftrapping-math")
-  ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-fnon-call-exceptions")
+  # Strict floating-point exception semantics. -ftrapping-math keeps the optimizer from
+  # contracting a*b+c into a fused multiply-add in some loops (the result differs by an ulp),
+  # so a MOAB built with it does not reproduce TempestRemap's maps bit for bit -- TempestRemap
+  # is built without it. Off by default: MOAB's own reproducibility (serial == parallel,
+  # element-order invariance) does not depend on it, and the autotools build only adds these
+  # two flags to debug builds. Turn on to trap on FP exceptions.
+  option(MOAB_STRICT_FP_TRAPS
+    "Compile with -ftrapping-math -fnon-call-exceptions (breaks bitwise parity with TempestRemap)" OFF)
+  if(MOAB_STRICT_FP_TRAPS)
+    ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-ftrapping-math")
+    ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-fnon-call-exceptions")
+  else()
+    # FORCE_ADD_FLAGS writes into the CMAKE_CXX_FLAGS cache entry, so a tree configured before
+    # this option existed still carries the flags; strip them so the option means what it says.
+    string(REGEX REPLACE "-ftrapping-math|-fnon-call-exceptions" "" _moab_cxx_flags "${CMAKE_CXX_FLAGS}")
+    string(REGEX REPLACE "  +" " " _moab_cxx_flags "${_moab_cxx_flags}")
+    string(STRIP "${_moab_cxx_flags}" _moab_cxx_flags)
+    if(NOT "${_moab_cxx_flags}" STREQUAL "${CMAKE_CXX_FLAGS}")
+      set(CMAKE_CXX_FLAGS "${_moab_cxx_flags}" CACHE STRING "" FORCE)
+    endif()
+  endif()
   ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-Wno-ignored-attributes")
   ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-Wno-variadic-macros")
   ENABLE_IF_SUPPORTED(MOAB_CXX_FLAGS "-Wno-deprecated-declarations")
