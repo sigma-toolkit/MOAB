@@ -17,6 +17,9 @@
 #include "FiniteElementTools.h"
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/TupleList.hpp"
+#include <algorithm>
+#include <array>
+#include <utility>
 
 #ifdef MOAB_HAVE_NETCDF
 #ifdef MOAB_HAVE_NETCDFPAR
@@ -479,7 +482,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     // value has to be sent to processor row/nB for for fracA and col/nA for fracB
     // vecTargetArea (indexRow ) has to be sent for fracA (index col?)
     // vecTargetFaceArea will have to be sent to col index, with its index !
-    tlValRow.initialize( 2, 0, 0, numr, nS );  // to proc(row),  global row , value
+    // The column travels with the row tuple purely so the fracB accumulation below can be put
+    // in (row, col) order: summing in crystal-router arrival order makes frac_b depend on the
+    // decomposition at the 1e-13 level.
+    tlValRow.initialize( 3, 0, 0, numr, nS );  // to proc(row),  global row, global col, value
     tlValCol.initialize( 3, 0, 0, numr, nS );  // to proc(col),  global row / col, value
     tlValRow.enableWriteAccess();
     tlValCol.enableWriteAccess();
@@ -508,8 +514,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
                 int procCol = ( vecCol[offset] - 1 ) / nAbase;
                 if( procCol >= size ) procCol = size - 1;
                 int nrInd                     = tlValRow.get_n();
-                tlValRow.vi_wr[2 * nrInd]     = procRow;
-                tlValRow.vi_wr[2 * nrInd + 1] = vecRow[offset] - 1;
+                tlValRow.vi_wr[3 * nrInd]     = procRow;
+                tlValRow.vi_wr[3 * nrInd + 1] = vecRow[offset] - 1;
+                tlValRow.vi_wr[3 * nrInd + 2] = vecCol[offset] - 1;
                 tlValRow.vr_wr[nrInd]         = vecS[offset];
                 tlValRow.inc_n();
                 int ncInd                     = tlValCol.get_n();
@@ -534,15 +541,24 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     // so we know that on current task, we received tlValRow
     // reminder dFracA[ col ] += val / vecSourceFaceArea[ col ] * vecTargetFaceArea[ row ];
     //          dFracB[ row ] += val ;
-    for( unsigned i = 0; i < tlValRow.get_n(); i++ )
+    // Sum each row's contributions in ascending (row, col) order -- the order the serial path
+    // walks the matrix in -- rather than in the order the tuples happened to arrive.
     {
-        // int fromProc = tlValRow.vi_wr[2 * i];
-        int gRowInd       = tlValRow.vi_wr[2 * i + 1];
-        int localIndexRow = gRowInd - nBbase * rank;  // modulo nBbase rank is from 0 to size - 1;
-        double wgt        = tlValRow.vr_wr[i];
-        assert( localIndexRow >= 0 );
-        assert( nB - localIndexRow > 0 );
-        dFracB[localIndexRow] += wgt;
+        std::vector< std::pair< int, unsigned > > byRow( tlValRow.get_n() );
+        for( unsigned i = 0; i < tlValRow.get_n(); i++ )
+            byRow[i] = std::make_pair( tlValRow.vi_wr[3 * i + 1], i );
+        std::sort( byRow.begin(), byRow.end(), [&]( const std::pair< int, unsigned >& a,
+                                                    const std::pair< int, unsigned >& b ) {
+            if( a.first != b.first ) return a.first < b.first;
+            return tlValRow.vi_wr[3 * a.second + 2] < tlValRow.vi_wr[3 * b.second + 2];
+        } );
+        for( const auto& e : byRow )
+        {
+            const int localIndexRow = e.first - nBbase * rank;
+            assert( localIndexRow >= 0 );
+            assert( nB - localIndexRow > 0 );
+            dFracB[localIndexRow] += tlValRow.vr_wr[e.second];
+        }
     }
     // to compute dFracA we need vecTargetFaceArea[ row ]; we know the row, and we can get the proc we need it from
 
@@ -600,18 +616,25 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     // now compute reminder dFracA[ col ] += val / vecSourceFaceArea[ col ] * vecTargetFaceArea[ row ];
     // tgtAreaInfo will have at index i the area we need (from row)
     // there should be an easier way :(
-    for( unsigned i = 0; i < tlValCol.get_n(); i++ )
+    // Same for fracA, in ascending (col, row) order: walking the matrix row-major, as the serial
+    // path does, visits each column's contributions with the row index increasing.
     {
-        int rRowInd     = tlValCol.vi_wr[3 * i + 1];
-        int colInd      = tlValCol.vi_wr[3 * i + 2];
-        double val      = tlValCol.vr_wr[i];
-        int localColInd = colInd - rank * nAbase;  // < local nA
-        // we need vecTargetFaceAreaGlobal[ rRowInd ]; this exists on proc procRow
-        auto itMap = areaAtRow.find( rRowInd );  // it should be different from end
-        if( itMap != areaAtRow.end() )
+        std::vector< std::pair< int, unsigned > > byCol( tlValCol.get_n() );
+        for( unsigned i = 0; i < tlValCol.get_n(); i++ )
+            byCol[i] = std::make_pair( tlValCol.vi_wr[3 * i + 2], i );
+        std::sort( byCol.begin(), byCol.end(), [&]( const std::pair< int, unsigned >& a,
+                                                    const std::pair< int, unsigned >& b ) {
+            if( a.first != b.first ) return a.first < b.first;
+            return tlValCol.vi_wr[3 * a.second + 1] < tlValCol.vi_wr[3 * b.second + 1];
+        } );
+        for( const auto& e : byCol )
         {
-            double areaRow = itMap->second;  // we fished a lot for this !
-            dFracA[localColInd] += val / vecSourceFaceArea[localColInd] * areaRow;
+            const unsigned i = e.second;
+            const int rRowInd = tlValCol.vi_wr[3 * i + 1];
+            const int localColInd = e.first - rank * nAbase;  // < local nA
+            auto itMap = areaAtRow.find( rRowInd );
+            if( itMap != areaAtRow.end() )
+                dFracA[localColInd] += tlValCol.vr_wr[i] / vecSourceFaceArea[localColInd] * itMap->second;
         }
     }
 

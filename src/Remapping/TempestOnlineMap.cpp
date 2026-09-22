@@ -844,13 +844,32 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 // difference that propagated into every weight of that source cell.
                 if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_OVERLAP_ORDER" ) )
                 {
-                    // BfB diagnostics: the visiting order and area of every overlap piece,
-                    // one file per rank, so two runs can be diffed piece by piece.
+                    // BfB diagnostics: every overlap piece as
+                    //     <source GLOBAL_ID> <target GLOBAL_ID> <piece area>
+                    // one file per rank. Global ids rather than local indices, so the union of
+                    // the per-rank files from a parallel run can be compared directly against
+                    // the serial file (sort both) -- that is what tells a missing or duplicated
+                    // piece apart from a piece whose area differs in its last bits.
+                    // Ghost pieces (target owned elsewhere) are written with target id -1.
+                    const std::vector< EntityHandle >& covH =
+                        m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+                    const std::vector< EntityHandle >& tgtH =
+                        m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
+                    Tag gidTag = m_interface->globalId_tag();
+                    std::vector< int > covGID( covH.size(), -1 ), tgtGID( tgtH.size(), -1 );
+                    if( covH.size() ) m_interface->tag_get_data( gidTag, covH.data(), covH.size(), covGID.data() );
+                    if( tgtH.size() ) m_interface->tag_get_data( gidTag, tgtH.data(), tgtH.size(), tgtGID.data() );
+
                     std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
                     ofs.precision( 17 );
                     for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
-                        ofs << m_meshOverlap->vecSourceFaceIx[i] << " " << m_meshOverlap->vecTargetFaceIx[i] << " "
-                            << std::scientific << m_meshOverlap->vecFaceArea[i] << "\n";
+                    {
+                        const int ixs = m_meshOverlap->vecSourceFaceIx[i];
+                        const int ixt = m_meshOverlap->vecTargetFaceIx[i];
+                        const int gs  = ( ixs >= 0 && (size_t)ixs < covGID.size() ? covGID[ixs] : -1 );
+                        const int gt  = ( ixt >= 0 && (size_t)ixt < tgtGID.size() ? tgtGID[ixt] : -1 );
+                        ofs << gs << " " << gt << " " << std::scientific << m_meshOverlap->vecFaceArea[i] << "\n";
+                    }
                 }
 
                 for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
