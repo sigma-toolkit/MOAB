@@ -167,6 +167,25 @@ set(MBTEMPEST_MESH_FIXTURE "mbtempest_base_meshes")
 # READ_PART, "Failed to open element group" from two parallel HDF5 writers -- and it has
 # slipped through hand-checking twice. The generator argument (-f for mbtempest, OUTPUT_* for
 # mbpart) is the only place the name appears, so claim it there.
+# Record one step of the suite in a build-system-independent manifest.
+#
+# Every registration macro appends its step here and the manifest is written at the end of this
+# file, as a build-system-independent description of what the suite runs: steps in registration
+# order, which is a topological order of the dependencies. It is an artefact of the build tree
+# and reflects THIS configuration -- a build without MPI or without downloaded baselines
+# registers fewer steps and so writes a shorter manifest. Replaying it from another harness
+# (autotools `make check` has no CTest) would need the steps to be recorded unconditionally
+# and the replayer to skip what the configuration cannot run; neither exists yet.
+#
+# Fields are separated by '|'; paths are relative to the work directory, except a baseline,
+# which is written under @BASELINE@/ so the replayer can skip it when no golds were downloaded.
+macro(_mbt_record line)
+  string(REPLACE "${MBTEMPEST_TEST_DIR}/" "" _mbt_rec "${line}")
+  string(REPLACE "${MBTEMPEST_BASELINE_DIR}/" "@BASELINE@/" _mbt_rec "${_mbt_rec}")
+  string(REPLACE ";" " " _mbt_rec "${_mbt_rec}")
+  set_property(GLOBAL APPEND PROPERTY MBT_MANIFEST "${_mbt_rec}")
+endmacro()
+
 macro(_mbt_claim_output tname fname)
   if(NOT "${fname}" STREQUAL "")
     get_property(_mbt_prev GLOBAL PROPERTY "MBT_WRITER_OF_${fname}")
@@ -191,6 +210,30 @@ macro(_mbt_claim_map_output tname args)
   endforeach()
 endmacro()
 
+# NOTE (split/bfb-regression-harness vs split/cli-tool-fixes boundary): this macro's true
+# original-history creator is 6f12ee232, categorized in split/cli-tool-fixes (stacks AFTER this
+# branch). It is restored here, out of its true commit, because 999dc4d87 (genuinely bucket-3)
+# already calls it two call sites down (mbtempest_parity_native_${NP_CASE} /
+# mbtempest_parity_compare_${NP_CASE}) and CMake requires the macro defined before use in file
+# order. split/cli-tool-fixes cherry-picking 6f12ee232 will re-conflict on this exact definition
+# as a harmless already-present duplicate; drop its copy and keep this one.
+macro(_mbt_link_deps tname deps)
+  if(TEST ${tname})
+    set(_mbt_fx "")
+    # A macro argument is substituted textually, not bound as a variable, so it must be
+    # expanded directly here -- `IN LISTS deps` silently iterates nothing.
+    foreach(_d ${deps})
+      if(TEST ${_d})
+        set_property(TEST ${_d} APPEND PROPERTY FIXTURES_SETUP "fx_${_d}")
+        list(APPEND _mbt_fx "fx_${_d}")
+      endif()
+    endforeach()
+    if(_mbt_fx)
+      set_property(TEST ${tname} APPEND PROPERTY FIXTURES_REQUIRED "${_mbt_fx}")
+    endif()
+  endif()
+endmacro()
+
 macro(_mbt_require_meshes tname)
   if(TEST ${tname} AND NOT ${tname} MATCHES "^mbtempest_gen_")
     set_tests_properties(${tname} PROPERTIES FIXTURES_REQUIRED "${MBTEMPEST_MESH_FIXTURE}")
@@ -201,7 +244,7 @@ endmacro()
 # since mbtempest is MPI-linked and h5m files require parallel HDF5 reader)
 # Usage: add_mbtempest_test(NAME test_name ARGS ... LABELS ... [DEPENDS ...])
 macro(add_mbtempest_test)
-  cmake_parse_arguments(MT "" "NAME" "ARGS;LABELS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(MT "NORECORD" "NAME" "ARGS;LABELS;DEPENDS" ${ARGN})
   if(MOAB_HAVE_MPI AND MPI_FOUND)
     add_test(NAME ${MT_NAME}
       COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1
@@ -225,6 +268,13 @@ macro(add_mbtempest_test)
   endif()
   _mbt_require_meshes(${MT_NAME})
   _mbt_claim_map_output(${MT_NAME} "${MT_ARGS}")
+  if(NOT MT_NORECORD)
+    if("${MT_LABELS}" MATCHES "mbtempest_gen")
+      _mbt_record("MESH|${MT_NAME}|${MT_ARGS}")
+    else()
+      _mbt_record("SERIAL|${MT_NAME}|${MT_ARGS}")
+    endif()
+  endif()
 endmacro()
 
 # Add a parallel mbtempest test (MPI)
@@ -250,6 +300,7 @@ macro(add_mbtempest_mpi_test)
   endif()
   _mbt_require_meshes(${MT_NAME})
   _mbt_claim_map_output(${MT_NAME} "${MT_ARGS}")
+  _mbt_record("MPI|${MT_NAME}|${MT_NPROCS}|${MT_ARGS}")
 endmacro()
 
 # Add a map comparison test using mbcmpmaps
@@ -288,6 +339,11 @@ macro(add_map_compare_test)
       )
     endif()
   endif()
+  set(_mc_fields 0)
+  if(MC_CHECK_FIELDS)
+    set(_mc_fields 1)
+  endif()
+  _mbt_record("CMPMAP|${MC_NAME}|${MC_TOL}|${_mc_fields}|${MC_MAP1}|${MC_MAP2}")
 endmacro()
 
 # Add a mesh/tag comparison test using mbcmpfiles
@@ -314,6 +370,14 @@ macro(add_file_compare_test)
       DEPENDS "${FC_DEPENDS}"
     )
   endif()
+  set(_fc_extra "")
+  if(FC_TAG)
+    set(_fc_extra "${_fc_extra}-n ${FC_TAG} ")
+  endif()
+  if(FC_DIM)
+    set(_fc_extra "${_fc_extra}-d ${FC_DIM}")
+  endif()
+  _mbt_record("CMPFILE|${FC_NAME}|${_fc_extra}|${FC_FILE1}|${FC_FILE2}")
 endmacro()
 
 # Conditionally copy output as baseline or compare against baseline
@@ -399,6 +463,9 @@ macro(add_partition_test)
   _mbt_require_meshes(${PT_NAME})
   _mbt_claim_output(${PT_NAME} "${PT_OUTPUT_TARGET}")
   _mbt_claim_output(${PT_NAME} "${PT_OUTPUT_INFERRED}")
+  _mbt_record("PART|${PT_NAME}|${PT_NPROCS}|${PT_TARGET}|${PT_SOURCE}|${PT_OUTPUT_TARGET}|${PT_OUTPUT_INFERRED}")
+  _mbt_record("CMPFILE|${PT_NAME}_target_fidelity|-c -p ${PT_NPROCS}|${PT_TARGET}|${PT_OUTPUT_TARGET}")
+  _mbt_record("CMPFILE|${PT_NAME}_source_fidelity|-c -p ${PT_NPROCS}|${PT_SOURCE}|${PT_OUTPUT_INFERRED}")
 endmacro()
 
 # ==============================================================================
@@ -463,9 +530,17 @@ set(_mbt_gen_ne30   -t 0 -r 30 -f ne30.h5m)
 set(_mbt_gen_rll90  -t 1 -r 90 -f rll90.h5m)
 set(_mbt_gen_ico30  -t 2 -r 30 -f ico30.h5m)
 set(_mbt_gen_icod30 -t 2 -r 30 -d -f icod30.h5m)
+# Recorded for every base mesh, not only the ones this checkout has to generate: whether they
+# are symlinked from examples/advanced or built by mbtempest is a property of the tree, and the
+# manifest has to describe the suite itself. The replayer skips a MESH step whose output exists.
+foreach(meshfile ne30.h5m rll90.h5m ico30.h5m icod30.h5m)
+  string(REPLACE ".h5m" "" _mbt_base ${meshfile})
+  _mbt_record("MESH|mbtempest_gen_${_mbt_base}|${_mbt_gen_${_mbt_base}}")
+endforeach()
+
 foreach(meshfile ${MBTEMPEST_MESHES_TO_GENERATE})
   string(REPLACE ".h5m" "" _mbt_base ${meshfile})
-  add_mbtempest_test(NAME mbtempest_gen_${_mbt_base}
+  add_mbtempest_test(NAME mbtempest_gen_${_mbt_base} NORECORD
     ARGS ${_mbt_gen_${_mbt_base}}
     LABELS "mbtempest_gen"
     DEPENDS "")
@@ -501,6 +576,7 @@ add_mbtempest_test(NAME mbtempest_se_gen_cs25
 add_test(NAME mbtempest_se_convert_cs30_o4
   COMMAND ${MBCONVERT_EXE} -B ne30_se.g ne30_se_o4.h5m -i GLOBAL_DOFS -r 4
   WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+_mbt_record("CONVERT|mbtempest_se_convert_cs30_o4|-B ne30_se.g ne30_se_o4.h5m -i GLOBAL_DOFS -r 4")
 set_tests_properties(mbtempest_se_convert_cs30_o4 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
@@ -510,6 +586,7 @@ set_tests_properties(mbtempest_se_convert_cs30_o4 PROPERTIES
 add_test(NAME mbtempest_se_convert_cs30_o2
   COMMAND ${MBCONVERT_EXE} -B ne30_se.g ne30_se_o2.h5m -i GLOBAL_DOFS -r 2
   WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+_mbt_record("CONVERT|mbtempest_se_convert_cs30_o2|-B ne30_se.g ne30_se_o2.h5m -i GLOBAL_DOFS -r 2")
 set_tests_properties(mbtempest_se_convert_cs30_o2 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
@@ -519,6 +596,7 @@ set_tests_properties(mbtempest_se_convert_cs30_o2 PROPERTIES
 add_test(NAME mbtempest_se_convert_cs25_o4
   COMMAND ${MBCONVERT_EXE} -B ne25_se.g ne25_se_o4.h5m -i GLOBAL_DOFS -r 4
   WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+_mbt_record("CONVERT|mbtempest_se_convert_cs25_o4|-B ne25_se.g ne25_se_o4.h5m -i GLOBAL_DOFS -r 4")
 set_tests_properties(mbtempest_se_convert_cs25_o4 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
@@ -529,6 +607,7 @@ set_tests_properties(mbtempest_se_convert_cs25_o4 PROPERTIES
 add_test(NAME mbtempest_se_convert_cs25_o2
   COMMAND ${MBCONVERT_EXE} -B ne25_se.g ne25_se_o2.h5m -i GLOBAL_DOFS -r 2
   WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+_mbt_record("CONVERT|mbtempest_se_convert_cs25_o2|-B ne25_se.g ne25_se_o2.h5m -i GLOBAL_DOFS -r 2")
 set_tests_properties(mbtempest_se_convert_cs25_o2 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
@@ -1305,7 +1384,9 @@ macro(add_bfb_parallel_case)
     # same target into the same number of parts must not race on one file under ctest -j.
     set(_bp_tgt_part "${_bp_tgt}_part${BP_NPROCS}_${_bp_pair}.h5m")
     set(_bp_src_inf  "${_bp_src}_inferred${BP_NPROCS}_${_bp_pair}.h5m")
-    if(NOT TEST mbtempest_partition_${_bp_pair}_np${BP_NPROCS})
+    get_property(_bp_have GLOBAL PROPERTY MBT_PARTITIONS)
+    if(NOT "mbtempest_partition_${_bp_pair}_np${BP_NPROCS}" IN_LIST _bp_have)
+      set_property(GLOBAL APPEND PROPERTY MBT_PARTITIONS mbtempest_partition_${_bp_pair}_np${BP_NPROCS})
       add_partition_test(NAME mbtempest_partition_${_bp_pair}_np${BP_NPROCS}
         NPROCS ${BP_NPROCS}
         TARGET ${BP_TARGET} SOURCE ${BP_SOURCE}
@@ -1723,7 +1804,7 @@ endif()
 
 # native GenerateOfflineMap reads Exodus; rll90.g is the same grid mbtempest -t 1 writes to h5m
 if(MOAB_MBTEMPEST_NATIVE_PARITY AND TEMPESTREMAP_GENERATEOFFLINEMAP)
-  add_mbtempest_test(NAME mbtempest_parity_gen_rll90_g
+  add_mbtempest_test(NAME mbtempest_parity_gen_rll90_g NORECORD
     ARGS -t 1 -r 90 -f rll90.g
     LABELS "mbtempest_gen;mbtempest_parity")
 endif()
@@ -1737,7 +1818,7 @@ macro(add_native_parity_case)
     set(_np_ov  ov_parity_${NP_CASE}.g)
     set(_np_mb  map_parity_mb_${NP_CASE}.nc)
     set(_np_nat map_parity_native_${NP_CASE}.nc)
-    add_mbtempest_test(NAME mbtempest_parity_mb_${NP_CASE}
+    add_mbtempest_test(NAME mbtempest_parity_mb_${NP_CASE} NORECORD
       ARGS -t 5 -l ${NP_SOURCE} -l ${NP_TARGET} -i ${_np_ov} -w
            -m ${NP_IN_TYPE} -m ${NP_OUT_TYPE} -o ${NP_IN_NP} -o ${NP_OUT_NP} ${NP_ARGS} -f ${_np_mb}
       LABELS "mbtempest_parity;${NP_LABELS}"
@@ -1796,6 +1877,41 @@ foreach(_np_o 1 2 3)
 endforeach()
 add_native_parity_case(CASE fv_fv_o1_rll SOURCE rll90.h5m SOURCE_G rll90.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
   IN_TYPE fv IN_NP 1 OUT_TYPE fv OUT_NP 1 DEPENDS "mbtempest_parity_gen_rll90_g;mbtempest_se_convert_cs25_o4")
+
+# ==============================================================================
+# Build-system-independent manifest
+# ==============================================================================
+#
+# Everything registered above, as a flat ordered list, written into the build tree. Read it to
+# see what the suite does without reading this file, or to drive the same steps from another
+# harness; it describes this configuration only (see the note at _mbt_record above).
+#
+# Not recorded: the convergence tests (they assert an error ratio, not bit-for-bit equality,
+# and run through a CMake script) and the native-parity category (off by default and needs a
+# GenerateOfflineMap built with matching flags).
+# Baseline-generation mode replaces every gold comparison with a copy, so the manifest it
+# would produce is not the suite -- write nothing rather than let an incomplete one be adopted.
+if(MOAB_MBTEMPEST_GENERATE_BASELINES)
+  message(STATUS "mbtempest regression: baseline-generation mode, suite manifest not written")
+  return()
+endif()
+
+get_property(_mbt_manifest GLOBAL PROPERTY MBT_MANIFEST)
+list(JOIN _mbt_manifest "\n" _mbt_manifest_text)
+set(_mbt_manifest_header
+"# mbtempest regression suite, generated by test/mbtempest_regression/CMakeLists.txt.
+# Do not edit: regenerate by configuring with CMake and copying from the build tree.
+# MESH|name|mbtempest args              (skipped when the -f output already exists)
+# CONVERT|name|mbconvert args
+# SERIAL|name|mbtempest args
+# MPI|name|nprocs|mbtempest args
+# PART|name|nprocs|target|source|out_target|out_inferred
+# CMPMAP|name|tol|check_fields|map1|map2  (map under @BASELINE@/ is skipped when absent)
+# CMPFILE|name|extra flags|file1|file2")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest
+     "${_mbt_manifest_header}\n${_mbt_manifest_text}\n")
+list(LENGTH _mbt_manifest _mbt_manifest_n)
+message(STATUS "mbtempest regression: ${_mbt_manifest_n} steps in mbtempest_suite.manifest")
 
 # ==============================================================================
 # Summary
