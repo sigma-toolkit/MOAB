@@ -125,6 +125,7 @@ class ToolContext
     bool kdtreeSearch{ true };                ///< Enable KD-tree for spatial searches
     bool advFrontSearch{ false };             ///< Set by "--advfront/-a"; disables kdtreeSearch after parsing
     bool fCheck{ false };                     ///< Enable additional checking during remapping
+    std::string gllAssembly{ "exchange" };     ///< --gll_assembly: exchange | legacy
     bool fVolumetric{ false };                ///< Enable volumetric (3D) remapping
     bool useGnomonicProjection{ false };      ///< Use gnomonic projection for certain operations
     bool print_diagnostics{ false };          ///< Print detailed diagnostic information
@@ -367,6 +368,13 @@ class ToolContext
                              "Verify the accuracy of the maps by projecting analytical functions from source to target "
                              "grid by applying the maps",
                              &verifyWeights );
+
+        opts.addOpt< std::string >( "gll_assembly",
+                                    "How rows of a continuous-GLL target are put together across ranks: "
+                                    "'exchange' (default) ships element rows to the node's owner and sums them in "
+                                    "element GLOBAL_ID order, so the map is the same on any rank count; 'legacy' "
+                                    "lets every rank emit its partial rows (duplicates in the file), for A/B only",
+                                    &gllAssembly );
 
         opts.addOpt< std::string >( "var",
                                     "Tag name of the variable to use in the verification study (error metrics for user "
@@ -966,6 +974,14 @@ class ToolContext
                 this->nlayers = ( this->fvMethod == "bilin" ) ? 2 : 3;
             }
         }
+        else if( this->disc_methods[0] == "cgll" || this->disc_methods[0] == "dgll" )
+        {
+            // A spectral-element source needs no neighbours: every kernel samples only the
+            // source element behind each overlap piece, and the continuous nodal areas are
+            // assembled across ranks rather than read off a halo. The p+1 rule below is the
+            // finite-volume reconstruction stencil and does not apply to a spectral order.
+            this->nlayers = 0;
+        }
         else
         {
             // order 1: no ghost layers
@@ -1483,6 +1499,13 @@ int main( int argc, char* argv[] )
             runCtx->timer_push( "setup computation of weights" );
             // Call to generate the remapping weights with the tempest meshes
             moab::TempestOnlineMap* weightMap = new moab::TempestOnlineMap( &remapper );
+            if( runCtx->gllAssembly == "exchange" )
+                weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Exchange );
+            else if( runCtx->gllAssembly == "legacy" )
+                weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Legacy );
+            else
+                MB_SET_ERR( moab::MB_FAILURE, "--gll_assembly must be 'exchange' or 'legacy', got '"
+                                                  << runCtx->gllAssembly << "'" );
             runCtx->timer_pop();
 
             runCtx->timer_push( "compute weights with TempestRemap" );
