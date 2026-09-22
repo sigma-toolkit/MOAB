@@ -95,7 +95,6 @@
 // Both are defined below, next to main(). Declared outside the MPI guard so the serial build
 // sees them too.
 static void print_diagnostic_variables( std::ostream& os );
-static std::string verify_side_file( const std::string& mapFile, const char* suffix );
 
 static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
 #ifdef MOAB_HAVE_MPI
@@ -140,6 +139,7 @@ class ToolContext
     bool advFrontSearch{ false };             ///< Set by "--advfront/-a"; disables kdtreeSearch after parsing
     bool fCheck{ false };                     ///< Enable additional checking during remapping
     bool fListDiagnostics{ false };           ///< --diagnostics: list the debugging dumps and exit
+    std::string solnOutputPrefix;             ///< --soln_output: write verify meshes with solution tags
     bool fVolumetric{ false };                ///< Enable volumetric (3D) remapping
     bool useGnomonicProjection{ false };      ///< Use gnomonic projection for certain operations
     bool print_diagnostics{ false };          ///< Print detailed diagnostic information
@@ -387,6 +387,13 @@ class ToolContext
                              "Verify the accuracy of the maps by projecting analytical functions from source to target "
                              "grid by applying the maps",
                              &verifyWeights );
+
+        opts.addOpt< std::string >( "soln_output",
+                                    "With --verify: also write the source and target meshes carrying the analytical "
+                                    "and projected solution tags, as <prefix>_src.h5m and <prefix>_tgt.h5m. Off by "
+                                    "default; these are debugging aids, and a fixed name would make concurrent runs "
+                                    "collide on one file.",
+                                    &solnOutputPrefix );
 
         opts.addOpt< std::string >( "var",
                                     "Tag name of the variable to use in the verification study (error metrics for user "
@@ -1085,19 +1092,6 @@ static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >&
     return moab::MB_SUCCESS;
 }
 
-// Name for a side file written by --verify. These used to be the fixed "srcWithSolnTag.h5m"
-// and "tgtWithSolnTag2.h5m" in the working directory, so every --verify run in a test suite
-// wrote the same two files; two parallel writers meeting on one HDF5 file fail with "Failed to
-// open element group". Deriving the name from the output map makes it unique per run.
-static std::string verify_side_file( const std::string& mapFile, const char* suffix )
-{
-    std::string base = mapFile.empty() ? std::string( "mbtempest" ) : mapFile;
-    const size_t slash = base.find_last_of( '/' );
-    if( slash != std::string::npos ) base = base.substr( slash + 1 );
-    const size_t dot = base.find_last_of( '.' );
-    if( dot != std::string::npos ) base = base.substr( 0, dot );
-    return base + suffix;
-}
 
 static void print_diagnostic_variables( std::ostream& os )
 {
@@ -1735,10 +1729,10 @@ int main( int argc, char* argv[] )
                                     "Failed to get projected solution on target grid" );
                 }
 
-                // if( !runCtx->skip_io )
+                if( !runCtx->solnOutputPrefix.empty() )
                 {
-                    MB_CHK_SET_ERR( mbCore->write_file( verify_side_file( runCtx->outFilename, "_src_soln.h5m" ).c_str(), nullptr, writeOptions,
-                                                        &runCtx->meshsets[0], 1 ),
+                    MB_CHK_SET_ERR( mbCore->write_file( ( runCtx->solnOutputPrefix + "_src.h5m" ).c_str(), nullptr,
+                                                        writeOptions, &runCtx->meshsets[0], 1 ),
                                     "Failed to write the source mesh with solution tag" );
                 }
 
@@ -1748,10 +1742,10 @@ int main( int argc, char* argv[] )
                                 "Failed to apply weights" );
                 runCtx->timer_pop();
 
-                // if( !runCtx->skip_io )
+                if( !runCtx->solnOutputPrefix.empty() )
                 {
-                    MB_CHK_SET_ERR( mbCore->write_file( verify_side_file( runCtx->outFilename, "_tgt_soln.h5m" ).c_str(), nullptr, writeOptions,
-                                                        &runCtx->meshsets[1], 1 ),
+                    MB_CHK_SET_ERR( mbCore->write_file( ( runCtx->solnOutputPrefix + "_tgt.h5m" ).c_str(), nullptr,
+                                                        writeOptions, &runCtx->meshsets[1], 1 ),
                                     "Failed to write the target mesh with projected solution tag" );
                 }
 
@@ -1786,10 +1780,10 @@ int main( int argc, char* argv[] )
                     fs.close();
                     // for good measure, save the source file too, with the tag AnalyticalSolnSrcExact
                     // it will be used later to test, along with a target file
-                    if( !runCtx->skip_io )
+                    if( !runCtx->solnOutputPrefix.empty() )
                     {
-                        MB_CHK_SET_ERR( mbCore->write_file( verify_side_file( runCtx->outFilename, "_src_soln.h5m" ).c_str(), nullptr, writeOptions,
-                                                            &runCtx->meshsets[0], 1 ),
+                        MB_CHK_SET_ERR( mbCore->write_file( ( runCtx->solnOutputPrefix + "_src.h5m" ).c_str(), nullptr,
+                                                            writeOptions, &runCtx->meshsets[0], 1 ),
                                         "Failed to write the source mesh with solution tag" );
                     }
                 }
