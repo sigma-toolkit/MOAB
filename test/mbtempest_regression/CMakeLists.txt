@@ -1165,8 +1165,10 @@ endforeach()
 # this must fail on at least one rank at np2 -- a passing run would mean the certificate has
 # stopped guarding against truncated stencils. There is no delaunay counterpart: the box-based
 # coverage already reaches about one cell past the targets, which is enough for a Delaunay
-# circumcircle, so at --ghost 0 delaunay legitimately produces the correct map (verified: it
-# did, and the compare against serial showed the same stencils).
+# circumcircle, so at --ghost 0 delaunay legitimately produces a certified map. Observed at np2
+# on ne30->rll90 (pre-fix binary): the certificate did not fire and the map differed from serial
+# in 4 rows only, each a target on a shared edge choosing the other triangle of the same pair --
+# the tie-break case, not a truncated stencil.
 foreach( fvmeth bilin )
   add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail
     NPROCS 2
