@@ -927,10 +927,19 @@ class ToolContext
         // "intbilin" and "intbilingb" were previously omitted here purely
         // because this test matched on the user-facing --fvmethod string and
         // only listed two of the four names; they silently ran with 0 layers.
+        //
+        // "invdist" was omitted for the same reason and is the same kind of method even though
+        // it builds no dual mesh: LinearRemapFVtoFVInvDist locates the source face nearest to
+        // each quadrature point with a kd-tree over the coverage and then walks that face's
+        // edge neighbours. At a coverage boundary those neighbours are InvalidFace, so the
+        // inverse-distance weights are normalised over a short stencil -- visible as entries
+        // going missing as the rank count rises (88528 serial, 88464 at np2, 88364 at np4).
+        // Ghost layers are what the kernel needs; the intersection mesh it still uses.
         const bool needsDualMesh = ( this->fvMethod == "delaunay" || this->fvMethod == "bilin" ||
                                      this->fvMethod == "intbilin" || this->fvMethod == "intbilingb" );
+        const bool needsGhostLayers = ( needsDualMesh || this->fvMethod == "invdist" );
 
-        if( needsDualMesh )
+        if( needsGhostLayers )
         {
             this->nlayers = 3;  // conservative
             // Only "bilin" and "delaunay" work purely off the coverage mesh.
