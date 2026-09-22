@@ -6293,7 +6293,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 
-    moab::Range sents, tents;
+    std::vector< moab::EntityHandle > sents, tents;
     if( data_intx.point_cloud )
     {
         appData& data_src = context.appDatas[*tdata.pid_src];
@@ -6302,11 +6302,12 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         {
             moab::Range& covSrcEnts = remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size(), 0. );
-            sents = covSrcEnts;
+            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
         }
         else
         {
-            moab::Range& covSrcEnts = remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+            const std::vector< moab::EntityHandle >& covSrcEnts =
+                remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
             solSTagVals.resize(
                 covSrcEnts.size() * weightMap->GetSourceNDofsPerElement() * weightMap->GetSourceNDofsPerElement(), 0. );
             sents = covSrcEnts;
@@ -6315,11 +6316,12 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         {
             moab::Range& tgtEnts = remapper->GetMeshVertices( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size(), 0. );
-            tents = tgtEnts;
+            tents.assign( tgtEnts.begin(), tgtEnts.end() );
         }
         else
         {
-            moab::Range& tgtEnts = remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+            const std::vector< moab::EntityHandle >& tgtEnts =
+                remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size() * weightMap->GetDestinationNDofsPerElement() *
                                     weightMap->GetDestinationNDofsPerElement(),
                                 0. );
@@ -6328,8 +6330,9 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     }
     else
     {
-        moab::Range& covSrcEnts = remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        moab::Range& tgtEnts    = remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        const std::vector< moab::EntityHandle >& covSrcEnts =
+                remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        const std::vector< moab::EntityHandle >& tgtEnts = remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
         solSTagVals.resize(
             covSrcEnts.size() * weightMap->GetSourceNDofsPerElement() * weightMap->GetSourceNDofsPerElement(), -1.0 );
         solTTagVals.resize( tgtEnts.size() * weightMap->GetDestinationNDofsPerElement() *
@@ -6493,8 +6496,10 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
 
     // Get entity ranges
     moab::TempestRemapper* remapper = tdata.remapper;
-    moab::Range covSrcEnts          = remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-    moab::Range tgtEnts             = remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+    // Element lists in TempestRemap face order, matching the DoF layout of the weight map
+    const std::vector< moab::EntityHandle >& covSrcEnts =
+        remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+    const std::vector< moab::EntityHandle >& tgtEnts = remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
 
     int srcNDof = weightMap->GetSourceNDofsPerElement();
     int tgtNDof = weightMap->GetDestinationNDofsPerElement();
@@ -6505,7 +6510,7 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     if( rval != moab::MB_SUCCESS ) return moab::MB_TAG_NOT_FOUND;
 
     std::vector< double > srcVals( covSrcEnts.size() * srcNDof * srcNDof, 0.0 );
-    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts, &srcVals[0] ) );
+    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts.data(), covSrcEnts.size(), &srcVals[0] ) );
 
     // Get or create lower/upper bound tags on target entities
     size_t nTargetDofs = tgtEnts.size() * tgtNDof * tgtNDof;
@@ -6560,9 +6565,9 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     }
 
     // Write bounds to tags
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts, &loBound[0] ),
+    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts.data(), tgtEnts.size(), &loBound[0] ),
                     "Failed to set lower bound tag data on target entities" );
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts, &hiBound[0] ),
+    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts.data(), tgtEnts.size(), &hiBound[0] ),
                     "Failed to set upper bound tag data on target entities" );
 
     return moab::MB_SUCCESS;
