@@ -1135,12 +1135,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (delaunay)\n" );
-                    if (m_meshOverlap) LinearRemapTriangulation( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
-                    else
-                    {
-                        Mesh dummy;
-                        LinearRemapTriangulation( *m_meshInputCov, *m_meshOutput, dummy, *this );
-                    }
+                    // Native kernel: per-panel triangulation of the local coverage with a
+                    // circumcircle certificate, instead of TempestRemap's
+                    // LinearRemapTriangulation, whose result depends on the point set given.
+                    MB_CHK_ERR( this->LinearRemapDelaunay_MOAB() );
                 }
             }
             else if( strMapAlgorithm == "fvintbilin" )
