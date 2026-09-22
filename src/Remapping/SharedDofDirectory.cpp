@@ -108,7 +108,11 @@ ErrorCode SharedDofDirectory::build( const std::vector< int >& gdofs )
             for( size_t b = i0; b < i1; ++b )
             {
                 if( reply.get_n() == reply.get_max() )
+                {
                     reply.resize( std::max< unsigned >( reply.get_max() + 8, 3 * reply.get_max() / 2 ) );
+                    // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
+                    reply.enableWriteAccess();
+                }
                 const int n            = reply.get_n();
                 reply.vi_wr[4 * n]     = announced[a].second;  // to that sharer
                 reply.vi_wr[4 * n + 1] = gdof;

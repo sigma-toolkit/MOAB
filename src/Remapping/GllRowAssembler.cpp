@@ -110,11 +110,11 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
                 const int dest = dir.sharers( iu )[k];
                 if( dest == myrank ) continue;  // already have it
                 if( tl.get_n() == tl.get_max() )
+                {
                     tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
-                // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
-                tl.enableWriteAccess();
                     // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
                     tl.enableWriteAccess();
+                }
                 const int n         = tl.get_n();
                 tl.vi_wr[3 * n]     = dest;
                 tl.vi_wr[3 * n + 1] = t.gdof;
@@ -192,9 +192,11 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
                 continue;
             }
             if( tl.get_n() == tl.get_max() )
+            {
                 tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
                 // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
                 tl.enableWriteAccess();
+            }
             const int n         = tl.get_n();
             tl.vi_wr[4 * n]     = dir.owner( iu );
             tl.vi_wr[4 * n + 1] = t.gdof;
