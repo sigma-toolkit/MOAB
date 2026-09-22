@@ -89,6 +89,12 @@
 #include "MBParallelConventions.h"
 #endif
 
+// A vertex whose distance from the origin is within this relative tolerance of the requested
+// radius is already on the sphere and is left exactly as read. Projecting it would move it by an
+// ulp, so that the mesh no longer equals the file it came from -- and a map computed from it can
+// never be bit-for-bit equal to one TempestRemap computes on that file.
+static const double MBTEMPEST_ON_SPHERE_RTOL = 1.0e-12;
+
 /**
  * @brief Context class for MOAB-TempestRemap tool configuration and state management
  */
@@ -1514,6 +1520,23 @@ int main( int argc, char* argv[] )
                 MB_CHK_SET_ERR( mbCore->write_file( sstr.str().c_str(), nullptr, writeOptions, &writableOverlapSet, 1 ),
                                 "Failed to write the writable overlap set" );
             }
+
+            // With a TempestRemap extension (.g), also write the overlap in TempestRemap's own
+            // format, with source/target parent indices (el_parent_a/b). GenerateOfflineMap can
+            // then compute a map on exactly this overlap, which is the only way to compare the
+            // MOAB kernels against the native ones without the intersection algorithm in between.
+            // Serial only: the Tempest mesh on a rank is that rank's slice.
+            if( !runCtx->skip_io && nprocs == 1 && runCtx->computeWeights &&
+                runCtx->intxFilename.substr( lastindex ) == ".g" )
+            {
+                Mesh* ovTempest = remapper.GetMesh( moab::Remapper::OverlapMesh );
+                if( ovTempest && ovTempest->faces.size() )
+                {
+                    std::cout << "Writing out the TempestRemap intersection mesh file to " << runCtx->intxFilename
+                              << std::endl;
+                    ovTempest->Write( runCtx->intxFilename, NcFile::Netcdf4 );
+                }
+            }
         }
 
         if( runCtx->computeWeights )
@@ -1887,7 +1910,7 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
             remapper.SetMeshType( Remapper::TargetMesh, metadata );
         }
 
-        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[1], radius_dest ),
+        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[1], radius_dest, MBTEMPEST_ON_SPHERE_RTOL ),
                         "Failed to preprocess MOAB Target mesh" );
     }
 
@@ -1912,7 +1935,7 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
             remapper.SetMeshType( Remapper::SourceMesh, metadata );
         }
 
-        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[0], radius_src ),
+        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[0], radius_src, MBTEMPEST_ON_SPHERE_RTOL ),
                         "Failed to preprocess MOAB Source mesh" );
     }
 
