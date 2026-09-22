@@ -179,106 +179,123 @@ moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas( const std
         return moab::MB_SUCCESS;
 #ifdef MOAB_HAVE_MPI
     if( m_pcomm == nullptr || m_pcomm->size() <= 1 ) return moab::MB_SUCCESS;
-
     const int nprocs = m_pcomm->size();
+    const int myrank = m_pcomm->rank();
     Tag gidTag       = m_interface->globalId_tag();
 
     const std::vector< EntityHandle >& srcH = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
     const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
     const size_t nsrc = std::min( srcH.size(), (size_t)m_meshInput->faces.size() );
     const size_t ncov = std::min( covH.size(), (size_t)m_meshInputCov->faces.size() );
-
     std::vector< int > srcGID( nsrc, -1 ), covGID( ncov, -1 );
     if( nsrc ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, srcH.data(), nsrc, srcGID.data() ) );
     if( ncov ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, covH.data(), ncov, covGID.data() ) );
 
-    // A cell's owner is not derivable locally, so route both the ownership claim and the
-    // corrected area through a trivial GLOBAL_ID partition and let the bucket join them --
-    // the same directory pattern the parallel map reader uses. The bucket is gid % nprocs
-    // rather than a range partition so that no collective is needed to learn the maximum id:
-    // this runs inside a branch of GenerateRemappingWeights, and a collective there would
-    // deadlock on any rank that took a different path.
+    // In serial every face of the one source mesh ends up with its overlap-corrected area and
+    // every kernel reads it -- including the reconstruction fit, which reads the areas of all
+    // the faces in a source cell's stencil (BuildFitArray). In parallel a rank corrects only
+    // the coverage faces it has overlap pieces for; a stencil member two rings out keeps its
+    // geometric area, which differs from the corrected one at roundoff and moves the fit. So
+    // every copy of a face, owned or coverage, must carry the one accepted value.
+    //
+    // Directory pattern: every holder of a GLOBAL_ID (owned copy, coverage copy, or both)
+    // registers with bucket gid % nprocs, stating whether its copy carries a corrected area;
+    // the bucket settles the value from the lowest-ranked corrected holder (all corrected
+    // holders agree -- each sums the same complete piece set in the same order) and answers
+    // every holder. No collective: the modulo bucket needs no global maximum.
     auto bucket_of = [nprocs]( int gid ) { return gid % nprocs; };
 
-    // (bucket, gid, owner rank)
-    moab::TupleList tlOwn;
-    tlOwn.initialize( 3, 0, 0, 0, nsrc );
-    tlOwn.enableWriteAccess();
+    // tuple: (bucket, gid, rank, kind) ; real: area   kind = 0 owned copy, 1 coverage copy
+    // flag in kind bit 1: corrected (only meaningful for coverage copies)
+    moab::TupleList tlIn;
+    tlIn.initialize( 4, 0, 0, 1, nsrc + ncov );
+    tlIn.enableWriteAccess();
     for( size_t i = 0; i < nsrc; ++i )
     {
         if( srcGID[i] < 0 ) continue;
-        const int n              = tlOwn.get_n();
-        tlOwn.vi_wr[3 * n]       = bucket_of( srcGID[i] );
-        tlOwn.vi_wr[3 * n + 1]   = srcGID[i];
-        tlOwn.vi_wr[3 * n + 2]   = m_pcomm->rank();
-        tlOwn.inc_n();
+        const int n           = tlIn.get_n();
+        tlIn.vi_wr[4 * n]     = bucket_of( srcGID[i] );
+        tlIn.vi_wr[4 * n + 1] = srcGID[i];
+        tlIn.vi_wr[4 * n + 2] = myrank;
+        tlIn.vi_wr[4 * n + 3] = 0;
+        tlIn.vr_wr[n]         = 0.0;
+        tlIn.inc_n();
     }
-
-    // (bucket, gid, sending rank) + corrected area
-    moab::TupleList tlArea;
-    tlArea.initialize( 3, 0, 0, 1, ncov );
-    tlArea.enableWriteAccess();
     for( size_t i = 0; i < ncov; ++i )
     {
-        // Only a cell whose area was actually replaced by its overlap sum has anything to
-        // report. A coverage cell with no local pieces (a ghost-layer cell, or one whose
-        // overlaps all live on another rank) still holds its geometric area, and sending that
-        // would overwrite the owner's corrected value with an uncorrected one.
-        if( covGID[i] < 0 || i >= corrected.size() || !corrected[i] ) continue;
-        const int n             = tlArea.get_n();
-        tlArea.vi_wr[3 * n]     = bucket_of( covGID[i] );
-        tlArea.vi_wr[3 * n + 1] = covGID[i];
-        tlArea.vi_wr[3 * n + 2] = m_pcomm->rank();
-        tlArea.vr_wr[n]         = m_meshInputCov->vecFaceArea[i];
-        tlArea.inc_n();
+        if( covGID[i] < 0 ) continue;
+        const bool isCorr     = ( i < corrected.size() && corrected[i] );
+        const int n           = tlIn.get_n();
+        tlIn.vi_wr[4 * n]     = bucket_of( covGID[i] );
+        tlIn.vi_wr[4 * n + 1] = covGID[i];
+        tlIn.vi_wr[4 * n + 2] = myrank;
+        tlIn.vi_wr[4 * n + 3] = 1 | ( isCorr ? 2 : 0 );
+        tlIn.vr_wr[n]         = ( isCorr ? m_meshInputCov->vecFaceArea[i] : 0.0 );
+        tlIn.inc_n();
     }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlIn, 0 );
 
-    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlOwn, 0 );
-    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlArea, 0 );
-
-    std::map< int, int > ownerOf;
-    for( unsigned i = 0; i < tlOwn.get_n(); ++i )
-        ownerOf[tlOwn.vi_wr[3 * i + 1]] = tlOwn.vi_wr[3 * i + 2];
-
-    // Several ranks can hold the same cell in their coverage; they agree on the corrected
-    // area, but take the lowest sending rank anyway so the result cannot depend on arrival
-    // order.
-    std::vector< unsigned > order( tlArea.get_n() );
+    // Settle per gid: value from the lowest-ranked corrected coverage copy.
+    std::vector< unsigned > order( tlIn.get_n() );
     std::iota( order.begin(), order.end(), 0u );
     std::sort( order.begin(), order.end(), [&]( unsigned a, unsigned b ) {
-        if( tlArea.vi_wr[3 * a + 1] != tlArea.vi_wr[3 * b + 1] )
-            return tlArea.vi_wr[3 * a + 1] < tlArea.vi_wr[3 * b + 1];
-        return tlArea.vi_wr[3 * a + 2] < tlArea.vi_wr[3 * b + 2];
+        if( tlIn.vi_wr[4 * a + 1] != tlIn.vi_wr[4 * b + 1] ) return tlIn.vi_wr[4 * a + 1] < tlIn.vi_wr[4 * b + 1];
+        return tlIn.vi_wr[4 * a + 2] < tlIn.vi_wr[4 * b + 2];
     } );
-
-    moab::TupleList tlBack;
-    tlBack.initialize( 2, 0, 0, 1, order.size() );
-    tlBack.enableWriteAccess();
-    int lastGid = -1;
-    for( unsigned k = 0; k < order.size(); ++k )
+    moab::TupleList tlOut;  // (dest rank, gid) ; real: area
+    tlOut.initialize( 2, 0, 0, 1, order.size() );
+    tlOut.enableWriteAccess();
+    for( size_t k = 0; k < order.size(); )
     {
-        const unsigned i = order[k];
-        const int gid    = tlArea.vi_wr[3 * i + 1];
-        if( gid == lastGid ) continue;  // already answered by a lower rank
-        lastGid    = gid;
-        auto itOwn = ownerOf.find( gid );
-        if( itOwn == ownerOf.end() ) continue;  // nobody claims it as owned
-        const int n             = tlBack.get_n();
-        tlBack.vi_wr[2 * n]     = itOwn->second;
-        tlBack.vi_wr[2 * n + 1] = gid;
-        tlBack.vr_wr[n]         = tlArea.vr_wr[i];
-        tlBack.inc_n();
+        const int gid = tlIn.vi_wr[4 * order[k] + 1];
+        size_t kEnd   = k;
+        bool have     = false;
+        double value  = 0.0;
+        while( kEnd < order.size() && tlIn.vi_wr[4 * order[kEnd] + 1] == gid )
+        {
+            const unsigned i = order[kEnd];
+            if( !have && ( tlIn.vi_wr[4 * i + 3] & 2 ) )
+            {
+                have  = true;
+                value = tlIn.vr_wr[i];
+            }
+            ++kEnd;
+        }
+        if( have )
+        {
+            // answer every holder once per rank (a rank may hold both an owned and a coverage copy)
+            int lastRank = -1;
+            for( size_t j = k; j < kEnd; ++j )
+            {
+                const unsigned i = order[j];
+                const int r      = tlIn.vi_wr[4 * i + 2];
+                if( r == lastRank ) continue;
+                lastRank                 = r;
+                const int n              = tlOut.get_n();
+                tlOut.vi_wr[2 * n]       = r;
+                tlOut.vi_wr[2 * n + 1]   = gid;
+                tlOut.vr_wr[n]           = value;
+                tlOut.inc_n();
+            }
+        }
+        k = kEnd;
     }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlOut, 0 );
 
-    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlBack, 0 );
-
-    std::map< int, size_t > localOf;
+    // Apply to every local copy: owned mesh (read by the map writer) and coverage mesh (read by
+    // the kernels, including the stencil areas of the fit).
+    std::map< int, size_t > ownedOf, covOf;
     for( size_t i = 0; i < nsrc; ++i )
-        if( srcGID[i] >= 0 ) localOf[srcGID[i]] = i;
-    for( unsigned i = 0; i < tlBack.get_n(); ++i )
+        if( srcGID[i] >= 0 ) ownedOf[srcGID[i]] = i;
+    for( size_t i = 0; i < ncov; ++i )
+        if( covGID[i] >= 0 ) covOf[covGID[i]] = i;
+    for( unsigned i = 0; i < tlOut.get_n(); ++i )
     {
-        auto it = localOf.find( tlBack.vi_wr[2 * i + 1] );
-        if( it != localOf.end() ) m_meshInput->vecFaceArea[it->second] = tlBack.vr_wr[i];
+        const int gid = tlOut.vi_wr[2 * i + 1];
+        auto a        = ownedOf.find( gid );
+        if( a != ownedOf.end() ) m_meshInput->vecFaceArea[a->second] = tlOut.vr_wr[i];
+        auto c = covOf.find( gid );
+        if( c != covOf.end() ) m_meshInputCov->vecFaceArea[c->second] = tlOut.vr_wr[i];
     }
 #endif
     return moab::MB_SUCCESS;
