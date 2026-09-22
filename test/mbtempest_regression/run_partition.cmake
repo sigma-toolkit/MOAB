@@ -18,6 +18,7 @@
 execute_process(
   COMMAND ${MBPART} ${NPROCS} -z RCB ${TARGET} ${OUTPUT_TARGET}
           --inferred ${SOURCE}
+          --inferred_output ${OUTPUT_INFERRED}
           --project_on_sphere 2 --recompute_rcb_box
   WORKING_DIRECTORY ${WORKDIR}
   RESULT_VARIABLE _rc)
@@ -25,8 +26,15 @@ if(NOT _rc EQUAL 0)
   message(FATAL_ERROR "mbpart failed (${_rc})")
 endif()
 
-string(REGEX REPLACE "\\.h5m$" "_inferred.h5m" _produced "${SOURCE}")
-if(NOT EXISTS "${WORKDIR}/${_produced}")
-  message(FATAL_ERROR "mbpart did not produce ${_produced}")
-endif()
-file(RENAME "${WORKDIR}/${_produced}" "${WORKDIR}/${OUTPUT_INFERRED}")
+foreach(_f ${OUTPUT_TARGET} ${OUTPUT_INFERRED})
+  if(NOT EXISTS "${WORKDIR}/${_f}")
+    string(REGEX REPLACE "\\.h5m$" "_inferred.h5m" _legacy "${SOURCE}")
+    if(EXISTS "${WORKDIR}/${_legacy}")
+      message(FATAL_ERROR
+        "mbpart wrote ${_legacy} instead of ${_f}: this mbpart predates --inferred_output. "
+        "Rebuild the mbpart target. (The derived name is shared by every pair with the same "
+        "source mesh, which is what made concurrent partition tests race.)")
+    endif()
+    message(FATAL_ERROR "mbpart did not produce ${_f}")
+  endif()
+endforeach()
