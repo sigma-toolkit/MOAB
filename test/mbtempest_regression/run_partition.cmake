@@ -26,6 +26,11 @@ if(NOT _rc EQUAL 0)
   message(FATAL_ERROR "mbpart failed (${_rc})")
 endif()
 
+# Required: MBPART, NPROCS, TARGET, OUTPUT_TARGET, SOURCE, OUTPUT_INFERRED, WORKDIR, MBSIZE
+# The file must carry exactly NPROCS partition sets. A file with fewer parts than the ranks that
+# will read it leaves some ranks with no partition set at all, and READ_PART segfaults on them
+# -- so a wrong count here becomes eighteen segfaults in the remap tests with nothing pointing
+# back at the partition. (That is exactly what happened when a macro edit left this at 2.)
 foreach(_f ${OUTPUT_TARGET} ${OUTPUT_INFERRED})
   if(NOT EXISTS "${WORKDIR}/${_f}")
     string(REGEX REPLACE "\\.h5m$" "_inferred.h5m" _legacy "${SOURCE}")
