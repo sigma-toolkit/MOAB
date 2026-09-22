@@ -17,7 +17,11 @@
 #include "FiniteElementTools.h"
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/TupleList.hpp"
+#include "moab/Remapping/SharedDofDirectory.hpp"
+#include "moab/Remapping/GllRowAssembler.hpp"
 #include <algorithm>
+#include <iomanip>
+#include <iostream>
 #include <array>
 #include <utility>
 
@@ -191,7 +195,19 @@ int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigne
         }
         else
         {
-            vecFaceArea[current_size - 1] += tl.vr_wr[i1 * numr];  // accumulate areas; will come here only for cgll ?
+            // A DoF reported by several ranks (a CGLL node on a partition boundary). Each rank now
+            // sends the COMPLETE nodal area, assembled from every element meeting at the node in
+            // a fixed order, so the copies must be identical to the bit. They used to be partial
+            // sums added here in arrival order, which is where area_a and frac_a lost their last
+            // bit against serial. A mismatch means the assembly upstream is broken, not a
+            // rounding curiosity, so it is an error.
+            if( vecFaceArea[current_size - 1] != tl.vr_wr[i1 * numr] )
+            {
+                std::cerr << "[TempestOnlineMap] nodal area of global DoF " << tl.vi_wr[3 * i1 + 1]
+                          << " differs between ranks: " << std::setprecision( 17 ) << vecFaceArea[current_size - 1]
+                          << " vs " << tl.vr_wr[i1 * numr] << "\n";
+                return 1;
+            }
         }
     }
 
@@ -199,6 +215,75 @@ int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigne
     return 0;
 }
 #endif
+
+///////////////////////////////////////////////////////////////////////////////
+
+/* The nodal area of a continuous-GLL degree of freedom is J(n) = sum over the elements meeting
+ * at n of J_e(n). TempestRemap's GenerateUniqueJacobian sums that over the LOCAL mesh, so on a
+ * rank it is partial for any node whose other elements live elsewhere; the map writer then
+ * added the ranks' partials in whatever order they arrived. Same terms, different grouping:
+ * area_a (and frac_a, which divides by it) differed from serial in the last bit on exactly the
+ * partition-boundary nodes, while the weights were already identical.
+ *
+ * This replaces that with the direct-stiffness summation from GllRowAssembler: every element's
+ * term is shipped to every rank sharing the node and summed there in ascending element
+ * GLOBAL_ID order, so each rank holds the complete sum and all sharers hold the same bits.
+ * Serial runs the same code with nothing to exchange. The output is indexed like the local
+ * unique-DoF numbering of dataGLLNodes (the writer's convention), via gdofmap.
+ */
+moab::ErrorCode moab::TempestOnlineMap::AssembleNodalAreas( Remapper::IntersectionContext ctx,
+                                                            const DataArray3D< int >& dataGLLNodes,
+                                                            const DataArray3D< double >& dataGLLJacobian,
+                                                            const std::vector< unsigned >& gdofmap,
+                                                            DataArray1D< double >& nodalArea )
+{
+    const int nP        = dataGLLNodes.GetRows();
+    const int nElements = dataGLLNodes.GetSubColumns();
+
+    // local unique-DoF index -> global DoF, for every DoF that any local element touches
+    int nLocalDofs = 0;
+    for( int p = 0; p < nP; p++ )
+        for( int q = 0; q < nP; q++ )
+            for( int j = 0; j < nElements; j++ ) nLocalDofs = std::max( nLocalDofs, dataGLLNodes[p][q][j] );
+    std::vector< int > gdofs( nLocalDofs, -1 );
+    for( int p = 0; p < nP; p++ )
+        for( int q = 0; q < nP; q++ )
+            for( int j = 0; j < nElements; j++ )
+            {
+                const int ldof = dataGLLNodes[p][q][j] - 1;
+                if( ldof < 0 || (size_t)ldof >= gdofmap.size() || gdofmap[ldof] == UINT_MAX )
+                    MB_SET_ERR( MB_FAILURE, "GLL DoF " << ldof << " has no global id; cannot assemble nodal areas" );
+                gdofs[ldof] = (int)gdofmap[ldof];
+            }
+
+    // the element behind Tempest face j, by GLOBAL_ID -- the ordering key of the sum
+    const std::vector< EntityHandle >& elems = m_remapper->GetMeshEntitiesOrdered( ctx );
+    if( (int)elems.size() != nElements )
+        MB_SET_ERR( MB_FAILURE, "mesh has " << nElements << " faces but " << elems.size() << " ordered entities" );
+    std::vector< int > egid( nElements, -1 );
+    if( nElements )
+        MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), elems.data(), nElements, egid.data() ) );
+
+    SharedDofDirectory dir;
+    GllRowAssembler asm_;
+    for( int j = 0; j < nElements; j++ )
+        for( int p = 0; p < nP; p++ )
+            for( int q = 0; q < nP; q++ )
+                asm_.add_nodal( gdofs[dataGLLNodes[p][q][j] - 1], egid[j], dataGLLJacobian[p][q][j] );
+
+    std::vector< double > assembled;
+#ifdef MOAB_HAVE_MPI
+    MB_CHK_ERR( dir.build( gdofs, m_pcomm ) );
+    MB_CHK_ERR( asm_.assemble_nodal( dir, m_pcomm, assembled ) );
+#else
+    MB_CHK_ERR( dir.build( gdofs ) );
+    MB_CHK_ERR( asm_.assemble_nodal( dir, assembled ) );
+#endif
+
+    nodalArea.Allocate( nLocalDofs );
+    for( int ldof = 0; ldof < nLocalDofs; ldof++ ) nodalArea[ldof] = assembled[dir.unique_index( ldof )];
+    return moab::MB_SUCCESS;
+}
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -292,7 +377,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 
         if( m_srcDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesSrc, dataGLLJacobianSrc, vecSourceFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::SourceMesh, dataGLLNodesSrc, dataGLLJacobianSrc,
+                                                  srccol_gdofmap, vecSourceFaceArea ) );
         }
         else
         {
@@ -324,7 +410,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 
         if( m_destDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesDest, dataGLLJacobianDest, vecTargetFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobianDest,
+                                                  row_gdofmap, vecTargetFaceArea ) );
         }
         else
         {
@@ -841,7 +928,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
 
         if( m_srcDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesSrc, dataGLLJacobianSrc, vecSourceFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::SourceMesh, dataGLLNodesSrc, dataGLLJacobianSrc,
+                                                  srccol_gdofmap, vecSourceFaceArea ) );
         }
         else
         {
@@ -871,7 +959,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
 
         if( m_destDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesDest, dataGLLJacobianDest, vecTargetFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobianDest,
+                                                  row_gdofmap, vecTargetFaceArea ) );
         }
         else
         {
