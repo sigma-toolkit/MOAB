@@ -1348,6 +1348,14 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                                                     mapOptions.nPout, ( eOutputType == DiscretizationType_CGLL ),
                                                     &dataGLLNodesDest ) );
 
+            // With owner-only rows normalised by the complete nodal area J(n), the conservation
+            // check and every consumer of the target areas need that same complete J(n), not the
+            // sum over this rank's elements alone. Same terms in the same order as serial, so the
+            // serial value is bitwise unchanged. Legacy emission keeps the per-rank partial J.
+            if( eOutputType == DiscretizationType_CGLL && m_gllAssembly == GllRowAssembly::Exchange )
+                MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobian,
+                                                      row_gdofmap, this->GetTargetAreas() ) );
+
             // Generate remap weights
             if( strMapAlgorithm == "volumetric" )
             {
@@ -1536,6 +1544,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                                                     ( eInputType == DiscretizationType_CGLL ), &dataGLLNodesSrcCov,
                                                     &dataGLLNodesSrc, eOutputType, mapOptions.nPout,
                                                     ( eOutputType == DiscretizationType_CGLL ), &dataGLLNodesDest ) );
+
+            if( eOutputType == DiscretizationType_CGLL && m_gllAssembly == GllRowAssembly::Exchange )
+                MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobianOut,
+                                                      row_gdofmap, this->GetTargetAreas() ) );
 
             if( eInputType == DiscretizationType_CGLL )
             {
