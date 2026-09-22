@@ -14,6 +14,7 @@
 #endif
 
 #include "moab/Remapping/TempestRemapper.hpp"
+#include <map>
 
 // Tempest includes
 #pragma GCC diagnostic push
@@ -55,6 +56,7 @@ class Mesh;
 namespace moab
 {
 class GllRowAssembler;
+class SharedDofDirectory;
 
 ///	<summary>
 ///		An offline map between two Meshes.
@@ -705,6 +707,24 @@ class TempestOnlineMap : public OfflineMap
     /// owned, which is the case for every target that is not assembled across ranks.
     std::vector< char > m_rowOwned;
     GllRowAssembly m_gllAssembly = GllRowAssembly::Legacy;
+
+    /* Exchange-mode bookkeeping (set by EmitAssembledGllRows). An owner's assembled row can
+     * reference source DoFs outside its coverage: they are appended as matrix columns
+     * [m_nTotDofs_SrcCov, m_nTotDofs_SrcCov + m_nColsAppended). ApplyWeights fetches their
+     * values from a rank that has them in coverage, and after the product sends each owned
+     * shared row value to the other holders of that node, whose own rows are empty. */
+    int m_nColsAppended  = 0;
+    bool m_applyExchange = false;
+    std::vector< int > m_appColSendTo, m_appColSendCol, m_appColSendGid;  // provider side
+    std::map< int, int > m_appColOfGid;                                   // requester: gid -> column
+    std::vector< int > m_rowSendTo, m_rowSendRow, m_rowSendGid;          // row owner side
+    std::map< int, int > m_rowOfGid;                                      // non-owner: gid -> row
+
+    /// Collective: build the two exchange plans above. dir is the row DoF directory.
+    moab::ErrorCode SetupExchangeApply( const SharedDofDirectory& dir, const std::map< int, int >& localRowOf );
+    /// Collective, forward apply only: fill appended columns / broadcast owned rows.
+    moab::ErrorCode ExchangeAppendedColumns();
+    moab::ErrorCode ExchangeOwnedRows();
 
     std::map< int, int > rowMap, colMap;
     int m_input_order, m_output_order;
