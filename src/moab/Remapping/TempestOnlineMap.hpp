@@ -292,7 +292,7 @@ class TempestOnlineMap : public OfflineMap
      * without this step area_a (and frac_a, which divides by it) is written from the
      * uncorrected geometric area, differing from serial in the last bits.
      */
-    moab::ErrorCode PropagateCorrectedSourceAreas();
+    moab::ErrorCode PropagateCorrectedSourceAreas( const std::vector< char >& corrected );
 
     moab::ErrorCode SetDOFmapAssociation( DiscretizationType srcType,
                                           int srcOrder,
