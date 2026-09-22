@@ -193,6 +193,11 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
     // Compute and store the total number of source and target DoFs corresponding
     // to number of rows and columns in the mapping.
     // Now compute the mapping and store it for the covering mesh
+    // Element DoF data is read in TempestRemap face order (GLOBAL_ID-sorted), which is the order
+    // the local DoF indices below refer to.
+    const std::vector< EntityHandle >& covSrcOrdered = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const std::vector< EntityHandle >& srcOrdered    = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+    const std::vector< EntityHandle >& tgtOrdered    = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
     int srcTagSize = ( m_eInputType == DiscretizationType_FV ? 1 : m_nDofsPEl_Src * m_nDofsPEl_Src );
     if( m_remapper->point_cloud_source )
     {
@@ -209,8 +214,8 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         col_gdofmap.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, UINT_MAX );
         col_dtoc_dofmap.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, -1 );
         src_soln_gdofs.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, -1 );
-        MB_CHK_ERR(
-            m_interface->tag_get_data( m_dofTagSrc, m_remapper->m_covering_source_entities, &src_soln_gdofs[0] ) );
+        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, covSrcOrdered.data(), covSrcOrdered.size(),
+                                               &src_soln_gdofs[0] ) );
     }
 
     m_nTotDofs_SrcCov = 0;
@@ -279,7 +284,8 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         srccol_gdofmap.resize( m_remapper->m_source_entities.size() * srcTagSize, UINT_MAX );
         srccol_dtoc_dofmap.resize( m_remapper->m_source_entities.size() * srcTagSize, -1 );
         locsrc_soln_gdofs.resize( m_remapper->m_source_entities.size() * srcTagSize, -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, m_remapper->m_source_entities, &locsrc_soln_gdofs[0] ) );
+        MB_CHK_ERR(
+            m_interface->tag_get_data( m_dofTagSrc, srcOrdered.data(), srcOrdered.size(), &locsrc_soln_gdofs[0] ) );
     }
 
     // Now compute the mapping and store it for the original source mesh
@@ -345,7 +351,8 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         row_gdofmap.resize( m_remapper->m_target_entities.size() * tgtTagSize, UINT_MAX );
         row_dtoc_dofmap.resize( m_remapper->m_target_entities.size() * tgtTagSize, -1 );
         tgt_soln_gdofs.resize( m_remapper->m_target_entities.size() * tgtTagSize, -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagDest, m_remapper->m_target_entities, &tgt_soln_gdofs[0] ) );
+        MB_CHK_ERR(
+            m_interface->tag_get_data( m_dofTagDest, tgtOrdered.data(), tgtOrdered.size(), &tgt_soln_gdofs[0] ) );
     }
 
     // Now compute the mapping and store it for the target mesh
@@ -745,7 +752,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             if( is_root ) dbgprint.printf( 0, "Calculating input mesh Face areas\n" );
             local_areas[0] = m_meshInput->CalculateFaceAreas( mapOptions.fSourceConcave );
             // Set source element areas as tag on the source mesh
-            MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_source_entities, m_meshInput->vecFaceArea ) );
+            MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_source_ordered.handles.data(),
+                                                   m_remapper->m_source_ordered.handles.size(),
+                                                   m_meshInput->vecFaceArea ) );
 
             // Update coverage source mesh areas as well.
             m_meshInputCov->CalculateFaceAreas( mapOptions.fSourceConcave );
@@ -757,8 +766,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             if( is_root ) dbgprint.printf( 0, "Calculating output mesh Face areas\n" );
             local_areas[1] = m_meshOutput->CalculateFaceAreas( mapOptions.fTargetConcave );
             // Set target element areas as tag on the target mesh
-            MB_CHK_ERR(
-                m_interface->tag_set_data( areaTag, m_remapper->m_target_entities, m_meshOutput->vecFaceArea ) );
+            MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_target_ordered.handles.data(),
+                                                   m_remapper->m_target_ordered.handles.size(),
+                                                   m_meshOutput->vecFaceArea ) );
         }
 
         if( !m_bPointCloud )
@@ -821,16 +831,40 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 assert( m_meshInputCov->vecFaceArea.GetRows() == m_meshInputCov->faces.size() );
                 assert( m_meshOutput->vecFaceArea.GetRows() == m_meshOutput->faces.size() );
 
+                // Overlap faces are ordered (source GLOBAL_ID, target GLOBAL_ID), so both sums
+                // below run in a fixed order that does not depend on the element order of the
+                // input files or on the decomposition.
+                //
+                // Ghost pieces (target owned by another rank, vecTargetFaceIx < 0) DO contribute
+                // to the source area: AugmentOverlapSet() delivers every piece of a source cell
+                // that straddles a partition boundary precisely so that per-source sums are
+                // complete, and the kernels already use them (dConstraint). Leaving them out
+                // made the partial sum fail the acceptance test below, so parallel runs kept
+                // the geometric area where serial kept the accumulated one -- a ~1e-16 relative
+                // difference that propagated into every weight of that source cell.
+                if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_OVERLAP_ORDER" ) )
+                {
+                    // BfB diagnostics: the visiting order and area of every overlap piece,
+                    // one file per rank, so two runs can be diffed piece by piece.
+                    std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
+                    ofs.precision( 17 );
+                    for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
+                        ofs << m_meshOverlap->vecSourceFaceIx[i] << " " << m_meshOverlap->vecTargetFaceIx[i] << " "
+                            << std::scientific << m_meshOverlap->vecFaceArea[i] << "\n";
+                }
+
                 for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
                 {
-                    if( m_meshOverlap->vecSourceFaceIx[i] < 0 || m_meshOverlap->vecTargetFaceIx[i] < 0 )
-                        continue;  // skip this cell since it is ghosted
+                    const int ixS = m_meshOverlap->vecSourceFaceIx[i];
+                    const int ixT = m_meshOverlap->vecTargetFaceIx[i];
+                    if( ixS < 0 ) continue;
 
-                    // let us recompute the source/target areas based on overlap mesh areas
-                    assert( static_cast< size_t >( m_meshOverlap->vecSourceFaceIx[i] ) < m_meshInputCov->faces.size() );
-                    dSourceArea[m_meshOverlap->vecSourceFaceIx[i]] += m_meshOverlap->vecFaceArea[i];
-                    assert( static_cast< size_t >( m_meshOverlap->vecTargetFaceIx[i] ) < m_meshOutput->faces.size() );
-                    dTargetArea[m_meshOverlap->vecTargetFaceIx[i]] += m_meshOverlap->vecFaceArea[i];
+                    assert( static_cast< size_t >( ixS ) < m_meshInputCov->faces.size() );
+                    dSourceArea[ixS] += m_meshOverlap->vecFaceArea[i];
+                    if( ixT < 0 ) continue;  // ghost piece: only the source side sees it here
+
+                    assert( static_cast< size_t >( ixT ) < m_meshOutput->faces.size() );
+                    dTargetArea[ixT] += m_meshOverlap->vecFaceArea[i];
                 }
 
                 // How much disagreement between the accumulated overlap area and the
@@ -1552,13 +1586,16 @@ int moab::TempestOnlineMap::IsMonotone( double dTolerance )
 
 void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unordered_set< int > >& vecAdjFaces,
                                                         int nrings,
-                                                        const Range& entities,
+                                                        Remapper::IntersectionContext ctx,
                                                         bool useMOABAdjacencies,
                                                         Mesh* trMesh )
 {
     assert( nrings > 0 );
     assert( useMOABAdjacencies || trMesh != nullptr );
 
+    // Face indices are TempestRemap face indices (GLOBAL_ID order), so entities are addressed
+    // through the ordered handle list of the context rather than the MOAB range.
+    const std::vector< EntityHandle >& entities = m_remapper->GetMeshEntitiesOrdered( ctx );
     const size_t nrows = vecAdjFaces.size();
     moab::MeshTopoUtil mtu( m_interface );
     for( size_t index = 0; index < nrows; index++ )
@@ -1576,8 +1613,7 @@ void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unorde
                 for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
                 {
                     // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = entities.index( *it );
-                    // printf("rank: %d, Element %lu, entity: %lu, adjIndex %d\n", rank, index, *it, adjIndex);
+                    int adjIndex = m_remapper->GetMeshEntityIndex( ctx, *it );
                     if( adjIndex >= 0 ) vecAdjFaces[index].insert( adjIndex );
                 }
             }
@@ -1608,18 +1644,19 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 
-    moab::Range sents, tents;
+    std::vector< moab::EntityHandle > sents, tents;
     if( m_remapper->point_cloud_source || m_remapper->point_cloud_target )
     {
         if( m_remapper->point_cloud_source )
         {
             moab::Range& covSrcEnts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size(), default_projection );
-            sents = covSrcEnts;
+            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
         }
         else
         {
-            moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+            const std::vector< moab::EntityHandle >& covSrcEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
                                 default_projection );
             sents = covSrcEnts;
@@ -1628,11 +1665,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
         {
             moab::Range& tgtEnts = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size(), default_projection );
-            tents = tgtEnts;
+            tents.assign( tgtEnts.begin(), tgtEnts.end() );
         }
         else
         {
-            moab::Range& tgtEnts = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+            const std::vector< moab::EntityHandle >& tgtEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
                                     this->GetDestinationNDofsPerElement(),
                                 default_projection );
@@ -1641,8 +1679,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     }
     else
     {
-        moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        moab::Range& tgtEnts    = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        const std::vector< moab::EntityHandle >& covSrcEnts =
+            m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        const std::vector< moab::EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
         solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
                             default_projection );
         solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
@@ -1654,7 +1693,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     }
 
     // The tag data is np*np*n_el_src
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents, &solSTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), &solSTagVals[0] ),
                     "Getting local tag data failed" );
 
     // Compute the application of weights on the suorce solution data and store it in the
@@ -1664,7 +1703,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                     "Applying remap operator onto source vector data failed" );
 
     // The tag data is np*np*n_el_dest
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
                     "Setting target tag data failed" );
 
     if( caasType != CAAS_NONE )
@@ -1698,7 +1737,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
             mismatch = dMassDiffPostGlobal;
 
             // The tag data is np*np*n_el_dest
-            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
+            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
                             "Setting local tag data failed" );
         }
     }
@@ -1713,7 +1752,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 {
     // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
     std::vector< double > solSTagVals, solTTagVals;
-    moab::Range sents, tents;
+    std::vector< moab::EntityHandle > sents, tents;
 
     if( m_remapper->point_cloud_source || m_remapper->point_cloud_target )
     {
@@ -1721,11 +1760,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         {
             moab::Range& covSrcEnts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size(), 0.0 );
-            sents = covSrcEnts;
+            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
         }
         else
         {
-            moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+            const std::vector< moab::EntityHandle >& covSrcEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() *
                                     this->GetSourceNDofsPerElement(),
                                 0.0 );
@@ -1735,11 +1775,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         {
             moab::Range& tgtEnts = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size(), 0.0 );
-            tents = tgtEnts;
+            tents.assign( tgtEnts.begin(), tgtEnts.end() );
         }
         else
         {
-            moab::Range& tgtEnts = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+            const std::vector< moab::EntityHandle >& tgtEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
                                     this->GetDestinationNDofsPerElement(),
                                 0.0 );
@@ -1748,8 +1789,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
     else
     {
-        moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        moab::Range& tgtEnts    = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        const std::vector< moab::EntityHandle >& covSrcEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        const std::vector< moab::EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
         solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
                             0.0 );
         solTTagVals.resize(
@@ -1759,7 +1801,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Read source tag data from coverage mesh
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents, &solSTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), &solSTagVals[0] ),
                     "Getting source tag data failed" );
 
     // Apply high-order projection only (no CAAS — bounds come from the low-order map)
@@ -1767,7 +1809,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                     "High-order projection failed" );
 
     // Write initial projection to target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
                     "Setting target tag data failed" );
 
     if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
@@ -1950,7 +1992,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // to per-DOF values here; bail to the constant-1 fallback rather
             // than guess.
             srcNorm8wt.resize( sents.size(), 0.0 );
-            moab::ErrorCode rvalD = m_interface->tag_get_data( normTag, sents, &srcNorm8wt[0] );
+            moab::ErrorCode rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), &srcNorm8wt[0] );
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
             {
                 hasNorm8wt = true;
@@ -2235,10 +2277,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // results.
     std::vector< double > tgtAreas( nTargetDofs, 0.0 );
     {
-        std::vector< moab::EntityHandle > tentVec;
-        tentVec.reserve( tents.size() );
-        for( moab::Range::iterator it = tents.begin(); it != tents.end(); ++it )
-            tentVec.push_back( *it );
+        const std::vector< moab::EntityHandle >& tentVec = tents;
 
         bool got_areas = false;
 
@@ -2464,7 +2503,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Store result back to the target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
                     "Setting target tag data failed" );
 
     return moab::MB_SUCCESS;
@@ -2481,15 +2520,17 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
     int discOrder;
     DiscretizationType discMethod;
     // moab::EntityHandle meshset;
-    moab::Range entities;
+    std::vector< moab::EntityHandle > entities;
     Mesh* trmesh;
     switch( ctx )
     {
         case Remapper::SourceMesh:
             // meshset    = m_remapper->m_covering_source_set;
             trmesh     = m_remapper->m_covering_source;
-            entities   = ( m_remapper->point_cloud_source ? m_remapper->m_covering_source_vertices
-                                                          : m_remapper->m_covering_source_entities );
+            if( m_remapper->point_cloud_source )
+                entities.assign( m_remapper->m_covering_source_vertices.begin(), m_remapper->m_covering_source_vertices.end() );
+            else
+                entities = m_remapper->m_covering_source_ordered.handles;
             discOrder  = m_nDofsPEl_Src;
             discMethod = m_eInputType;
             break;
@@ -2497,8 +2538,10 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
         case Remapper::TargetMesh:
             // meshset = m_remapper->m_target_set;
             trmesh = m_remapper->m_target;
-            entities =
-                ( m_remapper->point_cloud_target ? m_remapper->m_target_vertices : m_remapper->m_target_entities );
+            if( m_remapper->point_cloud_target )
+                entities.assign( m_remapper->m_target_vertices.begin(), m_remapper->m_target_vertices.end() );
+            else
+                entities = m_remapper->m_target_ordered.handles;
             discOrder  = m_nDofsPEl_Dest;
             discMethod = m_eOutputType;
             break;
@@ -2733,7 +2776,7 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
         }
 
         // Set the tag data
-        MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities, &dVarMB[0] ) );
+        MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities.data(), entities.size(), &dVarMB[0] ) );
     }
     else
     {
@@ -2801,7 +2844,7 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
                     dVar[i] += dTotalSample / trmesh->vecFaceArea[i];
                 }
             }
-            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities, &dVar[0] ) );
+            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
         else /* discMethod == DiscretizationType_PCLOUD */
         {
@@ -2829,7 +2872,7 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
                 dVar[j]        = dSample;
             }
 
-            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities, &dVar[0] ) );
+            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
     }
 
@@ -2846,15 +2889,17 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
     int discOrder;
     // DiscretizationType discMethod;
     // moab::EntityHandle meshset;
-    moab::Range entities;
+    std::vector< moab::EntityHandle > entities;
     // Mesh* trmesh;
     switch( ctx )
     {
         case Remapper::SourceMesh:
             // meshset    = m_remapper->m_covering_source_set;
             // trmesh     = m_remapper->m_covering_source;
-            entities  = ( m_remapper->point_cloud_source ? m_remapper->m_covering_source_vertices
-                                                         : m_remapper->m_covering_source_entities );
+            if( m_remapper->point_cloud_source )
+                entities.assign( m_remapper->m_covering_source_vertices.begin(), m_remapper->m_covering_source_vertices.end() );
+            else
+                entities = m_remapper->m_covering_source_ordered.handles;
             discOrder = m_nDofsPEl_Src;
             // discMethod = m_eInputType;
             break;
@@ -2862,8 +2907,10 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
         case Remapper::TargetMesh:
             // meshset = m_remapper->m_target_set;
             // trmesh  = m_remapper->m_target;
-            entities =
-                ( m_remapper->point_cloud_target ? m_remapper->m_target_vertices : m_remapper->m_target_entities );
+            if( m_remapper->point_cloud_target )
+                entities.assign( m_remapper->m_target_vertices.begin(), m_remapper->m_target_vertices.end() );
+            else
+                entities = m_remapper->m_target_ordered.handles;
             discOrder = m_nDofsPEl_Dest;
             // discMethod = m_eOutputType;
             break;
@@ -2880,9 +2927,9 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
     const int ntotsize = entities.size() * discOrder * discOrder;
     std::vector< double > exactSolution( ntotsize, 0.0 ), projSolution( ntotsize, 0.0 );
     MB_CHK_ERR( m_interface->tag_get_name( exactTag, exactTagName ) );
-    MB_CHK_ERR( m_interface->tag_get_data( exactTag, entities, &exactSolution[0] ) );
+    MB_CHK_ERR( m_interface->tag_get_data( exactTag, entities.data(), entities.size(), &exactSolution[0] ) );
     MB_CHK_ERR( m_interface->tag_get_name( approxTag, projTagName ) );
-    MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities, &projSolution[0] ) );
+    MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities.data(), entities.size(), &projSolution[0] ) );
 
     const auto& ovents = m_remapper->m_overlap_entities;
 

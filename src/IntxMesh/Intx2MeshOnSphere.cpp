@@ -244,6 +244,52 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
 // also, we could just create new vertices every time, and merge only in the end;
 // could be too expensive, and the tolerance for merging could be an
 // interesting topic
+// Position of a new intersection node as a function of the two mesh edges only.
+//
+// The 2D clipping finds that point pp lies on target edge (a0,a1) and on some source edge; the
+// straightforward 3D position -- reverse gnomonic projection of pp in the gnomonic plane of the
+// *current* target cell -- differs in its last bits between the two target cells sharing that edge,
+// between the two source cells sharing the source edge, and therefore between traversal orders and
+// between parallel decompositions (a neighbouring cell on another rank recomputes the node instead
+// of reusing it). Every downstream area and weight inherits that noise.
+//
+// Here the position is instead the intersection of the two great circles through the edges, with
+// the endpoints of each edge put in a fixed (lexicographic) order first, so the result is
+// bitwise identical no matter which cell, which orientation, which rank or which order computes it.
+// The gnomonic estimate `posEstimate` is used only for two discrete decisions (which source edge,
+// which of the two antipodal intersections) and as a safety check; if anything looks degenerate
+// the estimate is kept.
+static bool lexicographically_less( const CartVect& p, const CartVect& q )
+{
+    if( p[0] != q[0] ) return p[0] < q[0];
+    if( p[1] != q[1] ) return p[1] < q[1];
+    return p[2] < q[2];
+}
+
+static bool canonical_edge_intersection( const CartVect& a0In,
+                                         const CartVect& a1In,
+                                         const CartVect& b0In,
+                                         const CartVect& b1In,
+                                         const CartVect& posEstimate,
+                                         double radius,
+                                         double tolerance,
+                                         CartVect& result )
+{
+    CartVect a0 = a0In, a1 = a1In, b0 = b0In, b1 = b1In;
+    if( lexicographically_less( a1, a0 ) ) std::swap( a0, a1 );
+    if( lexicographically_less( b1, b0 ) ) std::swap( b0, b1 );
+    const CartVect n1 = a0 * a1;  // great-circle normals (cross products)
+    const CartVect n2 = b0 * b1;
+    CartVect p        = n1 * n2;
+    const double len  = p.length();
+    if( !( len > 0.0 ) ) return false;  // parallel arcs; keep the estimate
+    p *= ( radius / len );
+    if( p % posEstimate < 0.0 ) p = -p;  // pick the antipode nearest to the estimate
+    if( ( p - posEstimate ).length() > tolerance ) return false;  // inconsistent; keep the estimate
+    result = p;
+    return true;
+}
+
 ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandle src, int nsBlue, double* iP, int nP )
 {
 #ifdef ENABLE_DEBUG
@@ -366,6 +412,36 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
                     return MB_FAILURE;
                 }
                 std::vector< EntityHandle >* expts = extraNodesVec[indx];
+
+                // Replace the plane-dependent position by the canonical one (see
+                // canonical_edge_intersection): find the source edge pp lies on with the same
+                // minimum-area criterion used above for the target edge.
+                {
+                    double minAreaS = 1.e+38;
+                    int kmin        = -1;
+                    for( int k = 0; k < nsBlue; k++ )
+                    {
+                        int k1       = ( k + 1 ) % nsBlue;
+                        double areaS = fabs( IntxUtils::area2D( &srcCoords2D[2 * k], &srcCoords2D[2 * k1], pp ) );
+                        double checkS = IntxUtils::dist2( &srcCoords2D[2 * k], pp ) +
+                                        IntxUtils::dist2( &srcCoords2D[2 * k1], pp ) -
+                                        IntxUtils::dist2( &srcCoords2D[2 * k], &srcCoords2D[2 * k1] );
+                        if( areaS < minAreaS && checkS < 2 * epsilon_1 )
+                        {
+                            kmin     = k;
+                            minAreaS = areaS;
+                        }
+                    }
+                    if( kmin >= 0 && minAreaS < epsilon_1 / 2 )
+                    {
+                        CartVect canon;
+                        if( canonical_edge_intersection( tgtCoords[index_min], tgtCoords[( index_min + 1 ) % nsTgt],
+                                                         srcCoords[kmin], srcCoords[( kmin + 1 ) % nsBlue], pos, Rdest,
+                                                         2 * epsilon_1, canon ) )
+                            pos = canon;
+                    }
+                }
+
                 // if the points pp is between extra points, then just give that id
                 // if not, create a new point, (check the id)
                 // get the coordinates of the extra points so far
