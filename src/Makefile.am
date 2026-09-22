@@ -332,6 +332,7 @@ if HAVE_TEMPESTREMAP
      Remapping/IntegerReprosum.cpp \
      Remapping/SharedDofDirectory.cpp \
      Remapping/GllRowAssembler.cpp \
+     Remapping/GllTargetAssembly.cpp \
      Remapping/netcdfcpp_par.hpp
 
   MOAB_REMAPPING_HDRS += \

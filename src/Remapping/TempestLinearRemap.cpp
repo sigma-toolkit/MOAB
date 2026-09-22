@@ -27,6 +27,7 @@
 #include "moab/AdaptiveKDTree.hpp"
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/GllRowAssembler.hpp"
 #include <string>
 #include <map>
 #include "moab/TupleList.hpp"
@@ -1320,6 +1321,375 @@ void moab::TempestOnlineMap::LinearRemapSE4_Tempest_MOAB( const DataArray3D< int
 
 ///////////////////////////////////////////////////////////////////////////////
 
+extern "C" {
+/// General matrix solver from LAPACK, as TempestRemap's LinearRemapFV.cpp declares it.
+int dgesv_( int* n, int* nrhs, double* a, int* lda, int* ipiv, double* b, int* ldb, int* info );
+}
+
+/* Finite-volume source to GLL (CGLL or DGLL) target.
+ *
+ * A port of TempestRemap's LinearRemapFVtoGLL with two changes that the parallel case needs
+ * and the serial case does not notice:
+ *
+ *   1. The integrals of the overlap pieces whose target lives on another rank ("ghost pieces")
+ *      are obtained from that rank (ExchangeGhostPiecePayload) after the per-target-element
+ *      correction, so the per-source-cell constraint below sums over ALL pieces of the cell as
+ *      it does in serial. Without this every source cell straddling a partition boundary gets a
+ *      different least-squares fit on every rank that holds it.
+ *   2. For a continuous target the rows are assembled across ranks (GllRowAssembler) and only
+ *      the owner of a node emits its row. Serial takes the same path with nothing to exchange.
+ *
+ * Everything else -- quadrature, the sampling of the target basis, the constraint, the fit and
+ * the composition -- is TempestRemap's, line for line.
+ */
+void moab::TempestOnlineMap::LinearRemapFVtoGLL_MOAB( const DataArray3D< int >& dataGLLNodes,
+                                                      const DataArray3D< double >& dataGLLJacobian,
+                                                      const DataArray1D< double >& dataGLLNodalArea,
+                                                      int nOrder,
+                                                      int nMonotoneType,
+                                                      bool fContinuous,
+                                                      bool fNoConservation )
+{
+    const Mesh& meshInput   = *m_meshInputCov;
+    const Mesh& meshOutput  = *m_meshOutput;
+    const Mesh& meshOverlap = *m_meshOverlap;
+
+    const int TriQuadRuleOrder = 8;
+    if( meshInput.revnodearray.size() == 0 ) _EXCEPTIONT( "ReverseNodeArray has not been calculated for meshInput" );
+    if( meshInput.edgemap.size() == 0 ) _EXCEPTIONT( "EdgeMap has not been calculated for meshInput" );
+
+    TriangularQuadratureRule triquadrule( TriQuadRuleOrder );
+    const DataArray2D< double >& dG = triquadrule.GetG();
+    const DataArray1D< double >& dW = triquadrule.GetW();
+
+    SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+
+    const int nFitWeightsExponent = nOrder + 2;
+    const int nP                  = dataGLLNodes.GetRows();
+    DataArray2D< double > dSampleCoeff( nP, nP );
+#ifdef RECTANGULAR_TRUNCATION
+    const int nCoefficients = nOrder * nOrder;
+#endif
+#ifdef TRIANGULAR_TRUNCATION
+    const int nCoefficients = nOrder * ( nOrder + 1 ) / 2;
+#endif
+    const int nRequiredFaceSetSize = nCoefficients;
+
+    moab::DebugOutput dbgprint( std::cout, this->rank, 0 );
+    if( is_root )
+    {
+        dbgprint.printf( 0, "Finite Volume to Finite Element Projection\n" );
+        dbgprint.printf( 0, "Triangular quadrature rule order %i\n", TriQuadRuleOrder );
+        dbgprint.printf( 0, "Number of coefficients: %i\n", nCoefficients );
+        dbgprint.printf( 0, "Required adjacency set size: %i\n", nRequiredFaceSetSize );
+        dbgprint.printf( 0, "Fit weights exponent: %i\n", nFitWeightsExponent );
+    }
+
+    const size_t nOverlapTotal = meshOverlap.faces.size();
+    DataArray3D< double > dGlobalIntArray( nCoefficients, nOverlapTotal, nP * nP );
+
+    // Overlap pieces per source cell (source-major overlap order)
+    DataArray1D< int > nAllOverlapFaces( meshInput.faces.size() );
+    size_t ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        size_t ixOverlapTemp = ixOverlap;
+        for( ; ixOverlapTemp < nOverlapTotal; ixOverlapTemp++ )
+        {
+            if( meshOverlap.vecSourceFaceIx[ixOverlapTemp] != (int)ixFirst ) break;
+            nAllOverlapFaces[ixFirst]++;
+        }
+        ixOverlap += nAllOverlapFaces[ixFirst];
+    }
+
+    // Pass 1: integrate the target basis times the source monomials over every local piece
+    ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        const Face& faceFirst = meshInput.faces[ixFirst];
+        const Node nodeRef    = GetFaceCentroid( faceFirst, meshInput.nodes );
+        const Node nodeA1     = meshInput.nodes[faceFirst[1]] - nodeRef;
+        const Node nodeA2     = meshInput.nodes[faceFirst[2]] - nodeRef;
+        const Node nodeC      = CrossProduct( nodeA1, nodeA2 );
+
+        DataArray2D< double > dFit( 3, 3 );
+        dFit( 0, 0 ) = nodeA1.x; dFit( 0, 1 ) = nodeA1.y; dFit( 0, 2 ) = nodeA1.z;
+        dFit( 1, 0 ) = nodeA2.x; dFit( 1, 1 ) = nodeA2.y; dFit( 1, 2 ) = nodeA2.z;
+        dFit( 2, 0 ) = nodeC.x;  dFit( 2, 1 ) = nodeC.y;  dFit( 2, 2 ) = nodeC.z;
+
+        const int nOverlapFaces = nAllOverlapFaces[ixFirst];
+        if( nOverlapFaces == 0 ) continue;
+
+        for( int i = 0; i < nOverlapFaces; i++ )
+        {
+            const Face& faceOverlap        = meshOverlap.faces[ixOverlap + i];
+            const NodeVector& nodesOverlap = meshOverlap.nodes;
+            const int ixSecond             = meshOverlap.vecTargetFaceIx[ixOverlap + i];
+            if( ixSecond < 0 ) continue;  // ghost piece: its target's owner integrates it
+            const NodeVector& nodesSecond = meshOutput.nodes;
+            const Face& faceSecond        = meshOutput.faces[ixSecond];
+
+            const int nbEdges     = faceOverlap.edges.size();
+            int nOverlapTriangles = 1;
+            Node nodeCenter;
+            if( nbEdges > 3 )
+            {
+                nOverlapTriangles = nbEdges;
+                for( int k = 0; k < nbEdges; k++ ) nodeCenter = nodeCenter + nodesOverlap[faceOverlap[k]];
+                nodeCenter = nodeCenter / nbEdges;
+                const double dMagni =
+                    sqrt( nodeCenter.x * nodeCenter.x + nodeCenter.y * nodeCenter.y + nodeCenter.z * nodeCenter.z );
+                nodeCenter = nodeCenter / dMagni;
+            }
+
+            Node node0, node1, node2;
+            for( int j = 0; j < nOverlapTriangles; j++ )
+            {
+                if( nbEdges == 3 )
+                {
+                    node0 = nodesOverlap[faceOverlap[0]];
+                    node1 = nodesOverlap[faceOverlap[1]];
+                    node2 = nodesOverlap[faceOverlap[2]];
+                }
+                else
+                {
+                    node0 = nodeCenter;
+                    node1 = nodesOverlap[faceOverlap[j]];
+                    node2 = nodesOverlap[faceOverlap[( j + 1 ) % nbEdges]];
+                }
+                const double dTriArea = CalculateTriangleAreaQuadratureMethod( node0, node1, node2 );
+
+                for( int k = 0; k < triquadrule.GetPoints(); k++ )
+                {
+                    double dX[3];
+                    dX[0] = dG( k, 0 ) * node0.x + dG( k, 1 ) * node1.x + dG( k, 2 ) * node2.x;
+                    dX[1] = dG( k, 0 ) * node0.y + dG( k, 1 ) * node1.y + dG( k, 2 ) * node2.y;
+                    dX[2] = dG( k, 0 ) * node0.z + dG( k, 1 ) * node1.z + dG( k, 2 ) * node2.z;
+                    const double dMag = sqrt( dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2] );
+                    dX[0] /= dMag;
+                    dX[1] /= dMag;
+                    dX[2] /= dMag;
+                    const Node nodeQuadrature( dX[0], dX[1], dX[2] );
+                    dX[0] -= nodeRef.x;
+                    dX[1] -= nodeRef.y;
+                    dX[2] -= nodeRef.z;
+
+                    int n = 3, nrhs = 1, lda = 3, ldb = 3, info;
+                    int ipiv[3];
+                    DataArray2D< double > dFitTemp;
+                    dFitTemp = dFit;
+                    dgesv_( &n, &nrhs, &( dFitTemp( 0, 0 ) ), &lda, ipiv, dX, &ldb, &info );
+
+                    double dAlpha, dBeta;
+                    ApplyInverseMap( faceSecond, nodesSecond, nodeQuadrature, dAlpha, dBeta );
+                    SampleGLLFiniteElement( nMonotoneType, nP, dAlpha, dBeta, dSampleCoeff );
+
+                    int ixs = 0;
+                    for( int s = 0; s < nP; s++ )
+                    {
+                        for( int t = 0; t < nP; t++ )
+                        {
+                            int ixp = 0;
+#ifdef RECTANGULAR_TRUNCATION
+                            for( int p = 0; p < nOrder; p++ )
+                            {
+                                for( int q = 0; q < nOrder; q++ )
+                                {
+#endif
+#ifdef TRIANGULAR_TRUNCATION
+                            for( int p = 0; p < nOrder; p++ )
+                            {
+                                for( int q = 0; q < nOrder - p; q++ )
+                                {
+#endif
+                                    dGlobalIntArray( ixp, ixOverlap + i, ixs ) += dSampleCoeff( s, t ) *
+                                                                                   IPow( dX[0], p ) * IPow( dX[1], q ) *
+                                                                                   dW[k] * dTriArea /
+                                                                                   dataGLLJacobian( s, t, ixSecond );
+                                    ixp++;
+                                }
+                            }
+                            ixs++;
+                        }
+                    }
+                }
+            }
+        }
+        ixOverlap += nOverlapFaces;
+    }
+
+    // Per-target-element consistency / conservation correction of the zeroth-order integrals.
+    // Every piece of a local target element is local, so no exchange is needed here.
+    std::vector< std::vector< int > > vecReverseFaceIx( meshOutput.faces.size() );
+    for( size_t i = 0; i < nOverlapTotal; i++ )
+    {
+        const int ixSecond = meshOverlap.vecTargetFaceIx[i];
+        if( ixSecond < 0 ) continue;
+        vecReverseFaceIx[ixSecond].push_back( (int)i );
+    }
+    for( size_t ixSecond = 0; ixSecond < meshOutput.faces.size(); ixSecond++ )
+    {
+        const size_t nPieces = vecReverseFaceIx[ixSecond].size();
+        if( nPieces == 0 ) continue;
+        DataArray2D< double > dCoeff( nP * nP, nPieces );
+        for( size_t i = 0; i < nPieces; i++ )
+        {
+            const int ix = vecReverseFaceIx[ixSecond][i];
+            for( int s = 0; s < nP * nP; s++ ) dCoeff[s][i] = dGlobalIntArray( 0, ix, s );
+        }
+        DataArray1D< double > vecTargetArea( nP * nP );
+        for( int s = 0; s < nP * nP; s++ ) vecTargetArea[s] = dataGLLJacobian( s / nP, s % nP, ixSecond );
+        DataArray1D< double > vecSourceArea( nPieces );
+        for( size_t i = 0; i < nPieces; i++ ) vecSourceArea[i] = meshOverlap.vecFaceArea[vecReverseFaceIx[ixSecond][i]];
+        if( !fNoConservation )
+            ForceIntArrayConsistencyConservation( vecSourceArea, vecTargetArea, dCoeff, ( nMonotoneType != 0 ) );
+        for( size_t i = 0; i < nPieces; i++ )
+        {
+            const int ix = vecReverseFaceIx[ixSecond][i];
+            for( int s = 0; s < nP * nP; s++ ) dGlobalIntArray( 0, ix, s ) = dCoeff( s, i );
+        }
+    }
+
+    // The Jacobian of the target element behind each piece, needed by the constraint below for
+    // ghost pieces too; filled from the exchange for those.
+    DataArray2D< double > dPieceJacobian( nOverlapTotal, nP * nP );
+    for( size_t i = 0; i < nOverlapTotal; i++ )
+    {
+        const int ixSecond = meshOverlap.vecTargetFaceIx[i];
+        if( ixSecond < 0 ) continue;
+        for( int s = 0; s < nP * nP; s++ ) dPieceJacobian[i][s] = dataGLLJacobian( s / nP, s % nP, ixSecond );
+    }
+
+    // Ghost pieces: corrected integrals and target Jacobian from the target's owner
+    {
+        const int L = ( nCoefficients + 1 ) * nP * nP;
+        std::vector< double > payload( nOverlapTotal * (size_t)L, 0.0 );
+        for( size_t i = 0; i < nOverlapTotal; i++ )
+        {
+            if( meshOverlap.vecTargetFaceIx[i] < 0 ) continue;
+            double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nCoefficients; ixp++ )
+                for( int s = 0; s < nP * nP; s++ ) *r++ = dGlobalIntArray( ixp, i, s );
+            for( int s = 0; s < nP * nP; s++ ) *r++ = dPieceJacobian[i][s];
+        }
+        if( MB_SUCCESS != this->ExchangeGhostPiecePayload( L, payload ) )
+            _EXCEPTIONT( "exchange of ghost overlap piece integrals failed" );
+        for( size_t i = 0; i < nOverlapTotal; i++ )
+        {
+            if( meshOverlap.vecTargetFaceIx[i] >= 0 ) continue;
+            const double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nCoefficients; ixp++ )
+                for( int s = 0; s < nP * nP; s++ ) dGlobalIntArray( ixp, i, s ) = *r++;
+            for( int s = 0; s < nP * nP; s++ ) dPieceJacobian[i][s] = *r++;
+        }
+    }
+
+    // Continuous target rows are assembled across ranks unless legacy emission was asked for
+    const bool fAssemble = fContinuous && ( m_gllAssembly == GllRowAssembly::Exchange );
+    GllRowAssembler asmb;
+    std::vector< int > tgtGid;
+    if( fAssemble )
+    {
+        const std::vector< EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+        tgtGid.resize( tgtEnts.size(), -1 );
+        if( !tgtEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), tgtEnts.data(), tgtEnts.size(),
+                                                     tgtGid.data() ) )
+            _EXCEPTIONT( "cannot read target GLOBAL_IDs" );
+        if( tgtGid.size() != meshOutput.faces.size() ) _EXCEPTIONT( "target mesh / entity list size mismatch" );
+        for( size_t ixSecond = 0; ixSecond < meshOutput.faces.size(); ixSecond++ )
+            for( int s = 0; s < nP; s++ )
+                for( int t = 0; t < nP; t++ )
+                    asmb.add_nodal( row_gdofmap[dataGLLNodes[s][t][ixSecond] - 1], tgtGid[ixSecond],
+                                    dataGLLJacobian[s][t][ixSecond] );
+    }
+
+    // Pass 2: per source cell, the constraint over all of its pieces, the fit, the composition
+    ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        const double dFirstArea = meshInput.vecFaceArea[ixFirst];
+        const int nOverlapFaces = nAllOverlapFaces[ixFirst];
+        if( nOverlapFaces == 0 ) continue;
+
+        DataArray1D< double > dConstraint( nCoefficients );
+        for( int p = 0; p < nCoefficients; p++ )
+            for( int i = 0; i < nOverlapFaces; i++ )
+                for( int s = 0; s < nP * nP; s++ )
+                    dConstraint[p] += dGlobalIntArray[p][ixOverlap + i][s] * dPieceJacobian[ixOverlap + i][s] / dFirstArea;
+
+        AdjacentFaceVector vecAdjFaces;
+        GetAdjacentFaceVectorByEdge( meshInput, ixFirst, nRequiredFaceSetSize, vecAdjFaces );
+        const int nAdjFaces = vecAdjFaces.size();
+        for( int x = 0; x < nAdjFaces; x++ )
+            if( vecAdjFaces[x].first == ( -1 ) )
+                _EXCEPTION1( "reconstruction stencil of source cell %i reaches outside the coverage mesh", (int)ixFirst );
+
+        DataArray2D< double > dFitArray;
+        DataArray1D< double > dFitWeights;
+        DataArray2D< double > dFitArrayPlus;
+        BuildFitArray( meshInput, triquadrule, ixFirst, vecAdjFaces, nOrder, nFitWeightsExponent, dConstraint,
+                       dFitArray, dFitWeights );
+        const bool fSuccess = InvertFitArray_Corrected( dConstraint, dFitArray, dFitWeights, dFitArrayPlus );
+
+        DataArray2D< double > dComposedArray( nAdjFaces, nOverlapFaces * nP * nP );
+        if( fSuccess )
+        {
+            for( int j = 0; j < nOverlapFaces; j++ )
+                for( int i = 0; i < nAdjFaces; i++ )
+                    for( int s = 0; s < nP * nP; s++ )
+                        for( int k = 0; k < nCoefficients; k++ )
+                            dComposedArray[i][j * nP * nP + s] += dGlobalIntArray[k][ixOverlap + j][s] * dFitArrayPlus[i][k];
+        }
+        else
+        {
+            for( int j = 0; j < nOverlapFaces; j++ )
+                for( int s = 0; s < nP * nP; s++ )
+                    dComposedArray[0][j * nP * nP + s] += dGlobalIntArray[0][ixOverlap + j][s];
+        }
+
+        for( int i = 0; i < nAdjFaces; i++ )
+        {
+            for( int j = 0; j < nOverlapFaces; j++ )
+            {
+                const int ixFirstFace  = vecAdjFaces[i].first;
+                const int ixSecondFace = meshOverlap.vecTargetFaceIx[ixOverlap + j];
+                if( ixSecondFace < 0 ) continue;  // its owner emits the rows of that element
+                for( int s = 0; s < nP; s++ )
+                {
+                    for( int t = 0; t < nP; t++ )
+                    {
+                        const int jx = j * nP * nP + s * nP + t;
+                        if( fContinuous )
+                        {
+                            const int ixSecondNode = dataGLLNodes[s][t][ixSecondFace] - 1;
+                            if( fAssemble )
+                                asmb.add_row_piece( row_gdofmap[ixSecondNode], tgtGid[ixSecondFace],
+                                                    col_gdofmap[ixFirstFace],
+                                                    dComposedArray[i][jx] * dataGLLJacobian[s][t][ixSecondFace] );
+                            else
+                                smatMap( ixSecondNode, ixFirstFace ) += dComposedArray[i][jx] *
+                                                                        dataGLLJacobian[s][t][ixSecondFace] /
+                                                                        dataGLLNodalArea[ixSecondNode];
+                        }
+                        else
+                        {
+                            const int ixSecondNode = ixSecondFace * nP * nP + s * nP + t;
+                            smatMap( ixSecondNode, ixFirstFace ) += dComposedArray[i][jx];
+                        }
+                    }
+                }
+            }
+        }
+        ixOverlap += nOverlapFaces;
+    }
+
+    if( fAssemble && MB_SUCCESS != this->EmitAssembledGllRows( asmb, row_gdofmap ) )
+        _EXCEPTIONT( "assembly of continuous-GLL target rows failed" );
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >& dataGLLNodesIn,
                                                         const DataArray3D< double >& dataGLLJacobianIn,
                                                         const DataArray3D< int >& dataGLLNodesOut,
@@ -1586,6 +1956,44 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
             }
         }
 
+        // Increment the current overlap index
+        ixOverlap += nOverlapFaces;
+    }
+
+    // Every piece of a source element must take part in that element's correction below, and
+    // the pieces whose target lives on another rank could not be integrated here (the target
+    // basis is sampled at their quadrature points). Their integrals come from the target's
+    // owner; see GllTargetAssembly.cpp.
+    {
+        const int L = nPin * nPin * nPout * nPout + nPout * nPout;
+        std::vector< double > payload( m_meshOverlap->faces.size() * (size_t)L, 0.0 );
+        for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
+        {
+            if( m_meshOverlap->vecTargetFaceIx[i] < 0 ) continue;
+            double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nPin * nPin; ixp++ )
+                for( int ixs = 0; ixs < nPout * nPout; ixs++ ) *r++ = dGlobalIntArray[ixp][i][ixs];
+            for( int ixs = 0; ixs < nPout * nPout; ixs++ ) *r++ = dOverlapOutputArea[i][ixs];
+        }
+        if( MB_SUCCESS != this->ExchangeGhostPiecePayload( L, payload ) )
+            _EXCEPTIONT( "exchange of ghost overlap piece integrals failed" );
+        for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
+        {
+            if( m_meshOverlap->vecTargetFaceIx[i] >= 0 ) continue;
+            const double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nPin * nPin; ixp++ )
+                for( int ixs = 0; ixs < nPout * nPout; ixs++ ) dGlobalIntArray[ixp][i][ixs] = *r++;
+            for( int ixs = 0; ixs < nPout * nPout; ixs++ ) dOverlapOutputArea[i][ixs] = *r++;
+        }
+    }
+
+    // Per-source-element consistency and conservation correction, over all of its pieces.
+    ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
+    {
+        int nOverlapFaces = nAllOverlapFaces[ixFirst];
+        if( !nOverlapFaces ) continue;
+
         // Coefficients
         DataArray2D< double > dCoeff( nOverlapFaces * nPout * nPout, nPin * nPin );
 
@@ -1758,6 +2166,29 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
         }
     }
 
+    // Continuous target rows are assembled across ranks (direct stiffness summation in element
+    // GLOBAL_ID order) unless the legacy per-rank emission was asked for.
+    const bool fAssemble = fContinuousOut && ( m_gllAssembly == GllRowAssembly::Exchange );
+    GllRowAssembler asmb;
+    std::vector< int > tgtGid;
+    if( fAssemble )
+    {
+        const std::vector< EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+        tgtGid.resize( tgtEnts.size(), -1 );
+        if( !tgtEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), tgtEnts.data(), tgtEnts.size(),
+                                                     tgtGid.data() ) )
+            _EXCEPTIONT( "cannot read target GLOBAL_IDs" );
+        if( tgtGid.size() != m_meshOutput->faces.size() ) _EXCEPTIONT( "target mesh / entity list size mismatch" );
+        // the normaliser J(n): one term per local element, summed over all elements meeting at n
+        for( size_t ixSecond = 0; ixSecond < m_meshOutput->faces.size(); ixSecond++ )
+            for( int s = 0; s < nPout; s++ )
+                for( int t = 0; t < nPout; t++ )
+                    asmb.add_nodal( row_gdofmap[dataGLLNodesOut[s][t][ixSecond] - 1], tgtGid[ixSecond],
+                                    !fNoConservation ? dataGLLJacobianOut[s][t][ixSecond]
+                                                     : dGeometricOutputArea[ixSecond][s * nPout + t] );
+    }
+
     // Compose the integration operator with the output map
     ixOverlap = 0;
 
@@ -1826,7 +2257,14 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                             {
                                 ixSecondNode = dataGLLNodesOut[s][t][ixSecondFace] - 1;
 
-                                if( !fNoConservation )
+                                if( fAssemble )
+                                {
+                                    // element-local and un-normalised: summed over the elements
+                                    // meeting at the node and divided once in EmitAssembledGllRows
+                                    asmb.add_row_piece( row_gdofmap[ixSecondNode], tgtGid[ixSecondFace],
+                                                        col_gdofmap[ixFirstNode], dRedistributedOp[ixp][ixs] );
+                                }
+                                else if( !fNoConservation )
                                 {
                                     smatMap( ixSecondNode, ixFirstNode ) +=
                                         dRedistributedOp[ixp][ixs] / dataNodalAreaOut[ixSecondNode];
@@ -1866,6 +2304,8 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
         ixOverlap += nOverlapFaces;
     }
 
+    if( fAssemble && MB_SUCCESS != this->EmitAssembledGllRows( asmb, row_gdofmap ) )
+        _EXCEPTIONT( "assembly of continuous-GLL target rows failed" );
     return;
 }
 
