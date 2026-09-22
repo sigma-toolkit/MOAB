@@ -1066,6 +1066,26 @@ foreach( fvmeth bilin delaunay intbilin invdist )
     DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np4")
 endforeach()
 
+# The native bilin kernel certifies that every dual face it uses is a closed ring and returns
+# an error otherwise. With no ghost layers the outermost coverage vertices have open rings, so
+# this must fail on at least one rank at np2 -- a passing run would mean the certificate has
+# stopped guarding against truncated stencils. There is no delaunay counterpart: the box-based
+# coverage already reaches about one cell past the targets, which is enough for a Delaunay
+# circumcircle, so at --ghost 0 delaunay legitimately produces the correct map (verified: it
+# did, and the compare against serial showed the same stencils).
+foreach( fvmeth bilin )
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail
+    NPROCS 2
+    ARGS -t 5 -l ne30_inferred_ne30_rll90_np2.h5m -l rll90_p2.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
+         --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+    LABELS "mbtempest_fvmethod"
+    DEPENDS "mbtempest_partition_ne30_rll90_np2")
+  if(TEST mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail)
+    set_tests_properties(mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail PROPERTIES
+      WILL_FAIL TRUE)
+  endif()
+endforeach()
+
 # Order-1 FV-FV at 4 ranks for the remaining mesh pairs that only had np2, so every FV-FV
 # family in the matrix is checked at two different rank counts rather than one.
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o1_np4
