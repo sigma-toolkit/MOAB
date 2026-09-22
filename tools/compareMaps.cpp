@@ -256,6 +256,12 @@ int ncFile2;
 
 typedef Eigen::Map< Eigen::VectorXd > EigenV;
 
+// Largest difference norm seen over the metadata fields (areas, fractions, coordinates).
+// The weight matrix alone does not make two maps equal: area_b normalises the projection and
+// frac_a/frac_b carry the masking, so a serial-vs-parallel comparison that looks only at S can
+// pass while the fields a consumer reads differ.
+static double g_max_field_diff = 0.0;
+
 void diff_vect( const char* var_name, int n )
 {
     // compare frac_a between maps
@@ -274,6 +280,7 @@ void diff_vect( const char* var_name, int n )
     double maxV = diff.maxCoeff( &imax );
     std::cout << var_name << " diff norm: " << diff.norm() << " min at " << imin << " : " << minV << " max at " << imax
               << " : " << maxV << "\n";
+    if( diff.norm() > g_max_field_diff ) g_max_field_diff = diff.norm();
     return;
 }
 
@@ -286,7 +293,9 @@ void diff_2d_vect( const char* var_name, int n )
     EigenV fa1( fraca1.data(), n );
     GET_2D_DBL_VAR2( var_name, idfa2, fraca2 );
     EigenV fa2( fraca2.data(), n );
-    std::cout << var_name << " diff norm: " << ( fa1 - fa2 ).norm() << "\n";
+    const double dnorm = ( fa1 - fa2 ).norm();
+    std::cout << var_name << " diff norm: " << dnorm << "\n";
+    if( dnorm > g_max_field_diff ) g_max_field_diff = dnorm;
     return;
 }
 
@@ -312,6 +321,11 @@ int main( int argc, char* argv[] )
     opts.addOpt< int >( "print_differences,p", "print differences ", &print_diff );
     double tolerance = -1.0;
     opts.addOpt< double >( "tolerance,t", "tolerance for pass/fail (exit code 1 if diff norm exceeds this)", &tolerance );
+    bool check_fields = false;
+    opts.addOpt< void >( "check_fields,a",
+                         "also apply the tolerance to area_a/b, frac_a/b, xc/yc and the vertex arrays, not just to "
+                         "the weight matrix",
+                         &check_fields );
 
     opts.parseCommandLine( argc, argv );
 
@@ -451,6 +465,12 @@ int main( int argc, char* argv[] )
     {
         std::cout << " FAILED: diff norm " << std::setprecision( 16 ) << diffNorm << " exceeds tolerance " << tolerance
                   << "\n";
+        return 1;
+    }
+    if( check_fields && tolerance >= 0.0 && g_max_field_diff > tolerance )
+    {
+        std::cout << " FAILED: largest field (area/frac/coordinate) diff norm " << std::setprecision( 16 )
+                  << g_max_field_diff << " exceeds tolerance " << tolerance << "\n";
         return 1;
     }
 
