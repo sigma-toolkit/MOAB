@@ -386,6 +386,28 @@ class TempestOnlineMap : public OfflineMap
                                                 const DataArray3D< double >& dataGLLJacobianOwned,
                                                 DataArray1D< double >& covNodalArea );
 
+    /**
+     * @brief GLL node coordinates for the map file, with the position of a node shared by
+     *        several elements taken from the element of smallest GLOBAL_ID -- on every rank,
+     *        through the shared-DoF directory -- instead of from whichever element the loop
+     *        visited last, which differs between serial and every decomposition. Hides
+     *        OfflineMap::InitializeCoordinatesFromMeshFE; vertex arrays are the base class's.
+     */
+    void InitializeCoordinatesFromMeshFE( const Mesh& mesh,
+                                          int nP,
+                                          const DataArray3D< int >& dataGLLnodes,
+                                          DataArray1D< double >& dCenterLon,
+                                          DataArray1D< double >& dCenterLat,
+                                          DataArray2D< double >& dVertexLon,
+                                          DataArray2D< double >& dVertexLat );
+
+    /**
+     * @brief Check the number of distinct global DoFs of a GLL side against its closed form:
+     *        F*nP^2 for a discontinuous space; F*(nP-1)^2 + 2 for a continuous space on a
+     *        closed all-quadrilateral mesh (V + E(nP-2) + F(nP-2)^2 with V = F+2, E = 2F).
+     */
+    moab::ErrorCode CheckGllDofCounts( DiscretizationType srcType, DiscretizationType tgtType );
+
     moab::ErrorCode SetDOFmapAssociation( DiscretizationType srcType,
                                           int srcOrder,
                                           bool isSrcContinuous,
