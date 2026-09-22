@@ -161,6 +161,36 @@ set(MBTEMPEST_MESH_FIXTURE "mbtempest_base_meshes")
 # Attach the fixture requirement to a test unless it is one of the generators itself. The
 # TEST guard matters: the MPI and partition macros below add nothing at all when MPI or Zoltan
 # is missing, and set_tests_properties on an absent test is a hard configure error.
+# Every file a test writes into the work directory is claimed here, and the end of this file
+# refuses to configure if any file has two writers. Two tests writing one file under ctest -j
+# is a race that presents as something else entirely -- "mbpart did not produce", a segfault in
+# READ_PART, "Failed to open element group" from two parallel HDF5 writers -- and it has
+# slipped through hand-checking twice. The generator argument (-f for mbtempest, OUTPUT_* for
+# mbpart) is the only place the name appears, so claim it there.
+macro(_mbt_claim_output tname fname)
+  if(NOT "${fname}" STREQUAL "")
+    get_property(_mbt_prev GLOBAL PROPERTY "MBT_WRITER_OF_${fname}")
+    if(_mbt_prev AND NOT "${_mbt_prev}" STREQUAL "${tname}")
+      message(FATAL_ERROR "mbtempest regression: '${fname}' is written by both '${_mbt_prev}' and '${tname}'. "
+                          "Every generated file must have exactly one writer.")
+    endif()
+    set_property(GLOBAL PROPERTY "MBT_WRITER_OF_${fname}" "${tname}")
+  endif()
+endmacro()
+
+# Claim the -f argument of an mbtempest invocation (the map it writes), if any.
+macro(_mbt_claim_map_output tname args)
+  set(_mbt_next_is_f FALSE)
+  foreach(_a ${args})
+    if(_mbt_next_is_f)
+      _mbt_claim_output(${tname} "${_a}")
+      set(_mbt_next_is_f FALSE)
+    elseif("${_a}" STREQUAL "-f")
+      set(_mbt_next_is_f TRUE)
+    endif()
+  endforeach()
+endmacro()
+
 macro(_mbt_require_meshes tname)
   if(TEST ${tname} AND NOT ${tname} MATCHES "^mbtempest_gen_")
     set_tests_properties(${tname} PROPERTIES FIXTURES_REQUIRED "${MBTEMPEST_MESH_FIXTURE}")
@@ -194,6 +224,7 @@ macro(add_mbtempest_test)
     )
   endif()
   _mbt_require_meshes(${MT_NAME})
+  _mbt_claim_map_output(${MT_NAME} "${MT_ARGS}")
 endmacro()
 
 # Add a parallel mbtempest test (MPI)
@@ -218,6 +249,7 @@ macro(add_mbtempest_mpi_test)
     endif()
   endif()
   _mbt_require_meshes(${MT_NAME})
+  _mbt_claim_map_output(${MT_NAME} "${MT_ARGS}")
 endmacro()
 
 # Add a map comparison test using mbcmpmaps
@@ -351,10 +383,10 @@ macro(add_partition_test)
     # the decomposition (mbpart --scale_sphere used to move ~20% of the coordinates by an ulp).
     if(MOAB_HAVE_HDF5)
       add_test(NAME ${PT_NAME}_target_fidelity
-        COMMAND ${MBCMPFILES_EXE} -c -i ${PT_TARGET} -j ${PT_OUTPUT_TARGET}
+        COMMAND ${MBCMPFILES_EXE} -c -p ${PT_NPROCS} -i ${PT_TARGET} -j ${PT_OUTPUT_TARGET}
         WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
       add_test(NAME ${PT_NAME}_source_fidelity
-        COMMAND ${MBCMPFILES_EXE} -c -i ${PT_SOURCE} -j ${PT_OUTPUT_INFERRED}
+        COMMAND ${MBCMPFILES_EXE} -c -p ${PT_NPROCS} -i ${PT_SOURCE} -j ${PT_OUTPUT_INFERRED}
         WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
       set_tests_properties(${PT_NAME}_target_fidelity ${PT_NAME}_source_fidelity PROPERTIES
         LABELS "mbtempest;mbtempest_partition;mbtempest_fidelity"
@@ -365,6 +397,8 @@ macro(add_partition_test)
     endif()
   endif()
   _mbt_require_meshes(${PT_NAME})
+  _mbt_claim_output(${PT_NAME} "${PT_OUTPUT_TARGET}")
+  _mbt_claim_output(${PT_NAME} "${PT_OUTPUT_INFERRED}")
 endmacro()
 
 # ==============================================================================
@@ -1224,11 +1258,11 @@ macro(add_bfb_parallel_case)
     endif()
     # Every generated input is named for the test that writes it: two pairs partitioning the
     # same target into the same number of parts must not race on one file under ctest -j.
-    set(_bp_tgt_part "${_bp_tgt}_part_${_bp_pair}.h5m")
-    set(_bp_src_inf  "${_bp_src}_inferred_${_bp_pair}.h5m")
-    if(NOT TEST mbtempest_partition_${_bp_pair})
-      add_partition_test(NAME mbtempest_partition_${_bp_pair}
-        NPROCS ${MBTEMPEST_MAX_PARTS}
+    set(_bp_tgt_part "${_bp_tgt}_part${BP_NPROCS}_${_bp_pair}.h5m")
+    set(_bp_src_inf  "${_bp_src}_inferred${BP_NPROCS}_${_bp_pair}.h5m")
+    if(NOT TEST mbtempest_partition_${_bp_pair}_np${BP_NPROCS})
+      add_partition_test(NAME mbtempest_partition_${_bp_pair}_np${BP_NPROCS}
+        NPROCS ${BP_NPROCS}
         TARGET ${BP_TARGET} SOURCE ${BP_SOURCE}
         OUTPUT_TARGET ${_bp_tgt_part}
         LABELS "mbtempest_remap;mbtempest_oddranks"
