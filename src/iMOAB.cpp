@@ -5033,6 +5033,18 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
 
     tdata.remapper->SetMeshSet( Remapper::TargetMesh, target_set, &tgt_ents_of_interest );
     weightMap->SetDestinationNDofsPerElement( tgt_elem_dof_length );
+    // row_dtoc_dofmap indexes target DoFs in the order the remapper reports the target entities
+    // (GetMeshEntitiesOrdered), which is what ApplyWeights reads and writes tags in; re-read the
+    // DoF values in that order rather than the Range order they were first gathered in.
+    {
+        const std::vector< EntityHandle >& tgtOrdered =
+            tdata.remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+        Tag dofTagTgt = ( *tgttype == 1 ? gdsTag : gidTag );
+        tgtDofValues.assign( tgtOrdered.size() * tgt_elem_dof_length, -1 );
+        if( tgtOrdered.size() )
+            MB_CHK_ERR( context.MBI->tag_get_data( dofTagTgt, tgtOrdered.data(), tgtOrdered.size(),
+                                                   &tgtDofValues[0] ) );
+    }
     weightMap->set_row_dc_dofs( tgtDofValues );  // will set row_dtoc_dofmap
 
     /// @todo Ideally, we should get this metadata from remap_weights_filename and propagate it
@@ -5602,6 +5614,18 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
         if( 1 == *type ) ndofPerEl = (int)( sqrt( lenTagType1 ) );
 
         tdata.remapper->SetMeshSet( Remapper::CoveringMesh, fset3, &primary_ents );
+        // col_dtoc_dofmap must index the source DoFs in the same order ApplyWeights reads the
+        // coverage tags, i.e. the remapper's ordered entity list (see the target side above).
+        {
+            const std::vector< EntityHandle >& covOrdered =
+                tdata.remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+            Tag dofTagSrc = ( 1 == *type ? gdsTag : gidTag );
+            const int ndofs = ( 1 == *type ? lenTagType1 : 1 );
+            values_entities.assign( covOrdered.size() * ndofs, -1 );
+            if( covOrdered.size() )
+                MB_CHK_ERR( context.MBI->tag_get_data( dofTagSrc, covOrdered.data(), covOrdered.size(),
+                                                       &values_entities[0] ) );
+        }
         // dump covering mesh in a file, to look at it
         // should be one covering mesh per task, should cover the target mesh set
 #ifdef VERBOSE
@@ -6510,7 +6534,7 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     if( rval != moab::MB_SUCCESS ) return moab::MB_TAG_NOT_FOUND;
 
     std::vector< double > srcVals( covSrcEnts.size() * srcNDof * srcNDof, 0.0 );
-    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts.data(), covSrcEnts.size(), &srcVals[0] ) );
+    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts.data(), covSrcEnts.size(), srcVals.data() ) );
 
     // Get or create lower/upper bound tags on target entities
     size_t nTargetDofs = tgtEnts.size() * tgtNDof * tgtNDof;
@@ -6565,9 +6589,9 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     }
 
     // Write bounds to tags
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts.data(), tgtEnts.size(), &loBound[0] ),
+    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts.data(), tgtEnts.size(), loBound.data() ),
                     "Failed to set lower bound tag data on target entities" );
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts.data(), tgtEnts.size(), &hiBound[0] ),
+    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts.data(), tgtEnts.size(), hiBound.data() ),
                     "Failed to set upper bound tag data on target entities" );
 
     return moab::MB_SUCCESS;

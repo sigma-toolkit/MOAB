@@ -1078,6 +1078,28 @@ moab::ErrorCode moab::TempestRemapper::WriteTempestIntersectionMesh( std::string
     return moab::MB_SUCCESS;
 }
 
+// Fill an ordered handle list from a Range with the same rule convert_mesh_to_tempest_private
+// uses: ascending GLOBAL_ID, ties broken by handle. Needed when a context is populated directly
+// from a set (a map read from file) instead of by building a TempestRemap Mesh, so that the
+// entity order a map's local DoF indices refer to is the same in both cases -- and, being
+// GLOBAL_ID-based, independent of the decomposition.
+void TempestRemapper::set_ordered_from_range( const moab::Range& elems, OrderedEntities& ordered )
+{
+    ordered.clear();
+    const size_t n = elems.size();
+    if( !n ) return;
+    std::vector< int > globIds( n, -1 );
+    if( m_interface->tag_get_data( m_interface->globalId_tag(), elems, globIds.data() ) != MB_SUCCESS )
+        globIds.assign( n, -1 );  // no global IDs available: keep Range order
+    std::vector< size_t > idx( n );
+    std::iota( idx.begin(), idx.end(), 0 );
+    std::stable_sort( idx.begin(), idx.end(), [&globIds]( size_t i, size_t j ) { return globIds[i] < globIds[j]; } );
+    ordered.handles.resize( n );
+    for( size_t i = 0; i < n; ++i )
+        ordered.handles[i] = elems[idx[i]];
+    ordered.build_lookup();
+}
+
 void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper::CoveringMesh*/,
                                   moab::EntityHandle mset,
                                   moab::Range* entities )
@@ -1086,17 +1108,29 @@ void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper:
     if( ctx == Remapper::SourceMesh )  // should not be used
     {
         m_source_set = mset;
-        if( entities ) m_source_entities = *entities;
+        if( entities )
+        {
+            m_source_entities = *entities;
+            set_ordered_from_range( m_source_entities, m_source_ordered );
+        }
     }
     else if( ctx == Remapper::TargetMesh )
     {
         m_target_set = mset;
-        if( entities ) m_target_entities = *entities;
+        if( entities )
+        {
+            m_target_entities = *entities;
+            set_ordered_from_range( m_target_entities, m_target_ordered );
+        }
     }
     else if( ctx == Remapper::CoveringMesh )
     {
         m_covering_source_set = mset;
-        if( entities ) m_covering_source_entities = *entities;
+        if( entities )
+        {
+            m_covering_source_entities = *entities;
+            set_ordered_from_range( m_covering_source_entities, m_covering_source_ordered );
+        }
     }
     else
     {

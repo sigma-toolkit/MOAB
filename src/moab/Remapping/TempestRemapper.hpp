@@ -561,6 +561,11 @@ class TempestRemapper : public Remapper
      * @param pverts Optional pointer to vertex range
      * @return moab::ErrorCode Status of the conversion
      */
+    /**
+     * @brief Fill an ordered handle list from a Range (ascending GLOBAL_ID, ties by handle).
+     */
+    void set_ordered_from_range( const moab::Range& elems, OrderedEntities& ordered );
+
     moab::ErrorCode convert_mesh_to_tempest_private( Mesh* mesh,
                                                      moab::EntityHandle meshset,
                                                      moab::Range& entities,
