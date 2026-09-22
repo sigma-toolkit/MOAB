@@ -1822,6 +1822,16 @@ int main( int argc, char* argv[] )
 #endif
         return 1;
     }
+    catch( const Exception& e )
+    {
+        // TempestRemap's Exception does not derive from std::exception, so without this clause
+        // every _EXCEPTION*() in a kernel or the map writer surfaced as "unknown exception".
+        std::cerr << "[mbtempest] Fatal error (TempestRemap): " << e.ToString() << std::endl;
+#ifdef MOAB_HAVE_MPI
+        MPI_Abort( MPI_COMM_WORLD, 1 );
+#endif
+        return 1;
+    }
     catch( ... )
     {
         std::cerr << "[mbtempest] Fatal: unknown exception caught" << std::endl;
