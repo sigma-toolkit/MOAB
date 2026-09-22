@@ -187,6 +187,18 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode LinearRemapBilinear_MOAB();
 
     ///	<summary>
+    ///		Integrated bilinear FV->FV: the same certified dual, evaluated at the quadrature
+    ///		points of every overlap polygon and accumulated into the target rows.
+    ///	</summary>
+    moab::ErrorCode LinearRemapIntegratedBilinear_MOAB();
+
+    ///	<summary>
+    ///		Decomposition-independent ordering key per coverage source vertex, used to make the
+    ///		dual-face walk resolve a point on a dual edge the same way on every rank.
+    ///	</summary>
+    moab::ErrorCode BuildDualWalkKeys( std::vector< long long >& walkKey );
+
+    ///	<summary>
     ///		Linear FV->FV interpolation on the Delaunay triangulation of source centroids,
     ///		triangulated per cube panel from the rank-local coverage with a circumcircle
     ///		certificate on every triangle used and a GLOBAL_ID rule for co-circular quads, so
@@ -309,6 +321,13 @@ class TempestOnlineMap : public OfflineMap
      * uncorrected geometric area, differing from serial in the last bits.
      */
     moab::ErrorCode PropagateCorrectedSourceAreas( const std::vector< char >& corrected );
+
+    /**
+     * @brief Dump the per-degree-of-freedom term list of the continuous-GLL nodal area sum,
+     *        enabled by MBTEMPEST_DUMP_GLL_ASSEMBLY, for a serial-versus-parallel comparison.
+     */
+    moab::ErrorCode DumpGLLNodalAssembly( const DataArray3D< int >& dataGLLNodes,
+                                          const DataArray3D< double >& dataGLLJacobian );
 
     moab::ErrorCode SetDOFmapAssociation( DiscretizationType srcType,
                                           int srcOrder,

@@ -171,6 +171,76 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapTags( const std::string srcDofT
 ///////////////////////////////////////////////////////////////////////////////
 
 
+/* BfB diagnostics for the continuous-GLL source nodal area (the direct-stiffness sum that
+ * GenerateUniqueJacobian performs). One file per rank, one line per local GLL degree of
+ * freedom that this rank assembles:
+ *
+ *     <dof GLOBAL_DOFS> <n> <source element GLOBAL_ID>:<element Jacobian> ... = <sum>
+ *
+ * in the order the terms are added. A serial and a parallel dump answer the two questions that
+ * a difference in area_a can come from, and they need different fixes: a differing term SET
+ * means the rank's coverage is missing an element that shares the node, so the sum is partial
+ * and the nodes must be assembled across ranks; the same set in a different ORDER means the
+ * coverage element list is not in GLOBAL_ID order and only the summation order needs fixing.
+ */
+moab::ErrorCode moab::TempestOnlineMap::DumpGLLNodalAssembly( const DataArray3D< int >& dataGLLNodes,
+                                                              const DataArray3D< double >& dataGLLJacobian )
+{
+    const char* dumpfile = getenv( "MBTEMPEST_DUMP_GLL_ASSEMBLY" );
+    if( !dumpfile ) return moab::MB_SUCCESS;
+
+    const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const size_t nel = std::min( covH.size(), (size_t)dataGLLNodes.GetRows() );
+    std::vector< int > covGID( nel, -1 );
+    if( nel ) MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covH.data(), nel, covGID.data() ) );
+
+    // GLOBAL_DOFS of each element's nodes, so a dof can be named the same way on every rank.
+    // m_dofTagSrc is the handle SetDOFmapTags already resolved for the source DoF tag; it
+    // carries np*np values per element, in the same (j, k) order as dataGLLNodes.
+    const int np2 = dataGLLNodes.GetColumns() * dataGLLNodes.GetSubColumns();
+    std::vector< int > gds;
+    if( m_dofTagSrc && nel )
+    {
+        int tagLen = 0;
+        if( moab::MB_SUCCESS == m_interface->tag_get_length( m_dofTagSrc, tagLen ) && tagLen == np2 )
+        {
+            gds.assign( nel * np2, -1 );
+            if( moab::MB_SUCCESS != m_interface->tag_get_data( m_dofTagSrc, covH.data(), nel, gds.data() ) )
+                gds.clear();
+        }
+    }
+
+    // term list per local dof, in the order GenerateUniqueJacobian adds them
+    std::map< int, std::vector< std::pair< int, double > > > terms;
+    std::map< int, int > gdofOf;
+    for( size_t i = 0; i < nel; i++ )
+        for( int j = 0; j < dataGLLNodes.GetColumns(); j++ )
+            for( int k = 0; k < dataGLLNodes.GetSubColumns(); k++ )
+            {
+                const int dof = dataGLLNodes[i][j][k] - 1;
+                terms[dof].push_back( std::make_pair( covGID[i], dataGLLJacobian[i][j][k] ) );
+                if( !gds.empty() )
+                    gdofOf[dof] = gds[i * np2 + j * dataGLLNodes.GetSubColumns() + k];
+            }
+
+    std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
+    ofs.precision( 17 );
+    for( std::map< int, std::vector< std::pair< int, double > > >::const_iterator it = terms.begin();
+         it != terms.end(); ++it )
+    {
+        std::map< int, int >::const_iterator g = gdofOf.find( it->first );
+        ofs << ( g != gdofOf.end() ? g->second : it->first + 1 ) << " " << it->second.size();
+        double sum = 0.0;
+        for( size_t t = 0; t < it->second.size(); t++ )
+        {
+            ofs << " " << it->second[t].first << ":" << std::scientific << it->second[t].second;
+            sum += it->second[t].second;
+        }
+        ofs << " = " << std::scientific << sum << "\n";
+    }
+    return moab::MB_SUCCESS;
+}
+
 moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas( const std::vector< char >& corrected )
 {
     // Nothing to do when the coverage mesh *is* the owned source mesh (serial), or when there
@@ -998,8 +1068,22 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                     std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
                     ofs.precision( 17 );
                     for( size_t i = 0; i < nov; i++ )
+                    {
                         ofs << sp[i] << " " << tp[i] << " " << ( m_meshOverlap->vecTargetFaceIx[i] < 0 ? 1 : 0 )
-                            << " " << std::scientific << m_meshOverlap->vecFaceArea[i] << "\n";
+                            << " " << std::scientific << m_meshOverlap->vecFaceArea[i];
+                        // Vertices too, at full precision and in polygon order: an area that
+                        // differs between two runs is either a different polygon or the same
+                        // polygon measured differently, and only the coordinates separate the
+                        // two. A mesh export will not do it -- VTK writes ~10 digits.
+                        const Face& f = m_meshOverlap->faces[i];
+                        ofs << " |";
+                        for( size_t iv = 0; iv < f.edges.size(); iv++ )
+                        {
+                            const Node& nd = m_meshOverlap->nodes[f[iv]];
+                            ofs << " " << nd.x << " " << nd.y << " " << nd.z;
+                        }
+                        ofs << "\n";
+                    }
                 }
 
                 for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
@@ -1163,7 +1247,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (intbilin)\n" );
-                    LinearRemapIntegratedBilinear( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
+                    // Native kernel: the certified global dual built from the local coverage,
+                    // instead of TempestRemap's LinearRemapIntegratedBilinear, which switches to
+                    // a local-dual branch as soon as its input mesh has a boundary edge.
+                    MB_CHK_ERR( this->LinearRemapIntegratedBilinear_MOAB() );
                 }
             }
             else if( strMapAlgorithm == "fvintbilingb" )
@@ -1357,6 +1444,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             if( eInputType == DiscretizationType_CGLL )
             {
                 GenerateUniqueJacobian( dataGLLNodesSrcCov, dataGLLJacobian, this->GetSourceAreas() );
+                MB_CHK_ERR( this->DumpGLLNodalAssembly( dataGLLNodesSrcCov, dataGLLJacobian ) );
             }
             else
             {
