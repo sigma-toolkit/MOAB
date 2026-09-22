@@ -123,6 +123,34 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapNN_MOAB( bool use_GID_matchin
 
 void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 {
+    // First order is a special case in the native kernel (LinearRemapFVtoFV_np1): the weight of
+    // a piece is its area over the target area, added directly, with no fit array, no quadrature
+    // and no constraint. Going through the general path instead gives the same weights to
+    // roundoff but not bitwise; to match native maps exactly, take the same shortcut.
+    if( nOrder == 1 )
+    {
+        if( m_meshInputCov->faces.size() > 0 && m_meshInputCov->revnodearray.size() == 0 )
+            _EXCEPTIONT( "ReverseNodeArray has not been calculated for m_meshInputCov" );
+        SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+        size_t ixOverlap                = 0;
+        for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
+        {
+            size_t ixOverlapEnd = ixOverlap;
+            for( ; ixOverlapEnd < m_meshOverlap->faces.size(); ixOverlapEnd++ )
+                if( m_meshOverlap->vecSourceFaceIx[ixOverlapEnd] != (int)ixFirst ) break;
+            for( size_t j = ixOverlap; j < ixOverlapEnd; j++ )
+            {
+                const int ixFirstFace  = m_meshOverlap->vecSourceFaceIx[j];
+                const int ixSecondFace = m_meshOverlap->vecTargetFaceIx[j];
+                if( ixSecondFace < 0 ) continue;  // ghost target: owned by another rank
+                smatMap( ixSecondFace, ixFirstFace ) +=
+                    m_meshOverlap->vecFaceArea[j] / m_meshOutput->vecFaceArea[ixSecondFace];
+            }
+            ixOverlap = ixOverlapEnd;
+        }
+        return;
+    }
+
     // Order of triangular quadrature rule
     const int TriQuadRuleOrder = 4;
 
@@ -979,11 +1007,6 @@ void moab::TempestOnlineMap::LinearRemapSE4_Tempest_MOAB( const DataArray3D< int
     // nodes array will be set for each triangle;
     // these triangles are not part of the mesh structure, they are just temporary during
     //   aforementioned decomposition.
-    Face faceTri( 3 );
-    NodeVector nodes( 3 );
-    faceTri.SetNode( 0, 0 );
-    faceTri.SetNode( 1, 1 );
-    faceTri.SetNode( 2, 2 );
 
     // Loop over all input Faces
     for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
@@ -1066,22 +1089,19 @@ void moab::TempestOnlineMap::LinearRemapSE4_Tempest_MOAB( const DataArray3D< int
             {
                 if( nbEdges == 3 )  // will come here only once, nOverlapTriangles == 1 in this case
                 {
-                    node0         = nodesOverlap[faceOverlap[0]];
-                    node1         = nodesOverlap[faceOverlap[1]];
-                    node2         = nodesOverlap[faceOverlap[2]];
-                    dTriangleArea = CalculateFaceArea( faceOverlap, nodesOverlap );
+                    node0 = nodesOverlap[faceOverlap[0]];
+                    node1 = nodesOverlap[faceOverlap[1]];
+                    node2 = nodesOverlap[faceOverlap[2]];
                 }
                 else  // decompose polygon in triangles around the center
                 {
-                    node0         = center;
-                    node1         = nodesOverlap[faceOverlap[k]];
-                    int k1        = ( k + 1 ) % nbEdges;
-                    node2         = nodesOverlap[faceOverlap[k1]];
-                    nodes[0]      = center;
-                    nodes[1]      = node1;
-                    nodes[2]      = node2;
-                    dTriangleArea = CalculateFaceArea( faceTri, nodes );
+                    node0  = center;
+                    node1  = nodesOverlap[faceOverlap[k]];
+                    int k1 = ( k + 1 ) % nbEdges;
+                    node2  = nodesOverlap[faceOverlap[k1]];
                 }
+                // the same function, on the same three nodes, as the native kernel
+                dTriangleArea = CalculateTriangleAreaQuadratureMethod( node0, node1, node2 );
                 // Coordinates of quadrature Node
                 for( int l = 0; l < TriQuadraturePoints; l++ )
                 {
@@ -1593,7 +1613,7 @@ void moab::TempestOnlineMap::LinearRemapFVtoGLL_MOAB( const DataArray3D< int >& 
     // Continuous target rows are assembled across ranks unless legacy emission was asked for
     const bool fAssemble = fContinuous && ( m_gllAssembly == GllRowAssembly::Exchange );
     GllRowAssembler asmb;
-    std::vector< int > tgtGid;
+    std::vector< int > tgtGid, covGid;
     if( fAssemble )
     {
         const std::vector< EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
@@ -1603,11 +1623,14 @@ void moab::TempestOnlineMap::LinearRemapFVtoGLL_MOAB( const DataArray3D< int >& 
                                                      tgtGid.data() ) )
             _EXCEPTIONT( "cannot read target GLOBAL_IDs" );
         if( tgtGid.size() != meshOutput.faces.size() ) _EXCEPTIONT( "target mesh / entity list size mismatch" );
-        for( size_t ixSecond = 0; ixSecond < meshOutput.faces.size(); ixSecond++ )
-            for( int s = 0; s < nP; s++ )
-                for( int t = 0; t < nP; t++ )
-                    asmb.add_nodal( row_gdofmap[dataGLLNodes[s][t][ixSecond] - 1], tgtGid[ixSecond],
-                                    dataGLLJacobian[s][t][ixSecond] );
+        // the source cell of a piece orders its terms (TempestRemap walks the overlap source-major)
+        const std::vector< EntityHandle >& covEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+        covGid.resize( covEnts.size(), -1 );
+        if( !covEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), covEnts.data(), covEnts.size(),
+                                                     covGid.data() ) )
+            _EXCEPTIONT( "cannot read coverage source GLOBAL_IDs" );
+        if( covGid.size() != meshInput.faces.size() ) _EXCEPTIONT( "source mesh / entity list size mismatch" );
     }
 
     // Pass 2: per source cell, the constraint over all of its pieces, the fit, the composition
@@ -1670,9 +1693,13 @@ void moab::TempestOnlineMap::LinearRemapFVtoGLL_MOAB( const DataArray3D< int >& 
                         {
                             const int ixSecondNode = dataGLLNodes[s][t][ixSecondFace] - 1;
                             if( fAssemble )
-                                asmb.add_row_piece( row_gdofmap[ixSecondNode], tgtGid[ixSecondFace],
-                                                    col_gdofmap[ixFirstFace],
-                                                    dComposedArray[i][jx] * dataGLLJacobian[s][t][ixSecondFace] );
+                                // the term exactly as the serial kernel adds it (divided by the
+                                // complete nodal area), keyed by (source cell, target element,
+                                // piece) so the owner sums it in TempestRemap's order
+                                asmb.add_row_piece( row_gdofmap[ixSecondNode], col_gdofmap[ixFirstFace],
+                                                    covGid[ixFirst], tgtGid[ixSecondFace], j,
+                                                    dComposedArray[i][jx] * dataGLLJacobian[s][t][ixSecondFace] /
+                                                        dataGLLNodalArea[ixSecondNode] );
                             else
                                 smatMap( ixSecondNode, ixFirstFace ) += dComposedArray[i][jx] *
                                                                         dataGLLJacobian[s][t][ixSecondFace] /
@@ -1778,11 +1805,6 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
     // nodes array will be set for each triangle;
     // these triangles are not part of the mesh structure, they are just temporary during
     //   aforementioned decomposition.
-    Face faceTri( 3 );
-    NodeVector nodes( 3 );
-    faceTri.SetNode( 0, 0 );
-    faceTri.SetNode( 1, 1 );
-    faceTri.SetNode( 2, 2 );
 
     for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
     {
@@ -1852,10 +1874,9 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
             {
                 if( nbEdges == 3 )  // will come here only once, nOverlapTriangles == 1 in this case
                 {
-                    node0    = nodesOverlap[faceOverlap[0]];
-                    node1    = nodesOverlap[faceOverlap[1]];
-                    node2    = nodesOverlap[faceOverlap[2]];
-                    dTriArea = CalculateFaceArea( faceOverlap, nodesOverlap );
+                    node0 = nodesOverlap[faceOverlap[0]];
+                    node1 = nodesOverlap[faceOverlap[1]];
+                    node2 = nodesOverlap[faceOverlap[2]];
                 }
                 else  // decompose polygon in triangles around the center
                 {
@@ -1863,11 +1884,9 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                     node1    = nodesOverlap[faceOverlap[j]];
                     int j1   = ( j + 1 ) % nbEdges;
                     node2    = nodesOverlap[faceOverlap[j1]];
-                    nodes[0] = center;
-                    nodes[1] = node1;
-                    nodes[2] = node2;
-                    dTriArea = CalculateFaceArea( faceTri, nodes );
                 }
+                // the same function, on the same three nodes, as the native kernel
+                dTriArea = CalculateTriangleAreaQuadratureMethod( node0, node1, node2 );
 
                 for( int k = 0; k < triquadrule.GetPoints(); k++ )
                 {
@@ -2017,6 +2036,9 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                     {
                         for( int t = 0; t < nPout; t++ )
                         {
+                            // As the native kernel: a target node this piece does not reach is
+                            // skipped -- and, exactly as there, without advancing ixs.
+                            if( fabs( dOverlapOutputArea[ixOverlap + i][s * nPout + t] ) < ReferenceTolerance ) continue;
                             dCoeff[i * nPout * nPout + ixs][ixp] = dGlobalIntArray[ixp][ixOverlap + i][ixs] /
                                                                    dOverlapOutputArea[ixOverlap + i][s * nPout + t];
 
@@ -2176,7 +2198,7 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
     // GLOBAL_ID order) unless the legacy per-rank emission was asked for.
     const bool fAssemble = fContinuousOut && ( m_gllAssembly == GllRowAssembly::Exchange );
     GllRowAssembler asmb;
-    std::vector< int > tgtGid;
+    std::vector< int > tgtGid, covGid;
     if( fAssemble )
     {
         const std::vector< EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
@@ -2186,13 +2208,13 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                                                      tgtGid.data() ) )
             _EXCEPTIONT( "cannot read target GLOBAL_IDs" );
         if( tgtGid.size() != m_meshOutput->faces.size() ) _EXCEPTIONT( "target mesh / entity list size mismatch" );
-        // the normaliser J(n): one term per local element, summed over all elements meeting at n
-        for( size_t ixSecond = 0; ixSecond < m_meshOutput->faces.size(); ixSecond++ )
-            for( int s = 0; s < nPout; s++ )
-                for( int t = 0; t < nPout; t++ )
-                    asmb.add_nodal( row_gdofmap[dataGLLNodesOut[s][t][ixSecond] - 1], tgtGid[ixSecond],
-                                    !fNoConservation ? dataGLLJacobianOut[s][t][ixSecond]
-                                                     : dGeometricOutputArea[ixSecond][s * nPout + t] );
+        const std::vector< EntityHandle >& covEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+        covGid.resize( covEnts.size(), -1 );
+        if( !covEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), covEnts.data(), covEnts.size(),
+                                                     covGid.data() ) )
+            _EXCEPTIONT( "cannot read coverage source GLOBAL_IDs" );
+        if( covGid.size() != m_meshInputCov->faces.size() ) _EXCEPTIONT( "source mesh / entity list size mismatch" );
     }
 
     // Compose the integration operator with the output map
@@ -2265,10 +2287,14 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
 
                                 if( fAssemble )
                                 {
-                                    // element-local and un-normalised: summed over the elements
-                                    // meeting at the node and divided once in EmitAssembledGllRows
-                                    asmb.add_row_piece( row_gdofmap[ixSecondNode], tgtGid[ixSecondFace],
-                                                        col_gdofmap[ixFirstNode], dRedistributedOp[ixp][ixs] );
+                                    // the term exactly as the serial kernel adds it, keyed by
+                                    // (source element, target element, piece) so the owner sums
+                                    // it in TempestRemap's order
+                                    asmb.add_row_piece( row_gdofmap[ixSecondNode], col_gdofmap[ixFirstNode],
+                                                        covGid[ixFirst], tgtGid[ixSecondFace], j,
+                                                        dRedistributedOp[ixp][ixs] /
+                                                            ( !fNoConservation ? dataNodalAreaOut[ixSecondNode]
+                                                                               : dTotalGeometricArea[ixSecondNode] ) );
                                 }
                                 else if( !fNoConservation )
                                 {
