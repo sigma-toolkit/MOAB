@@ -423,6 +423,10 @@ endmacro()
 #                           OUTPUT_TARGET tgt_pN.h5m [DEPENDS ...])
 macro(add_partition_test)
   cmake_parse_arguments(PT "" "NAME;NPROCS;TARGET;SOURCE;OUTPUT_TARGET;OUTPUT_INFERRED" "LABELS;DEPENDS" ${ARGN})
+  # Every partition ever registered, so a case can ask whether the pair it needs at this rank
+  # count already exists. `if(TEST ...)` cannot answer that: without MPI or Zoltan this macro
+  # registers no test at all, and the same partition would then be re-registered per case.
+  set_property(GLOBAL APPEND PROPERTY MBT_PARTITIONS ${PT_NAME})
   if(MOAB_HAVE_MPI AND MPI_FOUND AND MOAB_HAVE_ZOLTAN)
     add_test(NAME ${PT_NAME}
       COMMAND ${CMAKE_COMMAND}
@@ -1386,7 +1390,6 @@ macro(add_bfb_parallel_case)
     set(_bp_src_inf  "${_bp_src}_inferred${BP_NPROCS}_${_bp_pair}.h5m")
     get_property(_bp_have GLOBAL PROPERTY MBT_PARTITIONS)
     if(NOT "mbtempest_partition_${_bp_pair}_np${BP_NPROCS}" IN_LIST _bp_have)
-      set_property(GLOBAL APPEND PROPERTY MBT_PARTITIONS mbtempest_partition_${_bp_pair}_np${BP_NPROCS})
       add_partition_test(NAME mbtempest_partition_${_bp_pair}_np${BP_NPROCS}
         NPROCS ${BP_NPROCS}
         TARGET ${BP_TARGET} SOURCE ${BP_SOURCE}
@@ -1912,6 +1915,23 @@ file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest
      "${_mbt_manifest_header}\n${_mbt_manifest_text}\n")
 list(LENGTH _mbt_manifest _mbt_manifest_n)
 message(STATUS "mbtempest regression: ${_mbt_manifest_n} steps in mbtempest_suite.manifest")
+
+# The autotools build has no CTest, so it replays the manifest instead (run_mbtempest_tests.sh)
+# and therefore needs it in the source tree, where the copy is committed. Regenerating it here
+# and comparing is what keeps the two build systems running the same matrix: add a case under
+# CMake without refreshing the committed copy and this test says so. To adopt a change:
+#
+#   cp ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest ${CMAKE_CURRENT_SOURCE_DIR}
+#
+# The comparison is meaningful only in the default configuration -- the manifest is written at
+# all only outside baseline-generation mode, and the opt-in native-parity category is excluded
+# from it by NORECORD.
+add_test(NAME mbtempest_manifest_in_sync
+  COMMAND ${CMAKE_COMMAND} -E compare_files
+          ${CMAKE_CURRENT_SOURCE_DIR}/mbtempest_suite.manifest
+          ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest)
+set_tests_properties(mbtempest_manifest_in_sync PROPERTIES
+  LABELS "mbtempest;mbtempest_verify" TIMEOUT 60)
 
 # ==============================================================================
 # Summary
