@@ -1052,6 +1052,13 @@ add_mbtempest_test(NAME mbtempest_remap_fv_cgll_o1_o4
   LABELS "mbtempest_remap;mbtempest_se"
   DEPENDS "mbtempest_se_convert_cs30_o4")
 
+add_mbtempest_test(NAME mbtempest_remap_fv_cgll_o2_o4
+  ARGS -t 5 -l ne30.h5m -l ne30_se_o4.h5m -w -m fv -m cgll -o 2 -o 4
+       -g GLOBAL_ID -g GLOBAL_DOFS --verify --var SV
+       -f map_fv_cgll_o2_o4.nc
+  LABELS "mbtempest_remap;mbtempest_se"
+  DEPENDS "mbtempest_se_convert_cs30_o4")
+
 add_baseline_test(NAME mbtempest_gold_fv_cgll_o1_o4
   OUTPUT map_fv_cgll_o1_o4.nc
   BASELINE gold_fv_cgll_o1_o4.nc
@@ -1375,6 +1382,53 @@ foreach(np 5 7)
     SERIAL_MAP map_cgll_fv_o4_o1.nc SERIAL_TEST mbtempest_remap_cgll_fv_o4_o1
     LABELS "mbtempest_se"
     ARGS -w -m cgll -m fv -o 4 -o 1 -g GLOBAL_DOFS -g GLOBAL_ID --verify --var SH)
+endforeach()
+
+# ------------------------------------------------------------------------------
+# Spectral-element TARGETS in parallel, at every rank count.
+#
+# A GLL target is where the parallel map genuinely needs assembly: the kernels sample the target
+# basis at overlap quadrature points, so pieces whose target lives elsewhere are integrated by
+# their owner and exchanged (ExchangeGhostPiecePayload), and continuous rows are summed across
+# ranks in element GLOBAL_ID order with the node's owner emitting them (GllRowAssembler). Every
+# case below must equal its serial map to the bit, weights and fields, and pass --checkmap: the
+# consistency check runs over owned rows, the conservation check reduces columns by global id.
+# ------------------------------------------------------------------------------
+foreach(np 2 4 5 7)
+  # FV -> CGLL (LinearRemapFVtoGLL_MOAB), o1 and o2 source
+  add_bfb_parallel_case(CASE fv_cgll_o1_o4 NPROCS ${np} SOURCE rll90.h5m TARGET ne30_se_o4.h5m
+    SERIAL_MAP map_fv_cgll_o1_o4.nc SERIAL_TEST mbtempest_remap_fv_cgll_o1_o4
+    LABELS "mbtempest_se"
+    ARGS -w --checkmap -m fv -m cgll -o 1 -o 4 -g GLOBAL_ID -g GLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE fv_cgll_o2_o4 NPROCS ${np} SOURCE ne30.h5m TARGET ne30_se_o4.h5m
+    SERIAL_MAP map_fv_cgll_o2_o4.nc SERIAL_TEST mbtempest_remap_fv_cgll_o2_o4
+    LABELS "mbtempest_se"
+    ARGS -w --checkmap -m fv -m cgll -o 2 -o 4 -g GLOBAL_ID -g GLOBAL_DOFS --verify --var SV)
+  # CGLL -> CGLL and DGLL -> CGLL (LinearRemapGLLtoGLL2_MOAB)
+  add_bfb_parallel_case(CASE cgll_cgll_o4_o4 NPROCS ${np} SOURCE ne30_se_o4.h5m TARGET ne25_se_o4.h5m
+    SERIAL_MAP map_cgll_cgll_o4_o4.nc SERIAL_TEST mbtempest_remap_cgll_cgll_o4_o4
+    LABELS "mbtempest_se"
+    ARGS -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE dgll_cgll_o4_o4 NPROCS ${np} SOURCE ne30_se_o4.h5m TARGET ne25_se_o4.h5m
+    SERIAL_MAP map_dgll_cgll_o4_o4.nc SERIAL_TEST mbtempest_remap_dgll_cgll_o4_o4
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m dgll -m cgll -o 4 -o 4 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV)
+  # discontinuous targets: element-local rows, but the piece exchange is still needed
+  add_bfb_parallel_case(CASE fv_dgll_o1_o4 NPROCS ${np} SOURCE rll90.h5m TARGET ne30_se_o4.h5m
+    SERIAL_MAP map_fv_dgll_o1_o4.nc SERIAL_TEST mbtempest_remap_fv_dgll_o1_o4
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m fv -m dgll -o 1 -o 4 -g GLOBAL_ID -g DGLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE dgll_fv_o4_o1 NPROCS ${np} SOURCE ne30_se_o4.h5m TARGET rll90.h5m PAIR se_cgll_fv
+    SERIAL_MAP map_dgll_fv_o4_o1.nc SERIAL_TEST mbtempest_remap_dgll_fv_o4_o1
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m dgll -m fv -o 4 -o 1 -g DGLOBAL_DOFS -g GLOBAL_ID --verify --var SV)
+  # CGLL -> FV at order 2 (np2 exists above with a hand-written partition)
+  if(NOT ${np} EQUAL 2)
+    add_bfb_parallel_case(CASE cgll_fv_o2_o1 NPROCS ${np} SOURCE ne30_se_o2.h5m TARGET rll90.h5m PAIR se_cgll_o2_fv
+      SERIAL_MAP map_cgll_fv_o2_o1.nc SERIAL_TEST mbtempest_remap_cgll_fv_o2_o1
+      LABELS "mbtempest_se"
+      ARGS -w --checkmap -m cgll -m fv -o 2 -o 1 -g GLOBAL_DOFS -g GLOBAL_ID --verify --var SH)
+  endif()
 endforeach()
 
 # ==============================================================================
