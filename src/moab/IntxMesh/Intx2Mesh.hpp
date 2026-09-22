@@ -12,6 +12,7 @@
 #include <sstream>
 #include <fstream>
 #include <map>
+#include <string>
 #include <ctime>
 #include <cstdlib>
 #include <cstdio>
@@ -51,6 +52,12 @@ class Intx2Mesh
 {
   public:
     Intx2Mesh( Interface* mbimpl );
+
+    /// Which element DoF tag the coverage mesh must carry (default GLOBAL_DOFS).
+    void set_coverage_dof_tag_name( const std::string& name )
+    {
+        coverageDofTagName = name;
+    }
 
     virtual ~Intx2Mesh();
 
@@ -215,6 +222,12 @@ class Intx2Mesh
                       // mesh (tgt, source, euler)
 
     Tag neighTgtEdgeTag;  // will store edge borders for each tgt cell
+
+    /// Name of the per-element degree-of-freedom tag that construct_covering_set() carries to
+    /// the coverage cells along with GLOBAL_ID. A continuous spectral-element source uses
+    /// GLOBAL_DOFS (the default); a discontinuous one uses its own per-element numbering
+    /// (e.g. DGLOBAL_DOFS), and the kernels cannot associate coverage DoFs without it.
+    std::string coverageDofTagName{ "GLOBAL_DOFS" };
 
     Tag orgSendProcTag;  /// for coverage mesh, will store the original sender
     Tag imaskTag;        // if it exists, use it for filtering the source or target cells

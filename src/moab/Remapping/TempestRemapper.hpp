@@ -147,6 +147,16 @@ class TempestRemapper : public Remapper
      * @param nb_ghost_layers Number of ghost layers (default: 0)
      * @return ErrorCode indicating the status of the covering mesh construction
      */
+    /**
+     * @brief Name of the source element DoF tag the coverage mesh must carry (default
+     *        GLOBAL_DOFS). Set before ConstructCoveringSet() for a source whose DoFs live in
+     *        another tag, e.g. DGLOBAL_DOFS for a discontinuous spectral-element mesh.
+     */
+    void SetSourceDofTagName( const std::string& name )
+    {
+        m_srcDofTagName = name;
+    }
+
     moab::ErrorCode ConstructCoveringSet( double tolerance    = 1e-8,
                                           double radius_src   = 1.0,
                                           double radius_tgt   = 1.0,
@@ -623,6 +633,7 @@ class TempestRemapper : public Remapper
     TempestMeshType    m_overlap_type      = DEFAULT;
     moab::Range        m_overlap_entities;
     moab::EntityHandle m_overlap_set       = 0;
+    std::string m_srcDofTagName{ "GLOBAL_DOFS" };
     std::vector< std::pair< int, int > > m_sorted_overlap_order;
 
     /* Element handles in TempestRemap face order, one list per context (see OrderedEntities). */
