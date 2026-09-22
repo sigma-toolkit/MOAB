@@ -1427,6 +1427,30 @@ int main( int argc, char* argv[] )
                             "Failed to enforce positive orientation" );
             velist[2] = tgtverts.size();
             velist[3] = tgtelems.size();
+
+#ifdef MOAB_HAVE_MPI
+            // A rank with no elements of either mesh is almost always a file with fewer
+            // PARALLEL_PARTITION sets than ranks (READ_PART hands out one set per rank). Left
+            // alone it surfaces later as "Accepting empty array to indicate mesh tag" and a
+            // segfault deep in the intersection; say what it is while the cause is still visible.
+            if( nprocs > 1 )
+            {
+                int local[2] = { srcelems.empty() ? 1 : 0, tgtelems.empty() ? 1 : 0 }, empty[2] = { 0, 0 };
+                MPI_Allreduce( local, empty, 2, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
+                if( empty[0] || empty[1] )
+                {
+                    if( srcelems.empty() )
+                        std::cerr << "[" << proc_id << "] no source elements: " << runCtx->inFilenames[0] << "\n";
+                    if( tgtelems.empty() )
+                        std::cerr << "[" << proc_id << "] no target elements: " << runCtx->inFilenames[1] << "\n";
+                    MB_SET_ERR( moab::MB_FAILURE, empty[0] << " rank(s) hold no source and " << empty[1]
+                                                           << " no target elements with " << nprocs
+                                                           << " ranks; the partitioned file(s) most likely have fewer "
+                                                              "PARALLEL_PARTITION sets than ranks (mbpart with the "
+                                                              "same number of parts as ranks, or fewer ranks)" );
+                }
+            }
+#endif
         }
         //MB_CHK_SET_ERR( mbCore->write_file( "source_mesh.h5m", nullptr, writeOptions, &runCtx->meshsets[0], 1 ), "Could not write source mesh" );
         //MB_CHK_SET_ERR( mbCore->write_file( "target_mesh.h5m", nullptr, writeOptions, &runCtx->meshsets[1], 1 ), "Could not write target mesh" );
@@ -1661,7 +1685,12 @@ int main( int argc, char* argv[] )
 
             // Invoke the CheckMap routine on the TempestRemap serial interface directly, if running
             // on a single process
-            if( runCtx->fCheck )
+            // TempestRemap's CheckMap sees one rank's rows, columns and areas, so in parallel it
+            // checks nothing meaningful and trips on a matrix wider than the coverage (columns
+            // appended by the cross-rank row assembly). The parallel checks -- IsConsistent over
+            // owned rows, IsConservative by global column id, IsMonotone -- already ran inside
+            // GenerateRemappingWeights and fail it on error.
+            if( runCtx->fCheck && nprocs == 1 )
             {
                 const double dNormalTolerance = 1.0E-8;
                 const double dStrictTolerance = 1.0E-12;
