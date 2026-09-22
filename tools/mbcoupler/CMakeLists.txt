@@ -56,3 +56,6 @@ if ( MOAB_HAVE_MPI )
   target_link_libraries( ssn_test mbcoupler MOAB ${MPI_LIBRARIES} ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES} )
   add_test( TestSSN ${EXECUTABLE_OUTPUT_PATH}/ssn_test )
 endif ( MOAB_HAVE_MPI )
+
+# The coupler's own tests: a solution-transfer driver on top of the mesh.
+moab_banner_remaining( general )

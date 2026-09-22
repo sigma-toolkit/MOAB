@@ -337,3 +337,11 @@ endif ( MOAB_HAVE_MPI AND MPI_FOUND )
 if(MOAB_HAVE_TEMPESTREMAP AND MOAB_BUILD_MBTEMPEST_TESTS)
   add_subdirectory(mbtempest_regression)
 endif()
+
+# ------------------------------------------------------------------------------------------
+# ctest banners. Everything registered here is a mesh test unless it reads or writes a file
+# format (io) or drives an API on top of the mesh rather than the mesh itself (general).
+# ------------------------------------------------------------------------------------------
+moab_banner_matching( io "^(mhdf_public_test|TestMHDFParallel|file_options_test)$" )
+moab_banner_matching( general "^(imoab_|test_remapping$|gll_assembly_test|test_prog_opt$)" )
+moab_banner_remaining( core )

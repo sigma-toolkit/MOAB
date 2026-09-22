@@ -747,6 +747,9 @@ endif()
 ################################################################################
 # Add Directories
 ################################################################################
+# ctest banners (io / core / performance / general). Included before any directory that
+# registers tests, so the helpers are visible in all of them.
+include(config/TestBanners.cmake)
 add_subdirectory( src )
 if (NOT WIN32 OR MSYS OR MINGW) # Need further work to prepare for windows
   add_subdirectory( tools )
