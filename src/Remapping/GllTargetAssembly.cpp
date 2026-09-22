@@ -101,10 +101,20 @@ moab::ErrorCode moab::TempestOnlineMap::ExchangeGhostPiecePayload( int L, std::v
         return ( it == covUnique.end() || *it != gid ) ? -1 : (int)( it - covUnique.begin() );
     };
 
-    // Send each locally integrated piece of a shared source cell to every other holder.
+    // Send each locally integrated piece of a shared source cell to every other holder. The
+    // list is sized in a counting pass: TupleList::resize() reallocates the buffers without
+    // refreshing the *_wr pointers, so growing while writing through them is a use-after-free.
     const int rank = m_pcomm->rank();
+    size_t nTuples = 0;
+    for( size_t i = 0; i < nPieces; ++i )
+    {
+        if( m_meshOverlap->vecTargetFaceIx[i] < 0 ) continue;
+        const int iu = cov_iu( srcGID[i] );
+        if( iu < 0 || !covDir.is_shared( iu ) ) continue;
+        nTuples += covDir.num_sharers( iu ) - 1;
+    }
     TupleList tl;
-    tl.initialize( 3, 0, 0, 3 + L, 64 );  // to_proc, srcGID, tgtGID | key(3), payload(L)
+    tl.initialize( 3, 0, 0, 3 + L, (unsigned)std::max< size_t >( 1, nTuples ) );  // to_proc, srcGID, tgtGID | key(3), payload(L)
     tl.enableWriteAccess();
     for( size_t i = 0; i < nPieces; ++i )
     {
@@ -116,8 +126,8 @@ moab::ErrorCode moab::TempestOnlineMap::ExchangeGhostPiecePayload( int L, std::v
         for( int k = 0; k < covDir.num_sharers( iu ); ++k )
         {
             if( sh[k] == rank ) continue;
-            if( tl.get_n() == tl.get_max() )
-                tl.resize( std::max< unsigned >( tl.get_max() + 64, 3 * tl.get_max() / 2 ) );
+            if( tl.get_n() >= tl.get_max() )
+                MB_SET_ERR( MB_FAILURE, "ghost piece exchange: tuple count exceeds the counted " << nTuples );
             const unsigned n     = tl.get_n();
             tl.vi_wr[3 * n]      = sh[k];
             tl.vi_wr[3 * n + 1]  = srcGID[i];
@@ -295,6 +305,151 @@ moab::ErrorCode moab::TempestOnlineMap::AssembleCoverageNodalAreas( const DataAr
         auto it = std::lower_bound( uniq.begin(), uniq.end(), gdofs[l] );
         if( it == uniq.end() || *it != gdofs[l] ) MB_SET_ERR( MB_FAILURE, "coverage DoF missing from directory" );
         covNodalArea[l] = assembled[it - uniq.begin()];
+    }
+    return MB_SUCCESS;
+}
+
+#include "FiniteElementTools.h"
+#include "CoordTransforms.h"
+
+void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
+                                                              int nP,
+                                                              const DataArray3D< int >& dataGLLnodes,
+                                                              DataArray1D< double >& dCenterLon,
+                                                              DataArray1D< double >& dCenterLat,
+                                                              DataArray2D< double >& dVertexLon,
+                                                              DataArray2D< double >& dVertexLat )
+{
+    OfflineMap::InitializeCoordinatesFromMeshFE( mesh, nP, dataGLLnodes, dCenterLon, dCenterLat, dVertexLon,
+                                                 dVertexLat );
+
+    // Which side are we? The writer calls this with the owned source or the owned target mesh.
+    const bool isSrc = ( &mesh == m_meshInput );
+    if( !isSrc && &mesh != m_meshOutput ) return;
+    const std::vector< unsigned >& gmap = isSrc ? srccol_gdofmap : row_gdofmap;
+    const std::vector< EntityHandle >& ents =
+        m_remapper->GetMeshEntitiesOrdered( isSrc ? Remapper::SourceMesh : Remapper::TargetMesh );
+    if( ents.size() != mesh.faces.size() || gmap.empty() ) return;
+    std::vector< int > gid( ents.size(), -1 );
+    if( MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), ents.data(), ents.size(), gid.data() ) )
+        _EXCEPTIONT( "cannot read element GLOBAL_IDs for GLL node coordinates" );
+
+    DataArray1D< double > dG;
+    GetDefaultNodalLocations( nP, dG );
+    GllRowAssembler aLon, aLat;
+    std::vector< int > gdofs;
+    for( int k = 0; k < dataGLLnodes.GetSubColumns(); k++ )
+    {
+        const Face& face = mesh.faces[k];
+        for( int i = 0; i < dataGLLnodes.GetRows(); i++ )
+            for( int j = 0; j < dataGLLnodes.GetColumns(); j++ )
+            {
+                const int iNode = dataGLLnodes[i][j][k] - 1;
+                if( (size_t)iNode >= gmap.size() || gmap[iNode] == UINT_MAX ) return;  // no ids: keep base
+                Node node;
+                ApplyLocalMap( face, mesh.nodes, dG[j], dG[i], node );
+                double lon, lat;
+                XYZtoRLL_Deg( node.x, node.y, node.z, lon, lat );
+                aLon.add_nodal( (int)gmap[iNode], gid[k], lon );
+                aLat.add_nodal( (int)gmap[iNode], gid[k], lat );
+                gdofs.push_back( (int)gmap[iNode] );
+            }
+    }
+    SharedDofDirectory dir;
+    std::vector< double > outLon, outLat;
+#ifdef MOAB_HAVE_MPI
+    if( MB_SUCCESS != dir.build( gdofs, m_pcomm ) ||
+        MB_SUCCESS != aLon.assemble_nodal( dir, m_pcomm, outLon, GllRowAssembler::Reduction::FirstByElement ) ||
+        MB_SUCCESS != aLat.assemble_nodal( dir, m_pcomm, outLat, GllRowAssembler::Reduction::FirstByElement ) )
+        _EXCEPTIONT( "canonical GLL node coordinates: assembly failed" );
+#else
+    if( MB_SUCCESS != dir.build( gdofs ) ||
+        MB_SUCCESS != aLon.assemble_nodal( dir, outLon, GllRowAssembler::Reduction::FirstByElement ) ||
+        MB_SUCCESS != aLat.assemble_nodal( dir, outLat, GllRowAssembler::Reduction::FirstByElement ) )
+        _EXCEPTIONT( "canonical GLL node coordinates: assembly failed" );
+#endif
+    const std::vector< int >& uniq = dir.unique_gdofs();
+    for( unsigned iNode = 0; iNode < dCenterLon.GetRows(); iNode++ )
+    {
+        if( iNode >= gmap.size() || gmap[iNode] == UINT_MAX ) continue;
+        auto it = std::lower_bound( uniq.begin(), uniq.end(), (int)gmap[iNode] );
+        if( it == uniq.end() || *it != (int)gmap[iNode] ) continue;
+        dCenterLon[iNode] = outLon[it - uniq.begin()];
+        dCenterLat[iNode] = outLat[it - uniq.begin()];
+    }
+}
+
+moab::ErrorCode moab::TempestOnlineMap::CheckGllDofCounts( DiscretizationType srcType, DiscretizationType tgtType )
+{
+    struct Side
+    {
+        const char* name;
+        DiscretizationType type;
+        int nP;
+        const std::vector< unsigned >* gmap;
+        Remapper::IntersectionContext ctx;
+        const Mesh* mesh;
+    };
+    const Side sides[2] = { { "source", srcType, m_nDofsPEl_Src, &srccol_gdofmap, Remapper::SourceMesh, m_meshInput },
+                            { "target", tgtType, m_nDofsPEl_Dest, &row_gdofmap, Remapper::TargetMesh, m_meshOutput } };
+    for( const Side& sd : sides )
+    {
+        if( sd.type != DiscretizationType_CGLL && sd.type != DiscretizationType_DGLL ) continue;
+        if( !sd.mesh || sd.gmap->empty() ) continue;
+        std::vector< int > ids;
+        ids.reserve( sd.gmap->size() );
+        for( unsigned g : *sd.gmap )
+            if( g != UINT_MAX ) ids.push_back( (int)g );
+        std::sort( ids.begin(), ids.end() );
+        const size_t nLocalDistinct = std::unique( ids.begin(), ids.end() ) - ids.begin();
+        ids.resize( nLocalDistinct );
+        const long nOwnedElems = (long)m_remapper->GetMeshEntitiesOrdered( sd.ctx ).size();
+        const long np2         = (long)sd.nP * sd.nP;
+        // a discontinuous space has nP^2 distinct ids per element, on this rank alone
+        if( sd.type == DiscretizationType_DGLL && (long)nLocalDistinct != nOwnedElems * np2 )
+            MB_SET_ERR( MB_FAILURE, sd.name << " DGLL DoF ids: " << nLocalDistinct << " distinct for " << nOwnedElems
+                                            << " elements, expected " << nOwnedElems * np2
+                                            << " (is the DoF tag the per-element numbering?)" );
+        int allQuads = 1;
+        for( size_t k = 0; k < sd.mesh->faces.size(); ++k )
+            if( sd.mesh->faces[k].edges.size() != 4 ) allQuads = 0;
+        long nElemsGlobal = nOwnedElems;
+        long nDofsGlobal  = (long)nLocalDistinct;
+        SharedDofDirectory dir;
+#ifdef MOAB_HAVE_MPI
+        if( m_pcomm && m_pcomm->size() > 1 )
+        {
+            long loc = nOwnedElems;
+            MPI_Allreduce( &loc, &nElemsGlobal, 1, MPI_LONG, MPI_SUM, m_pcomm->comm() );
+            int aq = allQuads;
+            MPI_Allreduce( &aq, &allQuads, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+            MB_CHK_ERR( dir.build( ids, m_pcomm ) );
+            nDofsGlobal = dir.global_num_dofs();
+        }
+#endif
+        long expected = -1;
+        const char* rule = "";
+        if( sd.type == DiscretizationType_DGLL )
+        {
+            expected = nElemsGlobal * np2;
+            rule     = "F*nP^2";
+        }
+        else if( allQuads )
+        {
+            expected = nElemsGlobal * ( sd.nP - 1 ) * ( sd.nP - 1 ) + 2;
+            rule     = "F*(nP-1)^2 + 2 for a closed all-quadrilateral mesh";
+        }
+        if( expected >= 0 && nDofsGlobal != expected )
+            MB_SET_ERR( MB_FAILURE, sd.name << " " << ( sd.type == DiscretizationType_CGLL ? "CGLL" : "DGLL" )
+                                            << " space has " << nDofsGlobal << " distinct global DoF ids for "
+                                            << nElemsGlobal << " elements at nP=" << sd.nP << "; the closed form "
+                                            << rule << " gives " << expected
+                                            << ". Either the DoF tag is not the numbering this discretization "
+                                               "expects, or the mesh is not closed." );
+        if( is_root )
+            std::cout << "  DoF count check (" << sd.name << "): " << nDofsGlobal << " distinct global ids"
+                      << ( expected >= 0 ? " = " : " (no closed form for this mesh)" ) << ( expected >= 0 ? rule : "" )
+                      << "\n";
     }
     return MB_SUCCESS;
 }
