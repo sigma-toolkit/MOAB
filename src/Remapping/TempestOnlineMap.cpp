@@ -1693,7 +1693,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     }
 
     // The tag data is np*np*n_el_src
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), &solSTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
                     "Getting local tag data failed" );
 
     // Compute the application of weights on the suorce solution data and store it in the
@@ -1703,7 +1703,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                     "Applying remap operator onto source vector data failed" );
 
     // The tag data is np*np*n_el_dest
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
                     "Setting target tag data failed" );
 
     if( caasType != CAAS_NONE )
@@ -1737,7 +1737,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
             mismatch = dMassDiffPostGlobal;
 
             // The tag data is np*np*n_el_dest
-            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
+            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
                             "Setting local tag data failed" );
         }
     }
@@ -1801,7 +1801,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Read source tag data from coverage mesh
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), &solSTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
                     "Getting source tag data failed" );
 
     // Apply high-order projection only (no CAAS — bounds come from the low-order map)
@@ -1809,7 +1809,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                     "High-order projection failed" );
 
     // Write initial projection to target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
                     "Setting target tag data failed" );
 
     if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
@@ -1992,7 +1992,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // to per-DOF values here; bail to the constant-1 fallback rather
             // than guess.
             srcNorm8wt.resize( sents.size(), 0.0 );
-            moab::ErrorCode rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), &srcNorm8wt[0] );
+            moab::ErrorCode rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), srcNorm8wt.data() );
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
             {
                 hasNorm8wt = true;
@@ -2503,7 +2503,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Store result back to the target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), &solTTagVals[0] ),
+    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
                     "Setting target tag data failed" );
 
     return moab::MB_SUCCESS;
