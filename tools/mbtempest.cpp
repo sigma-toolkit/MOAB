@@ -95,6 +95,7 @@
 // Both are defined below, next to main(). Declared outside the MPI guard so the serial build
 // sees them too.
 static void print_diagnostic_variables( std::ostream& os );
+static std::string verify_side_file( const std::string& mapFile, const char* suffix );
 
 static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
 #ifdef MOAB_HAVE_MPI
@@ -1084,6 +1085,20 @@ static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >&
     return moab::MB_SUCCESS;
 }
 
+// Name for a side file written by --verify. These used to be the fixed "srcWithSolnTag.h5m"
+// and "tgtWithSolnTag2.h5m" in the working directory, so every --verify run in a test suite
+// wrote the same two files; two parallel writers meeting on one HDF5 file fail with "Failed to
+// open element group". Deriving the name from the output map makes it unique per run.
+static std::string verify_side_file( const std::string& mapFile, const char* suffix )
+{
+    std::string base = mapFile.empty() ? std::string( "mbtempest" ) : mapFile;
+    const size_t slash = base.find_last_of( '/' );
+    if( slash != std::string::npos ) base = base.substr( slash + 1 );
+    const size_t dot = base.find_last_of( '.' );
+    if( dot != std::string::npos ) base = base.substr( 0, dot );
+    return base + suffix;
+}
+
 static void print_diagnostic_variables( std::ostream& os )
 {
     os << "\nmbtempest diagnostic dumps\n"
@@ -1722,7 +1737,7 @@ int main( int argc, char* argv[] )
 
                 // if( !runCtx->skip_io )
                 {
-                    MB_CHK_SET_ERR( mbCore->write_file( "srcWithSolnTag.h5m", nullptr, writeOptions,
+                    MB_CHK_SET_ERR( mbCore->write_file( verify_side_file( runCtx->outFilename, "_src_soln.h5m" ).c_str(), nullptr, writeOptions,
                                                         &runCtx->meshsets[0], 1 ),
                                     "Failed to write the source mesh with solution tag" );
                 }
@@ -1735,14 +1750,14 @@ int main( int argc, char* argv[] )
 
                 // if( !runCtx->skip_io )
                 {
-                    MB_CHK_SET_ERR( mbCore->write_file( "tgtWithSolnTag2.h5m", nullptr, writeOptions,
+                    MB_CHK_SET_ERR( mbCore->write_file( verify_side_file( runCtx->outFilename, "_tgt_soln.h5m" ).c_str(), nullptr, writeOptions,
                                                         &runCtx->meshsets[1], 1 ),
                                     "Failed to write the target mesh with projected solution tag" );
                 }
 
                 if( nprocs == 1 && runCtx->baselineFile.size() )
                 {
-                    // save the field from tgtWithSolnTag2 in a text file, and global ids for cells
+                    // save the projected field in a text file, and global ids for cells
                     moab::Range tgtEntities;
                     if( runCtx->disc_methods[1] == "pcloud" )
                     {
@@ -1773,7 +1788,7 @@ int main( int argc, char* argv[] )
                     // it will be used later to test, along with a target file
                     if( !runCtx->skip_io )
                     {
-                        MB_CHK_SET_ERR( mbCore->write_file( "srcWithSolnTag.h5m", nullptr, writeOptions,
+                        MB_CHK_SET_ERR( mbCore->write_file( verify_side_file( runCtx->outFilename, "_src_soln.h5m" ).c_str(), nullptr, writeOptions,
                                                             &runCtx->meshsets[0], 1 ),
                                         "Failed to write the source mesh with solution tag" );
                     }
