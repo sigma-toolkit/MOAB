@@ -347,7 +347,8 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
 #endif
 
     /* Should the columns be the global size of the matrix ? */
-    m_weightMatrix.resize( m_nTotDofs_Dest, m_nTotDofs_SrcCov );
+    // columns past the coverage are source DoFs appended by the cross-rank row assembly
+    m_weightMatrix.resize( m_nTotDofs_Dest, m_nTotDofs_SrcCov + m_nColsAppended );
     m_rowVector.resize( m_weightMatrix.rows() );
     m_colVector.resize( m_weightMatrix.cols() );
 
@@ -371,6 +372,11 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
     tripletList.reserve( locvals );
     for( size_t iv = 0; iv < locvals; iv++ )
     {
+        // setFromTriplets does not check bounds in a release build; an index outside the
+        // matrix is silent memory corruption, so refuse it here instead
+        if( lrows[iv] < 0 || lrows[iv] >= m_weightMatrix.rows() || lcols[iv] < 0 || lcols[iv] >= m_weightMatrix.cols() )
+            _EXCEPTION4( "weight (%i, %i) lies outside the %i x %i local matrix", lrows[iv], lcols[iv],
+                         (int)m_weightMatrix.rows(), (int)m_weightMatrix.cols() );
         tripletList.push_back( Triplet( lrows[iv], lcols[iv], lvals[iv] ) );
     }
     m_weightMatrix.setFromTriplets( tripletList.begin(), tripletList.end() );
