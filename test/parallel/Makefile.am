@@ -81,6 +81,9 @@ if HAVE_TEMPESTREMAP
   imoab_read_compute_map_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_dualmap_caas_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_spmv_bfb_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += gll_assembly_test
+  gll_assembly_test_SOURCES = gll_assembly_test.cpp
+  gll_assembly_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
   HDF5_TESTS += test_mapweights_bcast
   test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)
