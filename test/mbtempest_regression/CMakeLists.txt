@@ -48,13 +48,19 @@ set(MBCMPMAPS_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpmaps)
 set(MBPART_EXE ${EXECUTABLE_OUTPUT_PATH}/mbpart)
 set(MBCMPFILES_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpfiles)
 
-# Every parallel test of a given (source, target) pair reads ONE pair of partitioned files,
-# produced once with this many parts. MOAB's READ_PART gives each rank a contiguous block of
-# partition sets and requires only parts >= ranks, so the same files serve np2, np4, np5 and
-# np7: every rank count reads byte-identical input, and no rank count can differ from another
-# because of its input. It also makes each rank's subdomain a union of RCB boxes rather than a
-# single box, which exercises the coverage logic harder than one box per rank.
-set(MBTEMPEST_MAX_PARTS 128 CACHE STRING "Parts in the shared partitioned meshes (>= largest rank count tested)")
+# Each (source, target) pair is partitioned once PER RANK COUNT, into exactly that many parts.
+#
+# Sharing one 12-part file across every rank count was tried and reverted: READ_PART gives a
+# rank a contiguous block of partition sets, and the coverage computation takes ONE bounding box
+# per rank, so a rank holding 6 of 12 RCB parts gets a box around their union. Measured on
+# rll90 (exp/part_boxes.cpp): at np2 that box contains 80.8% of the source cells for a rank
+# owning 50% of them, against ~53% for a real 2-part RCB -- 1.34x the coverage work of a
+# perfect decomposition, versus 1.10x at np12. Three np2 remaps timed out. One part per rank is
+# also what a production run looks like.
+#
+# The concern that motivated sharing -- that the parallel run must read the same mesh the serial
+# run reads -- is handled by proof instead: mbcmpfiles --check_coords runs after every partition
+# test and fails on any bitwise coordinate difference from the original.
 
 # Working directory for test outputs (per-build, not committed)
 set(MBTEMPEST_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/work)
@@ -645,20 +651,26 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_o1
   DEPENDS mbtempest_remap_ne30_rll90_fv_fv_o1)
 
 # Partition meshes for 2-rank parallel tests
-add_partition_test(NAME mbtempest_partition_ne30_rll90
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_ne30_rll90_np2
+  NPROCS 2
   TARGET rll90.h5m SOURCE ne30.h5m
-  OUTPUT_TARGET rll90_part_ne30_rll90.h5m
+  OUTPUT_TARGET rll90_part2_ne30_rll90.h5m
   LABELS "mbtempest_remap"
-  OUTPUT_INFERRED ne30_inferred_ne30_rll90.h5m)
+  OUTPUT_INFERRED ne30_inferred2_ne30_rll90.h5m)
+add_partition_test(NAME mbtempest_partition_ne30_rll90_np4
+  NPROCS 4
+  TARGET rll90.h5m SOURCE ne30.h5m
+  OUTPUT_TARGET rll90_part4_ne30_rll90.h5m
+  LABELS "mbtempest_remap"
+  OUTPUT_INFERRED ne30_inferred4_ne30_rll90.h5m)
 
 # Parallel: 2 ranks (uses partitioned meshes: ne30_inferred_ne30_rll90.h5m and rll90_part_ne30_rll90.h5m)
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_o1_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_inferred_ne30_rll90.h5m -l rll90_part_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_ne30_rll90_fv_fv_o1_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_rll90")
+  DEPENDS "mbtempest_partition_ne30_rll90_np2")
 
 # Serial vs parallel consistency
 add_map_compare_test(CHECK_FIELDS
@@ -674,10 +686,10 @@ add_map_compare_test(CHECK_FIELDS
 # Parallel: 4 ranks
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_o1_np4
   NPROCS 4
-  ARGS -t 5 -l ne30_inferred_ne30_rll90.h5m -l rll90_part_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l ne30_inferred4_ne30_rll90.h5m -l rll90_part4_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_ne30_rll90_fv_fv_o1_np4.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_rll90")
+  DEPENDS "mbtempest_partition_ne30_rll90_np4")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_rll90_fv_fv_o1_serial_vs_np4
@@ -701,19 +713,19 @@ add_baseline_test(NAME mbtempest_gold_ne30_ico30_fv_fv_o1
   LABELS "mbtempest_remap"
   DEPENDS mbtempest_remap_ne30_ico30_fv_fv_o1)
 
-add_partition_test(NAME mbtempest_partition_ne30_ico30
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_ne30_ico30_np2
+  NPROCS 2
   TARGET ico30.h5m SOURCE ne30.h5m
-  OUTPUT_TARGET ico30_part_ne30_ico30.h5m
+  OUTPUT_TARGET ico30_part2_ne30_ico30.h5m
   LABELS "mbtempest_remap"
-  OUTPUT_INFERRED ne30_inferred_ne30_ico30.h5m)
+  OUTPUT_INFERRED ne30_inferred2_ne30_ico30.h5m)
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_ico30_fv_fv_o1_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_inferred_ne30_ico30.h5m -l ico30_part_ne30_ico30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l ne30_inferred2_ne30_ico30.h5m -l ico30_part2_ne30_ico30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_ne30_ico30_fv_fv_o1_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_ico30")
+  DEPENDS "mbtempest_partition_ne30_ico30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_ico30_fv_fv_o1_serial_vs_np2
@@ -737,19 +749,25 @@ add_baseline_test(NAME mbtempest_gold_ne30_icod30_fv_fv_o1
   LABELS "mbtempest_remap"
   DEPENDS mbtempest_remap_ne30_icod30_fv_fv_o1)
 
-add_partition_test(NAME mbtempest_partition_ne30_icod30
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_ne30_icod30_np2
+  NPROCS 2
   TARGET icod30.h5m SOURCE ne30.h5m
-  OUTPUT_TARGET icod30_part_ne30_icod30.h5m
+  OUTPUT_TARGET icod30_part2_ne30_icod30.h5m
   LABELS "mbtempest_remap"
-  OUTPUT_INFERRED ne30_inferred_ne30_icod30.h5m)
+  OUTPUT_INFERRED ne30_inferred2_ne30_icod30.h5m)
+add_partition_test(NAME mbtempest_partition_ne30_icod30_np4
+  NPROCS 4
+  TARGET icod30.h5m SOURCE ne30.h5m
+  OUTPUT_TARGET icod30_part4_ne30_icod30.h5m
+  LABELS "mbtempest_remap"
+  OUTPUT_INFERRED ne30_inferred4_ne30_icod30.h5m)
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o1_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l ne30_inferred2_ne30_icod30.h5m -l icod30_part2_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_ne30_icod30_fv_fv_o1_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o1_serial_vs_np2
@@ -773,19 +791,19 @@ add_baseline_test(NAME mbtempest_gold_rll90_ne30_fv_fv_o1
   LABELS "mbtempest_remap"
   DEPENDS mbtempest_remap_rll90_ne30_fv_fv_o1)
 
-add_partition_test(NAME mbtempest_partition_rll90_ne30
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_rll90_ne30_np2
+  NPROCS 2
   TARGET ne30.h5m SOURCE rll90.h5m
-  OUTPUT_TARGET ne30_part_rll90_ne30.h5m
+  OUTPUT_TARGET ne30_part2_rll90_ne30.h5m
   LABELS "mbtempest_remap"
-  OUTPUT_INFERRED rll90_inferred_rll90_ne30.h5m)
+  OUTPUT_INFERRED rll90_inferred2_rll90_ne30.h5m)
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_rll90_ne30_fv_fv_o1_np2
   NPROCS 2
-  ARGS -t 5 -l rll90_inferred_rll90_ne30.h5m -l ne30_part_rll90_ne30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l rll90_inferred2_rll90_ne30.h5m -l ne30_part2_rll90_ne30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_rll90_ne30_fv_fv_o1_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_rll90_ne30")
+  DEPENDS "mbtempest_partition_rll90_ne30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_rll90_ne30_fv_fv_o1_serial_vs_np2
@@ -809,19 +827,19 @@ add_baseline_test(NAME mbtempest_gold_ico30_ne30_fv_fv_o1
   LABELS "mbtempest_remap"
   DEPENDS mbtempest_remap_ico30_ne30_fv_fv_o1)
 
-add_partition_test(NAME mbtempest_partition_ico30_ne30
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_ico30_ne30_np2
+  NPROCS 2
   TARGET ne30.h5m SOURCE ico30.h5m
-  OUTPUT_TARGET ne30_part_ico30_ne30.h5m
+  OUTPUT_TARGET ne30_part2_ico30_ne30.h5m
   LABELS "mbtempest_remap"
-  OUTPUT_INFERRED ico30_inferred_ico30_ne30.h5m)
+  OUTPUT_INFERRED ico30_inferred2_ico30_ne30.h5m)
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ico30_ne30_fv_fv_o1_np2
   NPROCS 2
-  ARGS -t 5 -l ico30_inferred_ico30_ne30.h5m -l ne30_part_ico30_ne30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l ico30_inferred2_ico30_ne30.h5m -l ne30_part2_ico30_ne30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_ico30_ne30_fv_fv_o1_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ico30_ne30")
+  DEPENDS "mbtempest_partition_ico30_ne30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ico30_ne30_fv_fv_o1_serial_vs_np2
@@ -847,10 +865,10 @@ add_baseline_test(NAME mbtempest_gold_ne30_icod30_fv_fv_o2
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o2_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 2 -o 2 --verify --var SH
+  ARGS -t 5 -l ne30_inferred2_ne30_icod30.h5m -l icod30_part2_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 2 -o 2 --verify --var SH
        -f map_ne30_icod30_fv_fv_o2_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o2_serial_vs_np2
@@ -881,10 +899,10 @@ add_baseline_test(NAME mbtempest_gold_ne30_icod30_fv_fv_o3
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o2_np4
   NPROCS 4
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 2 -o 2 --verify --var SH
+  ARGS -t 5 -l ne30_inferred4_ne30_icod30.h5m -l icod30_part4_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 2 -o 2 --verify --var SH
        -f map_ne30_icod30_fv_fv_o2_np4.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np4")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o2_serial_vs_np4
@@ -896,10 +914,10 @@ add_map_compare_test(CHECK_FIELDS
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o3_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 3 -o 3 --verify --var SH
+  ARGS -t 5 -l ne30_inferred2_ne30_icod30.h5m -l icod30_part2_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 3 -o 3 --verify --var SH
        -f map_ne30_icod30_fv_fv_o3_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o3_serial_vs_np2
@@ -911,10 +929,10 @@ add_map_compare_test(CHECK_FIELDS
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o3_np4
   NPROCS 4
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 3 -o 3 --verify --var SH
+  ARGS -t 5 -l ne30_inferred4_ne30_icod30.h5m -l icod30_part4_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 3 -o 3 --verify --var SH
        -f map_ne30_icod30_fv_fv_o3_np4.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np4")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o3_serial_vs_np4
@@ -940,10 +958,10 @@ add_baseline_test(NAME mbtempest_gold_ne30_icod30_fv_fv_o4
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o4_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 4 -o 4 --verify --var SH
+  ARGS -t 5 -l ne30_inferred2_ne30_icod30.h5m -l icod30_part2_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 4 -o 4 --verify --var SH
        -f map_ne30_icod30_fv_fv_o4_np2.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o4_serial_vs_np2
@@ -955,10 +973,10 @@ add_map_compare_test(CHECK_FIELDS
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o4_np4
   NPROCS 4
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 4 -o 4 --verify --var SH
+  ARGS -t 5 -l ne30_inferred4_ne30_icod30.h5m -l icod30_part4_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 4 -o 4 --verify --var SH
        -f map_ne30_icod30_fv_fv_o4_np4.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np4")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o4_serial_vs_np4
@@ -1024,21 +1042,21 @@ add_baseline_test(NAME mbtempest_gold_cgll_fv_o4_o1_mono1
 
 # --- Parallel CGLL-FV tests ---
 # Partition SE source mesh and FV target mesh for 2-rank runs
-add_partition_test(NAME mbtempest_partition_se_cgll_fv
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_se_cgll_fv_np2
+  NPROCS 2
   TARGET rll90.h5m SOURCE ne30_se_o4.h5m
-  OUTPUT_TARGET rll90_part_se_cgll_fv.h5m
+  OUTPUT_TARGET rll90_part2_se_cgll_fv.h5m
   LABELS "mbtempest_se"
-  OUTPUT_INFERRED ne30_se_o4_inferred_se_cgll_fv.h5m)
+  OUTPUT_INFERRED ne30_se_o4_inferred2_se_cgll_fv.h5m)
 
 # CGLL→FV order 4, parallel (2 ranks)
 add_mbtempest_mpi_test(NAME mbtempest_remap_cgll_fv_o4_o1_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_se_o4_inferred_se_cgll_fv.h5m -l rll90_part_se_cgll_fv.h5m -w -m cgll -m fv -o 4 -o 1
+  ARGS -t 5 -l ne30_se_o4_inferred2_se_cgll_fv.h5m -l rll90_part2_se_cgll_fv.h5m -w -m cgll -m fv -o 4 -o 1
        -g GLOBAL_DOFS -g GLOBAL_ID --verify --var SV
        -f map_cgll_fv_o4_o1_np2.nc
   LABELS "mbtempest_remap;mbtempest_se"
-  DEPENDS "mbtempest_se_convert_cs30_o4;mbtempest_partition_se_cgll_fv")
+  DEPENDS "mbtempest_se_convert_cs30_o4;mbtempest_partition_se_cgll_fv_np2")
 
 # Serial vs parallel consistency for CGLL→FV
 add_map_compare_test(CHECK_FIELDS
@@ -1050,21 +1068,21 @@ add_map_compare_test(CHECK_FIELDS
   DEPENDS "mbtempest_remap_cgll_fv_o4_o1;mbtempest_remap_cgll_fv_o4_o1_np2")
 
 # Partition SE order 2 source mesh
-add_partition_test(NAME mbtempest_partition_se_cgll_o2_fv
-  NPROCS ${MBTEMPEST_MAX_PARTS}
+add_partition_test(NAME mbtempest_partition_se_cgll_o2_fv_np2
+  NPROCS 2
   TARGET rll90.h5m SOURCE ne30_se_o2.h5m
-  OUTPUT_TARGET rll90_part_se_cgll_o2_fv.h5m
+  OUTPUT_TARGET rll90_part2_se_cgll_o2_fv.h5m
   LABELS "mbtempest_se"
-  OUTPUT_INFERRED ne30_se_o2_inferred_se_cgll_o2_fv.h5m)
+  OUTPUT_INFERRED ne30_se_o2_inferred2_se_cgll_o2_fv.h5m)
 
 # CGLL→FV order 2, parallel (2 ranks)
 add_mbtempest_mpi_test(NAME mbtempest_remap_cgll_fv_o2_o1_np2
   NPROCS 2
-  ARGS -t 5 -l ne30_se_o2_inferred_se_cgll_o2_fv.h5m -l rll90_part_se_cgll_o2_fv.h5m -w -m cgll -m fv -o 2 -o 1
+  ARGS -t 5 -l ne30_se_o2_inferred2_se_cgll_o2_fv.h5m -l rll90_part2_se_cgll_o2_fv.h5m -w -m cgll -m fv -o 2 -o 1
        -g GLOBAL_DOFS -g GLOBAL_ID --verify --var SV
        -f map_cgll_fv_o2_o1_np2.nc
   LABELS "mbtempest_remap;mbtempest_se"
-  DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_partition_se_cgll_o2_fv")
+  DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_partition_se_cgll_o2_fv_np2")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_cgll_fv_o2_o1_serial_vs_np2
@@ -1299,10 +1317,10 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_invdist
 foreach( fvmeth bilin delaunay intbilin invdist )
   add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2
     NPROCS 2
-    ARGS -t 5 -l ne30_inferred_ne30_rll90.h5m -l rll90_part_ne30_rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap --verify --var SH
+    ARGS -t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap --verify --var SH
          -f map_ne30_rll90_fv_fv_${fvmeth}_np2.nc
     LABELS "mbtempest_remap"
-    DEPENDS "mbtempest_partition_ne30_rll90")
+    DEPENDS "mbtempest_partition_ne30_rll90_np2")
 
   add_map_compare_test(CHECK_FIELDS
     NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np2
@@ -1314,10 +1332,10 @@ foreach( fvmeth bilin delaunay intbilin invdist )
 
   add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np4
     NPROCS 4
-    ARGS -t 5 -l ne30_inferred_ne30_rll90.h5m -l rll90_part_ne30_rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap --verify --var SH
+    ARGS -t 5 -l ne30_inferred4_ne30_rll90.h5m -l rll90_part4_ne30_rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap --verify --var SH
          -f map_ne30_rll90_fv_fv_${fvmeth}_np4.nc
     LABELS "mbtempest_remap"
-    DEPENDS "mbtempest_partition_ne30_rll90")
+    DEPENDS "mbtempest_partition_ne30_rll90_np4")
 
   add_map_compare_test(CHECK_FIELDS
     NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np4
@@ -1343,10 +1361,10 @@ endforeach()
 foreach( fvmeth bilin )
   add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost
     NPROCS 2
-    ARGS -t 5 -l ne30_inferred_ne30_rll90.h5m -l rll90_part_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
+    ARGS -t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
          --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
     LABELS "mbtempest_fvmethod"
-    DEPENDS "mbtempest_partition_ne30_rll90")
+    DEPENDS "mbtempest_partition_ne30_rll90_np2")
 
   add_map_compare_test(CHECK_FIELDS
     NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np2_noghost
@@ -1361,10 +1379,10 @@ endforeach()
 # family in the matrix is checked at two different rank counts rather than one.
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o1_np4
   NPROCS 4
-  ARGS -t 5 -l ne30_inferred_ne30_icod30.h5m -l icod30_part_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
+  ARGS -t 5 -l ne30_inferred4_ne30_icod30.h5m -l icod30_part4_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH
        -f map_ne30_icod30_fv_fv_o1_np4.nc
   LABELS "mbtempest_remap"
-  DEPENDS "mbtempest_partition_ne30_icod30")
+  DEPENDS "mbtempest_partition_ne30_icod30_np4")
 
 add_map_compare_test(CHECK_FIELDS
   NAME mbtempest_compare_ne30_icod30_fv_fv_o1_serial_vs_np4

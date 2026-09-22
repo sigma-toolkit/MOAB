@@ -65,9 +65,8 @@
 
 // standard C++ includes
 #include <iostream>
+#include <fstream>
 
-// Listed by --diagnostics; defined below, next to main().
-static void print_diagnostic_variables( std::ostream& os );
 #include <iomanip>
 #include <cstdlib>
 #include <vector>
@@ -89,14 +88,25 @@ static void print_diagnostic_variables( std::ostream& os );
 // MPI includes
 #include "moab_mpi.h"
 #include "moab/ParallelComm.hpp"
+
 #include "MBParallelConventions.h"
 #endif
+
+// Both are defined below, next to main(). Declared outside the MPI guard so the serial build
+// sees them too.
+static void print_diagnostic_variables( std::ostream& os );
 
 // A vertex whose distance from the origin is within this relative tolerance of the requested
 // radius is already on the sphere and is left exactly as read. Projecting it would move it by an
 // ulp, so that the mesh no longer equals the file it came from -- and a map computed from it can
 // never be bit-for-bit equal to one TempestRemap computes on that file.
 static const double MBTEMPEST_ON_SPHERE_RTOL = 1.0e-12;
+
+static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
+#ifdef MOAB_HAVE_MPI
+                                               MPI_Comm comm,
+#endif
+                                               int rank );
 
 /**
  * @brief Context class for MOAB-TempestRemap tool configuration and state management
@@ -740,6 +750,16 @@ class ToolContext
             {
                 throw std::runtime_error( "Exactly two input filenames must be provided with -l/--load" );
             }
+            // -l names the meshes that will be read, and the read is collective: check them
+            // here, together, rather than letting one rank abort inside it while the rest block.
+            if( moab::MB_SUCCESS != verify_inputs_readable( this->inFilenames,
+#ifdef MOAB_HAVE_MPI
+                                                            MPI_COMM_WORLD,
+#endif
+                                                            this->proc_id ) )
+            {
+                throw std::runtime_error( "Unusable input mesh file (see the message above)" );
+            }
         }
 
         // Process discretization orders
@@ -1039,6 +1059,54 @@ static inline double sample_stationary_vortex( double dLon, double dLat ) noexce
 // difference between two runs is almost always a difference in one of them. Keep this list in
 // step with the getenv() calls in src/Remapping and src/IntxMesh -- it is what --diagnostics
 // prints, and it is the only place they are documented.
+// Are the input meshes actually there, and not empty?
+//
+// A parallel read is collective: if one rank finds the file missing or truncated it aborts
+// inside the read while the others stay blocked in it, so the job hangs and the test reports a
+// timeout instead of naming the file. That has happened twice -- once when a partitioned mesh
+// was overwritten by a concurrent mbpart run, and once when a re-download truncated a mesh to
+// zero bytes -- and both times the timeout said nothing. Check first, agree across ranks, and
+// fail with the file name.
+static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
+#ifdef MOAB_HAVE_MPI
+                                               MPI_Comm comm,
+#endif
+                                               int rank )
+{
+    int bad = 0;
+    std::string message;
+    for( size_t i = 0; i < files.size(); ++i )
+    {
+        if( files[i].empty() ) continue;
+        std::ifstream f( files[i].c_str(), std::ios::binary | std::ios::ate );
+        if( !f.good() )
+        {
+            bad = 1;
+            message += "\n  missing or unreadable: " + files[i];
+        }
+        else if( f.tellg() == std::streampos( 0 ) )
+        {
+            bad = 1;
+            message += "\n  present but empty (0 bytes): " + files[i];
+        }
+    }
+    int anybad = bad;
+#ifdef MOAB_HAVE_MPI
+    // Every rank must reach the same verdict, or the ones that are happy block in the read.
+    MPI_Allreduce( &bad, &anybad, 1, MPI_INT, MPI_MAX, comm );
+#endif
+    if( anybad )
+    {
+        if( bad )
+            std::cerr << "[mbtempest] rank " << rank << ": unusable input mesh file(s):" << message << "\n";
+        else
+            std::cerr << "[mbtempest] rank " << rank
+                      << ": another rank reported an unusable input mesh file; stopping together.\n";
+        return moab::MB_FILE_DOES_NOT_EXIST;
+    }
+    return moab::MB_SUCCESS;
+}
+
 static void print_diagnostic_variables( std::ostream& os )
 {
     os << "\nmbtempest diagnostic dumps\n"
