@@ -269,6 +269,7 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/TempestRemapper.cpp
                         Remapping/TempestOnlineMap.cpp
                         Remapping/TempestLinearRemap.cpp
+                        Remapping/LinearRemapDualMesh.cpp
                         Remapping/TempestOnlineMapIO.cpp
                         Remapping/IntegerReprosum.cpp
                         Remapping/SharedDofDirectory.cpp
