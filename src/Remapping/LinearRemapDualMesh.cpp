@@ -115,214 +115,367 @@ Face dual_face_of_vertex( const Mesh& mesh,
 
 ///////////////////////////////////////////////////////////////////////////////
 
-moab::ErrorCode moab::TempestOnlineMap::LinearRemapBilinear_MOAB()
+/* The certified global dual of the coverage mesh.
+ *
+ * Both dual-mesh kernels (bilinear at target centroids, integrated bilinear at overlap
+ * quadrature points) need the same three things: the dual faces, a way to find the one
+ * containing a point that does not depend on the decomposition, and a proof that the answer is
+ * a complete dual face rather than one truncated by the coverage boundary. That is this class;
+ * the kernels differ only in which points they ask about and what they do with the weights.
+ */
+namespace moab
 {
-    Mesh& meshInput        = *m_meshInputCov;
-    const Mesh& meshOutput = *m_meshOutput;
-    const int nFaces       = static_cast< int >( meshInput.faces.size() );
-    const int nVerts       = static_cast< int >( meshInput.nodes.size() );
 
-    if( meshInput.edgemap.size() == 0 ) meshInput.ConstructEdgeMap( false );
-    if( meshInput.revnodearray.size() == 0 ) meshInput.ConstructReverseNodeArray();
-
-    SparseMatrix< double >& smatMap = this->GetSparseMatrix();
-
-    // --- 1. Dual nodes: one per coverage source face -----------------------------------------
-    NodeVector dualNodes( nFaces );
-    for( int i = 0; i < nFaces; i++ )
-        dualNodes[i] = dual_node_of_face( meshInput, meshInput.faces[i] );
-
-    // --- 2. Dual faces: one per coverage source vertex, with a completeness certificate --------
-    // A vertex's ring is complete when every edge incident to it has a face on both sides. On
-    // the coverage boundary that fails, and such a dual face is a truncated polygon: it can be
-    // walked through but must never be the answer.
-    std::vector< char > ringComplete( nVerts, 1 );
-    for( EdgeMap::const_iterator it = meshInput.edgemap.begin(); it != meshInput.edgemap.end(); ++it )
+class DualMeshLocator
+{
+  public:
+    ~DualMeshLocator()
     {
-        if( it->second[0] == InvalidFace || it->second[1] == InvalidFace )
-        {
-            ringComplete[it->first[0]] = 0;
-            ringComplete[it->first[1]] = 0;
-        }
-    }
-    std::vector< Face > dualFaces;
-    dualFaces.reserve( nVerts );
-    for( int iv = 0; iv < nVerts; iv++ )
-    {
-        const std::set< int >& incident = meshInput.revnodearray[iv];
-        if( incident.size() < 3 )
-        {
-            // A vertex with fewer than three incident faces cannot bound a dual polygon; it is
-            // necessarily on the coverage boundary.
-            ringComplete[iv] = 0;
-            Face f( static_cast< int >( incident.size() ) );
-            int k = 0;
-            for( std::set< int >::const_iterator s = incident.begin(); s != incident.end(); ++s )
-                f.SetNode( k++, *s );
-            dualFaces.push_back( f );
-            continue;
-        }
-        dualFaces.push_back( dual_face_of_vertex( meshInput, dualNodes, iv, incident ) );
+        if( m_kd ) kd_free( m_kd );
     }
 
-    // --- 3. A decomposition-independent key per dual face for the containment walk ------------
-    // The walk visits dual faces breadth-first from the nearest one and returns the first that
-    // contains the point. That is unique except when the point lies exactly on a dual edge, and
-    // for that case the visiting order must not depend on the rank: order by source-vertex
-    // GLOBAL_ID when the coverage vertices carry unique ids, else by coordinates.
-    std::vector< long long > walkKey( nVerts );
+    /* walkKeyOf: decomposition-independent ordering key per source vertex (GLOBAL_ID when the
+     * coverage vertices carry unique ids, else the rank in lexicographic coordinate order). */
+    moab::ErrorCode build( Mesh& meshInput, const std::vector< long long >& walkKey )
     {
-        const moab::Range& covVerts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
-        bool haveGids               = ( static_cast< int >( covVerts.size() ) == nVerts );
-        std::vector< int > gids;
-        if( haveGids )
+        m_mesh    = &meshInput;
+        m_walkKey = walkKey;
+        const int nFaces = static_cast< int >( meshInput.faces.size() );
+        const int nVerts = static_cast< int >( meshInput.nodes.size() );
+        if( meshInput.edgemap.size() == 0 ) meshInput.ConstructEdgeMap( false );
+        if( meshInput.revnodearray.size() == 0 ) meshInput.ConstructReverseNodeArray();
+
+        m_dualNodes.resize( nFaces );
+        for( int i = 0; i < nFaces; i++ )
+            m_dualNodes[i] = dual_node_of_face( meshInput, meshInput.faces[i] );
+
+        // A dual face is complete when every edge at its vertex has a face on both sides. On
+        // the coverage boundary that fails; such a face may be walked through but is never a
+        // valid answer.
+        m_ringComplete.assign( nVerts, 1 );
+        for( EdgeMap::const_iterator it = meshInput.edgemap.begin(); it != meshInput.edgemap.end(); ++it )
         {
-            gids.assign( nVerts, -1 );
-            moab::ErrorCode rval = m_interface->tag_get_data( m_interface->globalId_tag(), covVerts, gids.data() );
-            haveGids             = ( rval == moab::MB_SUCCESS );
-            if( haveGids )
+            if( it->second[0] == InvalidFace || it->second[1] == InvalidFace )
             {
-                std::vector< int > sorted( gids );
-                std::sort( sorted.begin(), sorted.end() );
-                haveGids = ( sorted.empty() || sorted.front() > 0 ) &&
-                           std::adjacent_find( sorted.begin(), sorted.end() ) == sorted.end();
+                m_ringComplete[it->first[0]] = 0;
+                m_ringComplete[it->first[1]] = 0;
             }
         }
-        if( haveGids )
+        m_dualFaces.clear();
+        m_dualFaces.reserve( nVerts );
+        for( int iv = 0; iv < nVerts; iv++ )
         {
-            for( int iv = 0; iv < nVerts; iv++ )
-                walkKey[iv] = gids[iv];
+            const std::set< int >& incident = meshInput.revnodearray[iv];
+            if( incident.size() < 3 )
+            {
+                m_ringComplete[iv] = 0;
+                Face f( static_cast< int >( incident.size() ) );
+                int k = 0;
+                for( std::set< int >::const_iterator t = incident.begin(); t != incident.end(); ++t )
+                    f.SetNode( k++, *t );
+                m_dualFaces.push_back( f );
+                continue;
+            }
+            m_dualFaces.push_back( dual_face_of_vertex( meshInput, m_dualNodes, iv, incident ) );
         }
-        else
+
+        // D(v) and D(w) share a dual edge exactly when (v, w) is a source edge.
+        m_neighbors.assign( nVerts, std::vector< int >() );
+        for( EdgeMap::const_iterator it = meshInput.edgemap.begin(); it != meshInput.edgemap.end(); ++it )
         {
-            // Rank of the vertex in lexicographic coordinate order: identical on every rank
-            // that holds the vertex, since coordinates are exact copies.
-            std::vector< int > order( nVerts );
-            for( int iv = 0; iv < nVerts; iv++ )
-                order[iv] = iv;
-            std::sort( order.begin(), order.end(), [&meshInput]( int a, int b ) {
-                const Node& p = meshInput.nodes[a];
-                const Node& q = meshInput.nodes[b];
-                if( p.x != q.x ) return p.x < q.x;
-                if( p.y != q.y ) return p.y < q.y;
-                return p.z < q.z;
-            } );
-            for( int r = 0; r < nVerts; r++ )
-                walkKey[order[r]] = r;
+            m_neighbors[it->first[0]].push_back( it->first[1] );
+            m_neighbors[it->first[1]].push_back( it->first[0] );
         }
+        for( int iv = 0; iv < nVerts; iv++ )
+            std::sort( m_neighbors[iv].begin(), m_neighbors[iv].end(),
+                       [this]( int a, int b ) { return m_walkKey[a] < m_walkKey[b]; } );
+
+        m_kd = kd_create( 3 );
+        m_kdPayload.resize( nVerts );
+        for( int iv = 0; iv < nVerts; iv++ )
+        {
+            m_kdPayload[iv]   = iv;
+            Node nodeCentroid = GetFaceCentroid( m_dualFaces[iv], m_dualNodes );
+            nodeCentroid      = nodeCentroid.Normalized();
+            kd_insert3( m_kd, nodeCentroid.x, nodeCentroid.y, nodeCentroid.z, (void*)( &m_kdPayload[iv] ) );
+        }
+        m_visited.assign( nVerts, 0 );
+        return moab::MB_SUCCESS;
     }
 
-    // Dual-face adjacency: D(v) and D(w) share a dual edge exactly when (v, w) is a source edge.
-    std::vector< std::vector< int > > dualNeighbors( nVerts );
-    for( EdgeMap::const_iterator it = meshInput.edgemap.begin(); it != meshInput.edgemap.end(); ++it )
+    /* Index of the complete dual face containing q, or -1 if the walk reached no complete
+     * containing face (the caller reports which point could not be served). */
+    int locate( const Node& q )
     {
-        dualNeighbors[it->first[0]].push_back( it->first[1] );
-        dualNeighbors[it->first[1]].push_back( it->first[0] );
-    }
-    for( int iv = 0; iv < nVerts; iv++ )
-        std::sort( dualNeighbors[iv].begin(), dualNeighbors[iv].end(),
-                   [&walkKey]( int a, int b ) { return walkKey[a] < walkKey[b]; } );
-
-    // --- 4. Point location: nearest dual-face centroid, as the reference does -----------------
-    kdtree* kdDual = kd_create( 3 );
-    std::vector< int > kdPayload( nVerts );
-    for( int iv = 0; iv < nVerts; iv++ )
-    {
-        kdPayload[iv]      = iv;
-        Node nodeCentroid  = GetFaceCentroid( dualFaces[iv], dualNodes );
-        nodeCentroid       = nodeCentroid.Normalized();
-        kd_insert3( kdDual, nodeCentroid.x, nodeCentroid.y, nodeCentroid.z, (void*)( &kdPayload[iv] ) );
-    }
-
-    auto face_contains = [&]( int iv, const Node& q ) {
-        const Face& f = dualFaces[iv];
-        NodeVector nodes;
-        nodes.reserve( f.edges.size() );
-        for( size_t i = 0; i < f.edges.size(); i++ )
-            nodes.push_back( dualNodes[f[i]] );
-        return DoesFaceContainPoint( nodes, q.x, q.y, q.z );
-    };
-
-    // --- 5. Per owned target: locate, walk, weight ---------------------------------------------
-    std::vector< char > visited( nVerts, 0 );
-    std::vector< int > touched;
-    for( size_t ixFirst = 0; ixFirst < meshOutput.faces.size(); ixFirst++ )
-    {
-        Node nodeQ = GetFaceCentroid( meshOutput.faces[ixFirst], meshOutput.nodes );
-        nodeQ      = nodeQ.Normalized();
-
-        kdres* res       = kd_nearest3( kdDual, nodeQ.x, nodeQ.y, nodeQ.z );
-        int iNearest     = *(int*)kd_res_item_data( res );
+        kdres* res   = kd_nearest3( m_kd, q.x, q.y, q.z );
+        const int i0 = *(int*)kd_res_item_data( res );
         kd_res_free( res );
 
-        // Breadth-first walk in walkKey order; first containing face wins.
-        int iFaceFinal = -1;
-        for( int t : touched )
-            visited[t] = 0;
-        touched.clear();
-        std::vector< int > current( 1, iNearest );
-        visited[iNearest] = 1;
-        touched.push_back( iNearest );
-        if( face_contains( iNearest, nodeQ ) ) iFaceFinal = iNearest;
-        while( iFaceFinal < 0 && !current.empty() )
+        for( int t : m_touched )
+            m_visited[t] = 0;
+        m_touched.clear();
+
+        int found = -1;
+        std::vector< int > current( 1, i0 );
+        m_visited[i0] = 1;
+        m_touched.push_back( i0 );
+        if( contains( i0, q ) ) found = i0;
+        while( found < 0 && !current.empty() )
         {
             std::vector< int > next;
             for( int ic : current )
             {
-                for( int in : dualNeighbors[ic] )
+                for( int in : m_neighbors[ic] )
                 {
-                    if( visited[in] ) continue;
-                    visited[in] = 1;
-                    touched.push_back( in );
-                    if( face_contains( in, nodeQ ) )
+                    if( m_visited[in] ) continue;
+                    m_visited[in] = 1;
+                    m_touched.push_back( in );
+                    if( contains( in, q ) )
                     {
-                        iFaceFinal = in;
+                        found = in;
                         break;
                     }
                     next.push_back( in );
                 }
-                if( iFaceFinal >= 0 ) break;
+                if( found >= 0 ) break;
             }
-            std::sort( next.begin(), next.end(), [&walkKey]( int a, int b ) { return walkKey[a] < walkKey[b]; } );
+            std::sort( next.begin(), next.end(), [this]( int a, int b ) { return m_walkKey[a] < m_walkKey[b]; } );
             current.swap( next );
         }
+        if( found < 0 ) return -1;
+        // A point within roundoff of a dual edge is contained by both faces sharing it, and
+        // which one the walk reaches first depends on where it started (the nearest dual
+        // centroid, whose tie-breaks depend on insertion order). Among the containing
+        // candidates -- the face found and its dual neighbours -- take the smallest walk key,
+        // so every rank answers the same. Quadrature points of overlap polygons land on dual
+        // edges often enough for this to matter; target centroids essentially never do.
+        for( int in : m_neighbors[found] )
+            if( m_walkKey[in] < m_walkKey[found] && contains( in, q ) ) found = in;
+        if( !m_ringComplete[found] ) return -1;
+        return found;
+    }
 
-        if( iFaceFinal < 0 || !ringComplete[iFaceFinal] )
+    bool found_but_incomplete() const
+    {
+        return m_lastIncomplete;
+    }
+
+    Face& face( int iv )
+    {
+        return m_dualFaces[iv];
+    }
+    const NodeVector& nodes() const
+    {
+        return m_dualNodes;
+    }
+    NodeVector face_nodes( int iv ) const
+    {
+        NodeVector nv;
+        nv.reserve( m_dualFaces[iv].edges.size() );
+        for( size_t i = 0; i < m_dualFaces[iv].edges.size(); i++ )
+            nv.push_back( m_dualNodes[m_dualFaces[iv][i]] );
+        return nv;
+    }
+
+  private:
+    bool contains( int iv, const Node& q ) const
+    {
+        const Face& f = m_dualFaces[iv];
+        NodeVector nv;
+        nv.reserve( f.edges.size() );
+        for( size_t i = 0; i < f.edges.size(); i++ )
+            nv.push_back( m_dualNodes[f[i]] );
+        return DoesFaceContainPoint( nv, q.x, q.y, q.z );
+    }
+
+    Mesh* m_mesh = nullptr;
+    NodeVector m_dualNodes;
+    std::vector< Face > m_dualFaces;
+    std::vector< char > m_ringComplete;
+    std::vector< std::vector< int > > m_neighbors;
+    std::vector< long long > m_walkKey;
+    kdtree* m_kd = nullptr;
+    std::vector< int > m_kdPayload;
+    std::vector< char > m_visited;
+    std::vector< int > m_touched;
+    bool m_lastIncomplete = false;
+};
+
+}  // namespace moab
+
+/* Decomposition-independent ordering key per coverage source vertex. */
+moab::ErrorCode moab::TempestOnlineMap::BuildDualWalkKeys( std::vector< long long >& walkKey )
+{
+    const Mesh& meshInput = *m_meshInputCov;
+    const int nVerts      = static_cast< int >( meshInput.nodes.size() );
+    walkKey.assign( nVerts, 0 );
+    const moab::Range& covVerts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
+    bool haveGids               = ( static_cast< int >( covVerts.size() ) == nVerts );
+    std::vector< int > gids;
+    if( haveGids )
+    {
+        gids.assign( nVerts, -1 );
+        moab::ErrorCode rval = m_interface->tag_get_data( m_interface->globalId_tag(), covVerts, gids.data() );
+        haveGids             = ( rval == moab::MB_SUCCESS );
+        if( haveGids )
         {
-            std::stringstream msg;
-            msg << "[LinearRemapBilinear_MOAB] rank " << rank << ": target face " << ixFirst
-                << ( iFaceFinal < 0 ? " is contained by no local dual face"
-                                    : " is contained by a dual face whose ring is cut by the coverage boundary" )
-                << " -- the coverage set is too small for the bilinear stencil; increase --ghost";
-            kd_free( kdDual );
-            MB_SET_ERR( moab::MB_FAILURE, msg.str() );
+            std::vector< int > sorted( gids );
+            std::sort( sorted.begin(), sorted.end() );
+            haveGids = ( sorted.empty() || sorted.front() > 0 ) &&
+                       std::adjacent_find( sorted.begin(), sorted.end() ) == sorted.end();
         }
+    }
+    if( haveGids )
+    {
+        for( int iv = 0; iv < nVerts; iv++ )
+            walkKey[iv] = gids[iv];
+    }
+    else
+    {
+        // Rank in lexicographic coordinate order: identical on every rank holding the vertex,
+        // since the coordinates are exact copies.
+        std::vector< int > order( nVerts );
+        for( int iv = 0; iv < nVerts; iv++ )
+            order[iv] = iv;
+        std::sort( order.begin(), order.end(), [&meshInput]( int a, int b ) {
+            const Node& p = meshInput.nodes[a];
+            const Node& q = meshInput.nodes[b];
+            if( p.x != q.x ) return p.x < q.x;
+            if( p.y != q.y ) return p.y < q.y;
+            return p.z < q.z;
+        } );
+        for( int r = 0; r < nVerts; r++ )
+            walkKey[order[r]] = r;
+    }
+    return moab::MB_SUCCESS;
+}
 
-        // TempestRemap's weights on this dual face, unchanged.
-        Face& faceFinal = dualFaces[iFaceFinal];
-        NodeVector nodesCurrentFace;
-        nodesCurrentFace.reserve( faceFinal.edges.size() );
-        for( size_t i = 0; i < faceFinal.edges.size(); i++ )
-            nodesCurrentFace.push_back( dualNodes[faceFinal[i]] );
+///////////////////////////////////////////////////////////////////////////////
+
+moab::ErrorCode moab::TempestOnlineMap::LinearRemapBilinear_MOAB()
+{
+    const Mesh& meshOutput = *m_meshOutput;
+    std::vector< long long > walkKey;
+    MB_CHK_ERR( this->BuildDualWalkKeys( walkKey ) );
+    moab::DualMeshLocator dual;
+    MB_CHK_ERR( dual.build( *m_meshInputCov, walkKey ) );
+    SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+
+    for( size_t ixFirst = 0; ixFirst < meshOutput.faces.size(); ixFirst++ )
+    {
+        Node nodeQ = GetFaceCentroid( meshOutput.faces[ixFirst], meshOutput.nodes );
+        nodeQ      = nodeQ.Normalized();
+        const int iFaceFinal = dual.locate( nodeQ );
+        if( iFaceFinal < 0 )
+            MB_SET_ERR( moab::MB_FAILURE,
+                        "[LinearRemapBilinear_MOAB] rank "
+                            << rank << ": target face " << ixFirst
+                            << " is contained by no complete local dual face -- the coverage set is too small "
+                               "for the bilinear stencil; increase --ghost" );
+
+        NodeVector nodesCurrentFace = dual.face_nodes( iFaceFinal );
         std::vector< double > vecContributingFaceWeights;
         std::vector< int > vecContributingFaceI;
-        BilinearWeights( nodeQ, nodesCurrentFace, faceFinal, vecContributingFaceWeights, vecContributingFaceI );
+        BilinearWeights( nodeQ, nodesCurrentFace, dual.face( iFaceFinal ), vecContributingFaceWeights,
+                         vecContributingFaceI );
 
         for( size_t i = 0; i < vecContributingFaceI.size(); i++ )
         {
             if( vecContributingFaceWeights[i] < -1e-12 || vecContributingFaceWeights[i] > 1 + 1e-12 )
-            {
-                std::stringstream msg;
-                msg << "[LinearRemapBilinear_MOAB] non-monotone weight " << vecContributingFaceWeights[i]
-                    << " for target face " << ixFirst;
-                kd_free( kdDual );
-                MB_SET_ERR( moab::MB_FAILURE, msg.str() );
-            }
+                MB_SET_ERR( moab::MB_FAILURE, "[LinearRemapBilinear_MOAB] non-monotone weight "
+                                                  << vecContributingFaceWeights[i] << " for target face " << ixFirst );
             smatMap( static_cast< int >( ixFirst ), vecContributingFaceI[i] ) = vecContributingFaceWeights[i];
         }
     }
+    return moab::MB_SUCCESS;
+}
 
-    kd_free( kdDual );
+///////////////////////////////////////////////////////////////////////////////
+
+/* Integrated bilinear: the same certified dual, evaluated at the quadrature points of every
+ * overlap polygon rather than at target centroids, and accumulated into the target row with the
+ * reference's weighting. The source-face loop runs in Tempest face order, which is ascending
+ * GLOBAL_ID, and every overlap piece of an owned target is local, so the order in which
+ * contributions reach a matrix entry is the serial order.
+ */
+moab::ErrorCode moab::TempestOnlineMap::LinearRemapIntegratedBilinear_MOAB()
+{
+    const Mesh& meshInput   = *m_meshInputCov;
+    const Mesh& meshOutput  = *m_meshOutput;
+    const Mesh& meshOverlap = *m_meshOverlap;
+
+    std::vector< long long > walkKey;
+    MB_CHK_ERR( this->BuildDualWalkKeys( walkKey ) );
+    moab::DualMeshLocator dual;
+    MB_CHK_ERR( dual.build( *m_meshInputCov, walkKey ) );
+
+    const int TriQuadRuleOrder = 4;
+    TriangularQuadratureRule triquadrule( TriQuadRuleOrder );
+    const DataArray2D< double >& dG = triquadrule.GetG();
+    const DataArray1D< double >& dW = triquadrule.GetW();
+    SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+
+    int ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        int ixOverlapBegin = ixOverlap, ixOverlapEnd = ixOverlap;
+        for( ; ixOverlapEnd < (int)meshOverlap.faces.size(); ixOverlapEnd++ )
+            if( meshOverlap.vecSourceFaceIx[ixOverlapEnd] != (int)ixFirst ) break;
+        const int nOverlapFaces = ixOverlapEnd - ixOverlapBegin;
+        if( nOverlapFaces == 0 ) continue;
+
+        for( int j = 0; j < nOverlapFaces; j++ )
+        {
+            const int iTargetFace = meshOverlap.vecTargetFaceIx[ixOverlap + j];
+            if( iTargetFace < 0 ) continue;  // ghost piece: the owner accumulates it
+            const Face& faceOverlap = meshOverlap.faces[ixOverlap + j];
+            const int nSubTriangles = faceOverlap.edges.size() - 2;
+
+            DataArray2D< double > dQuadPtWeight( nSubTriangles, dW.GetRows() );
+            DataArray2D< Node > dQuadPtNodes( nSubTriangles, dW.GetRows() );
+            double dQuadratureArea = 0.0;
+            for( int k = 0; k < nSubTriangles; k++ )
+                for( int p = 0; p < (int)dW.GetRows(); p++ )
+                {
+                    dQuadPtWeight( k, p ) = CalculateSphericalTriangleJacobianBarycentric(
+                        meshOverlap.nodes[faceOverlap[0]], meshOverlap.nodes[faceOverlap[k + 1]],
+                        meshOverlap.nodes[faceOverlap[k + 2]], dG( p, 0 ), dG( p, 1 ), &( dQuadPtNodes( k, p ) ) );
+                    dQuadPtWeight( k, p ) *= dW[p];
+                    dQuadratureArea += dQuadPtWeight( k, p );
+                }
+
+            for( int k = 0; k < nSubTriangles; k++ )
+                for( int p = 0; p < (int)dW.GetRows(); p++ )
+                {
+                    Node& nodeQ          = dQuadPtNodes( k, p );
+                    const int iFaceFinal = dual.locate( nodeQ );
+                    if( iFaceFinal < 0 )
+                        MB_SET_ERR( moab::MB_FAILURE,
+                                    "[LinearRemapIntegratedBilinear_MOAB] rank "
+                                        << rank << ": a quadrature point of the overlap of source face " << ixFirst
+                                        << " with target face " << iTargetFace
+                                        << " is contained by no complete local dual face -- increase --ghost" );
+
+                    NodeVector nodesCurrentFace = dual.face_nodes( iFaceFinal );
+                    std::vector< double > vecContributingFaceWeights;
+                    std::vector< int > vecContributingFaceI;
+                    BilinearWeights( nodeQ, nodesCurrentFace, dual.face( iFaceFinal ), vecContributingFaceWeights,
+                                     vecContributingFaceI );
+
+                    for( size_t i = 0; i < vecContributingFaceI.size(); i++ )
+                    {
+                        if( vecContributingFaceWeights[i] < -1e-12 || vecContributingFaceWeights[i] > 1 + 1e-12 )
+                            MB_SET_ERR( moab::MB_FAILURE, "[LinearRemapIntegratedBilinear_MOAB] non-monotone weight "
+                                                              << vecContributingFaceWeights[i] );
+                        smatMap( iTargetFace, vecContributingFaceI[i] ) +=
+                            vecContributingFaceWeights[i] * dQuadPtWeight( k, p ) *
+                            meshOverlap.vecFaceArea[ixOverlap + j] / dQuadratureArea /
+                            meshOutput.vecFaceArea[iTargetFace];
+                    }
+                }
+        }
+        ixOverlap += nOverlapFaces;
+    }
     return moab::MB_SUCCESS;
 }
 
