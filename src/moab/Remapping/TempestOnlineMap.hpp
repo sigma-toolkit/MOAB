@@ -179,6 +179,14 @@ class TempestOnlineMap : public OfflineMap
     void LinearRemapFVtoFV_Tempest_MOAB( int nOrder );
 
     ///	<summary>
+    ///		Bilinear FV->FV interpolation on the dual of the source mesh, computed from the
+    ///		rank-local coverage mesh with a completeness certificate on every dual face used, so
+    ///		the parallel map equals the serial one without replicating the source mesh.
+    ///		Weights are TempestRemap's BilinearWeights, called unchanged.
+    ///	</summary>
+    moab::ErrorCode LinearRemapBilinear_MOAB();
+
+    ///	<summary>
     ///		Generate the OfflineMap for linear conserative element-average
     ///		spectral element to element average remapping.
     ///	</summary>

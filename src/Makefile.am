@@ -326,6 +326,7 @@ if HAVE_TEMPESTREMAP
      Remapping/ApplyWeights.cpp \
      Remapping/TempestRemapper.cpp  \
      Remapping/TempestLinearRemap.cpp \
+     Remapping/LinearRemapDualMesh.cpp \
      Remapping/TempestOnlineMap.cpp \
      Remapping/TempestOnlineMapIO.cpp \
      Remapping/IntegerReprosum.cpp \
