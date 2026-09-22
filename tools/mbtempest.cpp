@@ -852,7 +852,14 @@ class ToolContext
         // Parallel configuration
         std::cout << "\n\nParallel Configuration:";
         std::cout << "\n  MPI Processes:          " << this->n_procs;
-        if( this->meshType > moab::TempestRemapper::ICO ) std::cout << "\n  Number of Ghost Layers: " << this->nlayers;
+        if( this->meshType > moab::TempestRemapper::ICO )
+        {
+            std::cout << "\n  Number of Ghost Layers: ";
+            if( this->nlayers == moab::Intx2MeshOnSphere::FULL_COVERAGE )
+                std::cout << "full source mesh on every rank";
+            else
+                std::cout << this->nlayers;
+        }
 
         std::cout << "\n\n" << std::string( width, '=' ) << "\n\n";
     }
@@ -945,7 +952,19 @@ class ToolContext
             // Only "bilin" and "delaunay" work purely off the coverage mesh.
             // The integrated variants quadrature over the overlap polygons
             // (they take meshOverlap), so the intersection is still required.
-            if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" ) this->skip_intersection = true;
+            if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" )
+            {
+                this->skip_intersection = true;
+                // These two are global algorithms, and no halo makes them local:
+                // LinearRemapBilinear takes a different code path (a local dual, with targets
+                // whose centroid lands in no local cell left empty) as soon as its input mesh
+                // has a boundary edge, which any coverage mesh does; and a Delaunay
+                // triangulation of a subset of the source centroids is not the restriction of
+                // the triangulation of all of them (co-circular quads flip). Each rank gets the
+                // whole source mesh -- it needs only the cells and their centroids, and there
+                // is no intersection to pay for.
+                this->nlayers = moab::Intx2MeshOnSphere::FULL_COVERAGE;
+            }
         }
         else
         {
@@ -954,8 +973,9 @@ class ToolContext
             this->nlayers = ( this->mapOptions.nPin > 1 ) ? this->mapOptions.nPin + 1 : 0;
         }
 
-        // User-supplied value always overrides the internal default (even 0 is valid).
-        if( nlayer_input >= 0 )
+        // User-supplied value always overrides the internal default (even 0 is valid, and so is
+        // --ghost -2 to ask for the full source mesh on every rank explicitly).
+        if( nlayer_input >= 0 || nlayer_input == moab::Intx2MeshOnSphere::FULL_COVERAGE )
         {
             this->nlayers = nlayer_input;
         }

@@ -1469,7 +1469,18 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
         if( !mapOptions.fNoCheck )
         {
             if( is_root ) dbgprint.printf( 0, "Verifying map" );
-            this->IsConsistent( 1.0e-8 );
+            // A row whose weights do not sum to one -- including a row with no entries at all,
+            // which is what a target cell gets when the coverage around it is incomplete --
+            // is an error in the map, not a diagnostic. Until now the count was only printed,
+            // so a parallel run could write a map with empty target rows and exit 0.
+            const int nInconsistentRows = this->IsConsistent( 1.0e-8 );
+            if( nInconsistentRows != 0 )
+            {
+                if( is_root )
+                    dbgprint.printf( 0, "Map is not consistent: %d target rows do not sum to one\n",
+                                     nInconsistentRows );
+                return moab::MB_FAILURE;
+            }
             if( !mapOptions.fNoConservation ) this->IsConservative( 1.0e-8 );
 
             if( nMonotoneType != 0 )
