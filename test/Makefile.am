@@ -8,6 +8,12 @@ endif
 if PARALLEL
   SUBDIRS += parallel
 endif
+# The mbtempest remapping regression matrix. Its Makefile has the conditionals, so that a
+# build without TempestRemap still descends here and reports the tests as skipped rather than
+# silently omitting the whole suite.
+if ENABLE_mbtempest
+  SUBDIRS += mbtempest_regression
+endif
 LDADD = $(top_builddir)/src/libMOAB.la
 
 MESHDIR = $(abs_top_srcdir)/MeshFiles/unittest
