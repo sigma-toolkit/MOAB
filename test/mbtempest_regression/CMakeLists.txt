@@ -523,6 +523,16 @@ set_tests_properties(mbtempest_se_convert_cs25_o4 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
   DEPENDS mbtempest_se_gen_cs25)
+# Convert CS25 with order 2 DOFs (for order-2 SE-SE tests). Mixed orders on one map are not
+# possible: the two files carry GLOBAL_DOFS/DGLOBAL_DOFS of different lengths and MOAB has one
+# type per tag name, so the second file fails to load.
+add_test(NAME mbtempest_se_convert_cs25_o2
+  COMMAND ${MBCONVERT_EXE} -B ne25_se.g ne25_se_o2.h5m -i GLOBAL_DOFS -r 2
+  WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+set_tests_properties(mbtempest_se_convert_cs25_o2 PROPERTIES
+  LABELS "mbtempest;mbtempest_se_prep"
+  TIMEOUT 60
+  DEPENDS mbtempest_se_gen_cs25)
 
 # ==============================================================================
 # Category 2: FV-FV Remapping (serial + parallel)
@@ -1094,6 +1104,34 @@ add_mbtempest_test(NAME mbtempest_remap_cgll_dgll_o4_o4
   LABELS "mbtempest_remap;mbtempest_se;mbtempest_dgll"
   DEPENDS "mbtempest_se_convert_cs30_o4;mbtempest_se_convert_cs25_o4")
 
+add_mbtempest_test(NAME mbtempest_remap_cgll_cgll_o2_o2
+  ARGS -t 5 -l ne30_se_o2.h5m -l ne25_se_o2.h5m -w -m cgll -m cgll -o 2 -o 2
+       -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV
+       -f map_cgll_cgll_o2_o2.nc
+  LABELS "mbtempest_remap;mbtempest_se"
+  DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs25_o2")
+
+add_mbtempest_test(NAME mbtempest_remap_dgll_dgll_o2_o2
+  ARGS -t 5 -l ne30_se_o2.h5m -l ne25_se_o2.h5m -w -m dgll -m dgll -o 2 -o 2
+       -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV
+       -f map_dgll_dgll_o2_o2.nc
+  LABELS "mbtempest_remap;mbtempest_se;mbtempest_dgll"
+  DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs25_o2")
+
+add_mbtempest_test(NAME mbtempest_remap_dgll_cgll_o2_o2
+  ARGS -t 5 -l ne30_se_o2.h5m -l ne25_se_o2.h5m -w -m dgll -m cgll -o 2 -o 2
+       -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV
+       -f map_dgll_cgll_o2_o2.nc
+  LABELS "mbtempest_remap;mbtempest_se;mbtempest_dgll"
+  DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs25_o2")
+
+add_mbtempest_test(NAME mbtempest_remap_cgll_dgll_o2_o2
+  ARGS -t 5 -l ne30_se_o2.h5m -l ne25_se_o2.h5m -w -m cgll -m dgll -o 2 -o 2
+       -g GLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV
+       -f map_cgll_dgll_o2_o2.nc
+  LABELS "mbtempest_remap;mbtempest_se;mbtempest_dgll"
+  DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs25_o2")
+
 add_baseline_test(NAME mbtempest_gold_cgll_dgll_o4_o4
   OUTPUT map_cgll_dgll_o4_o4.nc
   BASELINE gold_cgll_dgll_o4_o4.nc
@@ -1347,6 +1385,30 @@ foreach(np 2 4 5 7)
     SERIAL_MAP map_dgll_cgll_o4_o4.nc SERIAL_TEST mbtempest_remap_dgll_cgll_o4_o4
     LABELS "mbtempest_se;mbtempest_dgll"
     ARGS -w --checkmap -m dgll -m cgll -o 4 -o 4 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE dgll_dgll_o4_o4 NPROCS ${np} SOURCE ne30_se_o4.h5m TARGET ne25_se_o4.h5m
+    SERIAL_MAP map_dgll_dgll_o4_o4.nc SERIAL_TEST mbtempest_remap_dgll_dgll_o4_o4
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m dgll -m dgll -o 4 -o 4 -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE cgll_dgll_o4_o4 NPROCS ${np} SOURCE ne30_se_o4.h5m TARGET ne25_se_o4.h5m
+    SERIAL_MAP map_cgll_dgll_o4_o4.nc SERIAL_TEST mbtempest_remap_cgll_dgll_o4_o4
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m cgll -m dgll -o 4 -o 4 -g GLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE cgll_cgll_o2_o2 NPROCS ${np} SOURCE ne30_se_o2.h5m TARGET ne25_se_o2.h5m
+    SERIAL_MAP map_cgll_cgll_o2_o2.nc SERIAL_TEST mbtempest_remap_cgll_cgll_o2_o2
+    LABELS "mbtempest_se"
+    ARGS -w --checkmap -m cgll -m cgll -o 2 -o 2 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE dgll_dgll_o2_o2 NPROCS ${np} SOURCE ne30_se_o2.h5m TARGET ne25_se_o2.h5m
+    SERIAL_MAP map_dgll_dgll_o2_o2.nc SERIAL_TEST mbtempest_remap_dgll_dgll_o2_o2
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m dgll -m dgll -o 2 -o 2 -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE dgll_cgll_o2_o2 NPROCS ${np} SOURCE ne30_se_o2.h5m TARGET ne25_se_o2.h5m
+    SERIAL_MAP map_dgll_cgll_o2_o2.nc SERIAL_TEST mbtempest_remap_dgll_cgll_o2_o2
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m dgll -m cgll -o 2 -o 2 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV)
+  add_bfb_parallel_case(CASE cgll_dgll_o2_o2 NPROCS ${np} SOURCE ne30_se_o2.h5m TARGET ne25_se_o2.h5m
+    SERIAL_MAP map_cgll_dgll_o2_o2.nc SERIAL_TEST mbtempest_remap_cgll_dgll_o2_o2
+    LABELS "mbtempest_se;mbtempest_dgll"
+    ARGS -w --checkmap -m cgll -m dgll -o 2 -o 2 -g GLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV)
   # discontinuous targets: element-local rows, but the piece exchange is still needed
   add_bfb_parallel_case(CASE fv_dgll_o1_o4 NPROCS ${np} SOURCE rll90.h5m TARGET ne30_se_o4.h5m
     SERIAL_MAP map_fv_dgll_o1_o4.nc SERIAL_TEST mbtempest_remap_fv_dgll_o1_o4
