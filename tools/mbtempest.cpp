@@ -96,6 +96,12 @@
 // sees them too.
 static void print_diagnostic_variables( std::ostream& os );
 
+// A vertex whose distance from the origin is within this relative tolerance of the requested
+// radius is already on the sphere and is left exactly as read. Projecting it would move it by an
+// ulp, so that the mesh no longer equals the file it came from -- and a map computed from it can
+// never be bit-for-bit equal to one TempestRemap computes on that file.
+static const double MBTEMPEST_ON_SPHERE_RTOL = 1.0e-12;
+
 static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
 #ifdef MOAB_HAVE_MPI
                                                MPI_Comm comm,
@@ -1146,6 +1152,14 @@ static void print_diagnostic_variables( std::ostream& os )
        << "    four points are co-circular to within the tolerance, where the diagonal is\n"
        << "    chosen by the GLOBAL_ID tie-break rather than by geometry.\n\n"
 
+       << "MBTEMPEST_DUMP_GLL2_INPUTS=<file>\n"
+       << "    Everything the GLL->GLL kernel is handed, at full precision: corrected source,\n"
+       << "    target and overlap face areas (SA/TA/OA), the per-element GLL Jacobians (JI/JO),\n"
+       << "    the target nodal areas (NA) and the face vertices (SN/TN). The same records can\n"
+       << "    be produced from an instrumented native GenerateOfflineMap; if they agree and the\n"
+       << "    weights do not, the difference is in the kernel body or in the compiler's\n"
+       << "    floating-point code generation (see -ftrapping-math in the design notes).\n\n"
+
        << "Comparison scripts for these dumps live with the regression suite.\n\n";
 }
 
@@ -1651,6 +1665,23 @@ int main( int argc, char* argv[] )
                 MB_CHK_SET_ERR( mbCore->write_file( sstr.str().c_str(), nullptr, writeOptions, &writableOverlapSet, 1 ),
                                 "Failed to write the writable overlap set" );
             }
+
+            // With a TempestRemap extension (.g), also write the overlap in TempestRemap's own
+            // format, with source/target parent indices (el_parent_a/b). GenerateOfflineMap can
+            // then compute a map on exactly this overlap, which is the only way to compare the
+            // MOAB kernels against the native ones without the intersection algorithm in between.
+            // Serial only: the Tempest mesh on a rank is that rank's slice.
+            if( !runCtx->skip_io && nprocs == 1 && runCtx->computeWeights &&
+                runCtx->intxFilename.substr( lastindex ) == ".g" )
+            {
+                Mesh* ovTempest = remapper.GetMesh( moab::Remapper::OverlapMesh );
+                if( ovTempest && ovTempest->faces.size() )
+                {
+                    std::cout << "Writing out the TempestRemap intersection mesh file to " << runCtx->intxFilename
+                              << std::endl;
+                    ovTempest->Write( runCtx->intxFilename, NcFile::Netcdf4 );
+                }
+            }
         }
 
         if( runCtx->computeWeights )
@@ -2024,7 +2055,7 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
             remapper.SetMeshType( Remapper::TargetMesh, metadata );
         }
 
-        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[1], radius_dest ),
+        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[1], radius_dest, MBTEMPEST_ON_SPHERE_RTOL ),
                         "Failed to preprocess MOAB Target mesh" );
     }
 
@@ -2049,7 +2080,7 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
             remapper.SetMeshType( Remapper::SourceMesh, metadata );
         }
 
-        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[0], radius_src ),
+        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[0], radius_src, MBTEMPEST_ON_SPHERE_RTOL ),
                         "Failed to preprocess MOAB Source mesh" );
     }
 

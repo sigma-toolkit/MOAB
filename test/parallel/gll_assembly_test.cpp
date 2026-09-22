@@ -141,25 +141,26 @@ void test_directory_and_assembly()
         const int j = (int)myelems.size() - 1 - (int)i;
         for( int s = 0; s < NP; ++s )
         {
-            asm1.add_nodal( dof_of( e, s ), e + 1, nodal_value( e, s ) );
-            asm2.add_nodal( dof_of( myelems[j], s ), myelems[j] + 1, nodal_value( myelems[j], s ) );
+            // slot s: the nodal sum runs slot-major (GenerateUniqueJacobian's loop order)
+            asm1.add_nodal( dof_of( e, s ), e + 1, nodal_value( e, s ), s );
+            asm2.add_nodal( dof_of( myelems[j], s ), myelems[j] + 1, nodal_value( myelems[j], s ), s );
             for( int c = 0; c < NCOL; ++c )
             {
                 asm1.add_row( dof_of( e, s ), e + 1, col_of( e, c ), row_value( e, s, c ) );
                 asm2.add_row( dof_of( myelems[j], s ), myelems[j] + 1, col_of( myelems[j], NCOL - 1 - c ),
                               row_value( myelems[j], s, NCOL - 1 - c ) );
-                // the same term arriving as two overlap pieces of the same element: must be
-                // pre-summed (add_row_piece + flush_pieces), never dropped as a ghost duplicate
+                // the same entry fed as two overlap pieces of one (source, target) pair, staged in
+                // reverse piece order: both must be kept (distinct piece indices, not a ghost
+                // duplicate) and summed in piece order, 0.25 v first
                 const double v = row_value( e, s, c );
-                asm3.add_row_piece( dof_of( e, s ), e + 1, col_of( e, c ), 0.25 * v );
-                asm3.add_row_piece( dof_of( e, s ), e + 1, col_of( e, c ), 0.75 * v );
+                asm3.add_row_piece( dof_of( e, s ), col_of( e, c ), 1000 + c, e + 1, 1, 0.75 * v );
+                asm3.add_row_piece( dof_of( e, s ), col_of( e, c ), 1000 + c, e + 1, 0, 0.25 * v );
             }
         }
     }
 
     std::vector< double > nodal1, nodal2;
     std::map< int, std::vector< std::pair< int, double > > > rows1, rows2, rows3;
-    asm3.flush_pieces();
 #ifdef MOAB_HAVE_MPI
     CHECK_ERR( asm1.assemble_nodal( dir, &pcomm, nodal1 ) );
     CHECK_ERR( asm2.assemble_nodal( dir, &pcomm, nodal2 ) );
