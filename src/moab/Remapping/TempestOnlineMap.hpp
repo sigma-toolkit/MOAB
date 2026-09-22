@@ -298,8 +298,8 @@ class TempestOnlineMap : public OfflineMap
     ///    <param name="tgtdataGLLNodes">The GLL nodes on the destination mesh</param>
     ///	</summary>
     /**
-     * @brief Send each coverage cell's overlap-corrected area back to the rank that owns the
-     *        source cell, and apply it to the owned source mesh.
+     * @brief Give every copy of a source cell -- the owned one and every rank's coverage copy --
+     *        the single overlap-corrected area accepted for it.
      *
      * The correction (geometric area replaced by the sum of the cell's overlap pieces) is
      * applied to the *coverage* mesh, which is what the kernels read. In serial the coverage
