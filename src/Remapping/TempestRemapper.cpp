@@ -808,10 +808,38 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
 
 ///////////////////////////////////////////////////////////////////////////////////
 
-static bool OverlapOrderComparator( const std::array< int, 4 >& a, const std::array< int, 4 >& b )
+// Canonical geometric key for an overlap polygon: its lexicographically smallest vertex.
+// A source cell and a target cell can meet in two disjoint polygons (routinely so where a
+// cubed-sphere cell wraps an RLL cell near the poles), and those two pieces share both parent
+// GLOBAL_IDs, so the parents alone do not order them. Their pre-sort index does, but that is
+// the assembly order -- it moves with the element order and with the decomposition, and two
+// adjacent terms exchanged in a running sum change the accumulated cell area in the last bit.
+// The overlap geometry itself is bitwise invariant (verified), so the vertex breaks the tie
+// identically everywhere.
+struct OverlapGeomKey
+{
+    double x, y, z;
+    bool operator<( const OverlapGeomKey& o ) const
+    {
+        if( x != o.x ) return x < o.x;
+        if( y != o.y ) return y < o.y;
+        return z < o.z;
+    }
+    bool operator!=( const OverlapGeomKey& o ) const
+    {
+        return x != o.x || y != o.y || z != o.z;
+    }
+};
+
+static bool OverlapOrderComparator( const std::array< int, 4 >& a,
+                                    const std::array< int, 4 >& b,
+                                    const std::vector< OverlapGeomKey >& geom )
 {
     if( std::get< 1 >( a ) != std::get< 1 >( b ) ) return std::get< 1 >( a ) < std::get< 1 >( b );
     if( std::get< 3 >( a ) != std::get< 3 >( b ) ) return std::get< 3 >( a ) < std::get< 3 >( b );
+    const OverlapGeomKey& ga = geom[std::get< 0 >( a )];
+    const OverlapGeomKey& gb = geom[std::get< 0 >( b )];
+    if( ga != gb ) return ga < gb;
     return std::get< 0 >( a ) < std::get< 0 >( b );
 }
 
@@ -953,7 +981,28 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
         }
         // order by source parent, then target parent GLOBAL_ID, then original index (a fixed
         // total order, so the result does not depend on how the overlap set was assembled)
-        std::sort( sorted_overlap_order.begin(), sorted_overlap_order.end(), OverlapOrderComparator );
+        // Lexicographically smallest vertex of each overlap polygon, to break ties between two
+        // pieces that share both parents.
+        std::vector< OverlapGeomKey > overlapGeom( n_overlap_entitites );
+        for( size_t ix = 0; ix < n_overlap_entitites; ++ix )
+        {
+            const EntityHandle* conn = nullptr;
+            int nconn                = 0;
+            MB_CHK_ERR( m_interface->get_connectivity( m_overlap_entities[ix], conn, nconn ) );
+            std::vector< double > xyz( 3 * nconn );
+            MB_CHK_ERR( m_interface->get_coords( conn, nconn, xyz.data() ) );
+            OverlapGeomKey best{ xyz[0], xyz[1], xyz[2] };
+            for( int iv = 1; iv < nconn; ++iv )
+            {
+                OverlapGeomKey cand{ xyz[3 * iv], xyz[3 * iv + 1], xyz[3 * iv + 2] };
+                if( cand < best ) best = cand;
+            }
+            overlapGeom[ix] = best;
+        }
+        std::sort( sorted_overlap_order.begin(), sorted_overlap_order.end(),
+                   [&overlapGeom]( const std::array< int, 4 >& a, const std::array< int, 4 >& b ) {
+                       return OverlapOrderComparator( a, b, overlapGeom );
+                   } );
 
         m_overlap_ordered.clear();
         m_overlap_ordered.handles.resize( n_overlap_entitites );
