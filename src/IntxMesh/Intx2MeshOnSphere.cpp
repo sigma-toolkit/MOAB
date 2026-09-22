@@ -1151,6 +1151,19 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         int num_nodes;
         MB_CHK_SET_ERR( mb->get_connectivity( q, conn, num_nodes ), "can't get connectivity on cell" );
 
+        // Full coverage: every rank receives the whole source mesh. Used by remap methods that
+        // are global algorithms -- LinearRemapBilinear switches to a different, local-dual
+        // algorithm as soon as the mesh it is given has a boundary edge, and
+        // LinearRemapTriangulation's Delaunay triangulation of a subset is not the restriction of
+        // the triangulation of the whole -- so no finite number of ghost layers can make their
+        // parallel result equal the serial one; only the full point set can.
+        if( nb_ghost_layers == FULL_COVERAGE )
+        {
+            for( int p = 0; p < numprocs; p++ )
+                Rto[p].insert( q );
+            continue;
+        }
+
         // first decide what planes need to consider
         std::set< int > planes;  // if this list contains more than 3 planes, we have a very bad mesh!!!
         std::vector< double > elco( 3 * num_nodes );

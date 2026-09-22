@@ -1068,7 +1068,7 @@ add_baseline_test(NAME mbtempest_gold_cgll_dgll_o4_o4
 
 # Bilinear (skips intersection)
 add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_fv_fv_bilin
-  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --verify --var SH
+  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --checkmap --verify --var SH
        --verify --var SH -f map_ne30_rll90_fv_fv_bilin.nc
   LABELS "mbtempest_remap;mbtempest_fvmethod"
   DEPENDS "")
@@ -1082,7 +1082,7 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_bilin
 
 # Delaunay (skips intersection)
 add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_fv_fv_delaunay
-  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --verify --var SH
+  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --checkmap --verify --var SH
        --verify --var SH -f map_ne30_rll90_fv_fv_delaunay.nc
   LABELS "mbtempest_remap;mbtempest_fvmethod"
   DEPENDS "")
@@ -1096,7 +1096,7 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_delaunay
 
 # Integrated bilinear
 add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_fv_fv_intbilin
-  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod intbilin --verify --var SH
+  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod intbilin --checkmap --verify --var SH
        --verify --var SH -f map_ne30_rll90_fv_fv_intbilin.nc
   LABELS "mbtempest_remap;mbtempest_fvmethod"
   DEPENDS "")
@@ -1110,7 +1110,7 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_intbilin
 
 # Inverse distance
 add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_fv_fv_invdist
-  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod invdist --verify --var SH
+  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod invdist --checkmap --verify --var SH
        --verify --var SH -f map_ne30_rll90_fv_fv_invdist.nc
   LABELS "mbtempest_remap;mbtempest_fvmethod"
   DEPENDS "")
@@ -1131,7 +1131,7 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_invdist
 foreach( fvmeth bilin delaunay intbilin invdist )
   add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2
     NPROCS 2
-    ARGS -t 5 -l ne30_inferred_ne30_rll90_np2.h5m -l rll90_p2.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --verify --var SH
+    ARGS -t 5 -l ne30_inferred_ne30_rll90_np2.h5m -l rll90_p2.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap --verify --var SH
          -f map_ne30_rll90_fv_fv_${fvmeth}_np2.nc
     LABELS "mbtempest_remap"
     DEPENDS "mbtempest_partition_ne30_rll90_np2")
@@ -1146,7 +1146,7 @@ foreach( fvmeth bilin delaunay intbilin invdist )
 
   add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np4
     NPROCS 4
-    ARGS -t 5 -l ne30_inferred_ne30_rll90_np4.h5m -l rll90_p4.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --verify --var SH
+    ARGS -t 5 -l ne30_inferred_ne30_rll90_np4.h5m -l rll90_p4.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap --verify --var SH
          -f map_ne30_rll90_fv_fv_${fvmeth}_np4.nc
     LABELS "mbtempest_remap"
     DEPENDS "mbtempest_partition_ne30_rll90_np4")

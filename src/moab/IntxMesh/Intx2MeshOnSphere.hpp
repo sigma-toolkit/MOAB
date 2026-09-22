@@ -47,6 +47,10 @@ class Intx2MeshOnSphere : public moab::Intx2Mesh
     ErrorCode findNodes( EntityHandle tgt, int nsTgt, EntityHandle src, int nsSrc, double* iP, int nP ) override;
 
     ErrorCode update_tracer_data( EntityHandle out_set, Tag& tagElem, Tag& tagArea );
+    /** Sentinel for the nb_ghost_layers argument of construct_covering_set(): migrate the entire
+     *  source mesh to every rank instead of the cells whose boxes overlap the target's. */
+    static const int FULL_COVERAGE = -2;
+
 #ifdef MOAB_HAVE_MPI
     virtual ErrorCode construct_covering_set( EntityHandle& initial_distributed_set,
                                               EntityHandle& covering_set,
