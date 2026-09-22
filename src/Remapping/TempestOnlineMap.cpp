@@ -37,6 +37,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <numeric>
+#include <map>
 #include <algorithm>
 
 /*
@@ -164,6 +165,127 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapTags( const std::string srcDofT
     else
         MB_CHK_ERR( rval );
 
+    return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+
+moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas()
+{
+    // Nothing to do when the coverage mesh *is* the owned source mesh (serial), or when there
+    // is nobody to exchange with.
+    if( m_meshInput == nullptr || m_meshInputCov == nullptr || m_meshInput == m_meshInputCov )
+        return moab::MB_SUCCESS;
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm == nullptr || m_pcomm->size() <= 1 ) return moab::MB_SUCCESS;
+
+    const int nprocs = m_pcomm->size();
+    Tag gidTag       = m_interface->globalId_tag();
+
+    const std::vector< EntityHandle >& srcH = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+    const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const size_t nsrc = std::min( srcH.size(), (size_t)m_meshInput->faces.size() );
+    const size_t ncov = std::min( covH.size(), (size_t)m_meshInputCov->faces.size() );
+
+    std::vector< int > srcGID( nsrc, -1 ), covGID( ncov, -1 );
+    if( nsrc ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, srcH.data(), nsrc, srcGID.data() ) );
+    if( ncov ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, covH.data(), ncov, covGID.data() ) );
+
+    // A cell's owner is not derivable locally, so route both the ownership claim and the
+    // corrected area through a trivial GLOBAL_ID partition and let the bucket join them --
+    // the same directory pattern the parallel map reader uses.
+    int localMax = 0;
+    for( size_t i = 0; i < nsrc; ++i )
+        localMax = std::max( localMax, srcGID[i] );
+    for( size_t i = 0; i < ncov; ++i )
+        localMax = std::max( localMax, covGID[i] );
+    int globalMax = 0;
+    MPI_Allreduce( &localMax, &globalMax, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+    if( globalMax < 0 ) return moab::MB_SUCCESS;
+    const int nbase = std::max( 1, ( globalMax + 1 ) / nprocs );
+    auto bucket_of  = [nbase, nprocs]( int gid ) {
+        const int p = gid / nbase;
+        return p >= nprocs ? nprocs - 1 : p;
+    };
+
+    // (bucket, gid, owner rank)
+    moab::TupleList tlOwn;
+    tlOwn.initialize( 3, 0, 0, 0, nsrc );
+    tlOwn.enableWriteAccess();
+    for( size_t i = 0; i < nsrc; ++i )
+    {
+        if( srcGID[i] < 0 ) continue;
+        const int n              = tlOwn.get_n();
+        tlOwn.vi_wr[3 * n]       = bucket_of( srcGID[i] );
+        tlOwn.vi_wr[3 * n + 1]   = srcGID[i];
+        tlOwn.vi_wr[3 * n + 2]   = m_pcomm->rank();
+        tlOwn.inc_n();
+    }
+
+    // (bucket, gid, sending rank) + corrected area
+    moab::TupleList tlArea;
+    tlArea.initialize( 3, 0, 0, 1, ncov );
+    tlArea.enableWriteAccess();
+    for( size_t i = 0; i < ncov; ++i )
+    {
+        if( covGID[i] < 0 ) continue;
+        const int n             = tlArea.get_n();
+        tlArea.vi_wr[3 * n]     = bucket_of( covGID[i] );
+        tlArea.vi_wr[3 * n + 1] = covGID[i];
+        tlArea.vi_wr[3 * n + 2] = m_pcomm->rank();
+        tlArea.vr_wr[n]         = m_meshInputCov->vecFaceArea[i];
+        tlArea.inc_n();
+    }
+
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlOwn, 0 );
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlArea, 0 );
+
+    std::map< int, int > ownerOf;
+    for( unsigned i = 0; i < tlOwn.get_n(); ++i )
+        ownerOf[tlOwn.vi_wr[3 * i + 1]] = tlOwn.vi_wr[3 * i + 2];
+
+    // Several ranks can hold the same cell in their coverage; they agree on the corrected
+    // area, but take the lowest sending rank anyway so the result cannot depend on arrival
+    // order.
+    std::vector< unsigned > order( tlArea.get_n() );
+    std::iota( order.begin(), order.end(), 0u );
+    std::sort( order.begin(), order.end(), [&]( unsigned a, unsigned b ) {
+        if( tlArea.vi_wr[3 * a + 1] != tlArea.vi_wr[3 * b + 1] )
+            return tlArea.vi_wr[3 * a + 1] < tlArea.vi_wr[3 * b + 1];
+        return tlArea.vi_wr[3 * a + 2] < tlArea.vi_wr[3 * b + 2];
+    } );
+
+    moab::TupleList tlBack;
+    tlBack.initialize( 2, 0, 0, 1, order.size() );
+    tlBack.enableWriteAccess();
+    int lastGid = -1;
+    for( unsigned k = 0; k < order.size(); ++k )
+    {
+        const unsigned i = order[k];
+        const int gid    = tlArea.vi_wr[3 * i + 1];
+        if( gid == lastGid ) continue;  // already answered by a lower rank
+        lastGid    = gid;
+        auto itOwn = ownerOf.find( gid );
+        if( itOwn == ownerOf.end() ) continue;  // nobody claims it as owned
+        const int n             = tlBack.get_n();
+        tlBack.vi_wr[2 * n]     = itOwn->second;
+        tlBack.vi_wr[2 * n + 1] = gid;
+        tlBack.vr_wr[n]         = tlArea.vr_wr[i];
+        tlBack.inc_n();
+    }
+
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlBack, 0 );
+
+    std::map< int, size_t > localOf;
+    for( size_t i = 0; i < nsrc; ++i )
+        if( srcGID[i] >= 0 ) localOf[srcGID[i]] = i;
+    for( unsigned i = 0; i < tlBack.get_n(); ++i )
+    {
+        auto it = localOf.find( tlBack.vi_wr[2 * i + 1] );
+        if( it != localOf.end() ) m_meshInput->vecFaceArea[it->second] = tlBack.vr_wr[i];
+    }
+#endif
     return moab::MB_SUCCESS;
 }
 
@@ -911,6 +1033,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                     if( accept_area( dSourceArea[i], m_meshInputCov->vecFaceArea[i] ) )
                         m_meshInputCov->vecFaceArea[i] = dSourceArea[i];
                 }
+                // The kernels read the coverage areas just corrected above; the map writer
+                // reads the owned source mesh, which in parallel is a different object.
+                MB_CHK_ERR( this->PropagateCorrectedSourceAreas() );
                 for( size_t i = 0; i < m_meshOutput->faces.size(); i++ )
                 {
                     if( accept_area( dTargetArea[i], m_meshOutput->vecFaceArea[i] ) )

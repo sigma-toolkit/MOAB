@@ -281,6 +281,19 @@ class TempestOnlineMap : public OfflineMap
     ///    <param name="isTgtContinuous">The continuity of the discretization on the destination mesh</param>
     ///    <param name="tgtdataGLLNodes">The GLL nodes on the destination mesh</param>
     ///	</summary>
+    /**
+     * @brief Send each coverage cell's overlap-corrected area back to the rank that owns the
+     *        source cell, and apply it to the owned source mesh.
+     *
+     * The correction (geometric area replaced by the sum of the cell's overlap pieces) is
+     * applied to the *coverage* mesh, which is what the kernels read. In serial the coverage
+     * mesh and the owned source mesh are the same object, so the map writer -- which reads the
+     * owned mesh -- sees the corrected area for free. In parallel they are distinct, and
+     * without this step area_a (and frac_a, which divides by it) is written from the
+     * uncorrected geometric area, differing from serial in the last bits.
+     */
+    moab::ErrorCode PropagateCorrectedSourceAreas();
+
     moab::ErrorCode SetDOFmapAssociation( DiscretizationType srcType,
                                           int srcOrder,
                                           bool isSrcContinuous,
