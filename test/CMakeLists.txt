@@ -252,6 +252,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       add_test( ${noparbase} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/${noparbase} ${MPIEXEC_POSTFLAGS} )
     endforeach()
 
+    # SharedDofDirectory + GllRowAssembler: assembled values must be bit-identical to the
+    # single-rank result, so the same executable runs at several rank counts.
+    add_executable( gll_assembly_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/gll_assembly_test.cpp )
+    set_target_properties( gll_assembly_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( gll_assembly_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    foreach( np 1 2 3 4 )
+      add_test( NAME gll_assembly_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/gll_assembly_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" TIMEOUT 120 )
+    endforeach()
+
     # iMOAB BfB / tolerance / exit-code regression harness.
     #
     # Each config under test/parallel/regression/configs/ becomes one CTest
