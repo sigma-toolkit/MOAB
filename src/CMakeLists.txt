@@ -274,6 +274,7 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/IntegerReprosum.cpp
                         Remapping/SharedDofDirectory.cpp
                         Remapping/GllRowAssembler.cpp
+                        Remapping/GllTargetAssembly.cpp
                         Remapping/netcdfcpp_par.hpp
                         )
   set( MOAB_INSTALL_HEADERS ${MOAB_INSTALL_HEADERS}

@@ -1354,9 +1354,11 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             else
             {
                 if( is_root ) dbgprint.printf( 0, "Calculating remapping weights for FV->GLL\n" );
-                LinearRemapFVtoGLL( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, dataGLLNodesDest, dataGLLJacobian,
-                                    this->GetTargetAreas(), mapOptions.nPin, *this, nMonotoneType, fContinuous,
-                                    mapOptions.fNoConservation );
+                // Native port of LinearRemapFVtoGLL: exchanges ghost-piece integrals so the
+                // per-source-cell constraint is complete on every rank, and assembles continuous
+                // target rows across ranks (see LinearRemapFVtoGLL_MOAB).
+                LinearRemapFVtoGLL_MOAB( dataGLLNodesDest, dataGLLJacobian, this->GetTargetAreas(), mapOptions.nPin,
+                                         nMonotoneType, fContinuous, mapOptions.fNoConservation );
             }
         }
         else if( ( eInputType == DiscretizationType_PCLOUD ) || ( eOutputType == DiscretizationType_PCLOUD ) )
@@ -1441,12 +1443,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Generate the continuous Jacobian for input mesh
             bool fContinuousIn = ( eInputType == DiscretizationType_CGLL );
 
-            if( eInputType == DiscretizationType_CGLL )
-            {
-                GenerateUniqueJacobian( dataGLLNodesSrcCov, dataGLLJacobian, this->GetSourceAreas() );
-                MB_CHK_ERR( this->DumpGLLNodalAssembly( dataGLLNodesSrcCov, dataGLLJacobian ) );
-            }
-            else
+            if( eInputType != DiscretizationType_CGLL )
             {
                 GenerateDiscontinuousJacobian( dataGLLJacobian, this->GetSourceAreas() );
             }
@@ -1455,6 +1452,16 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             MB_CHK_ERR( this->SetDOFmapAssociation( eInputType, mapOptions.nPin,
                                                     ( eInputType == DiscretizationType_CGLL ), &dataGLLNodesSrcCov,
                                                     &dataGLLNodesSrc, eOutputType, mapOptions.nPout, false, nullptr ) );
+
+            if( eInputType == DiscretizationType_CGLL )
+            {
+                // Complete nodal areas on the coverage nodes (every element meeting at a node,
+                // from whichever rank holds it), not the partial sum over local coverage
+                // elements. Needs the DoF maps, hence after SetDOFmapAssociation.
+                MB_CHK_ERR( this->AssembleCoverageNodalAreas( dataGLLNodesSrcCov, dataGLLJacobian, dataGLLNodesSrc,
+                                                              dataGLLJacobianSrc, this->GetSourceAreas() ) );
+                MB_CHK_ERR( this->DumpGLLNodalAssembly( dataGLLNodesSrcCov, dataGLLJacobian ) );
+            }
 
             // Generate remap
             if( is_root ) dbgprint.printf( 0, "Calculating remap weights\n" );
@@ -1502,11 +1509,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Generate the continuous Jacobian for input mesh
             bool fContinuousIn = ( eInputType == DiscretizationType_CGLL );
 
-            if( eInputType == DiscretizationType_CGLL )
-            {
-                GenerateUniqueJacobian( dataGLLNodesSrcCov, dataGLLJacobianIn, this->GetSourceAreas() );
-            }
-            else
+            if( eInputType != DiscretizationType_CGLL )
             {
                 GenerateDiscontinuousJacobian( dataGLLJacobianIn, this->GetSourceAreas() );
             }
@@ -1528,6 +1531,12 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                                                     ( eInputType == DiscretizationType_CGLL ), &dataGLLNodesSrcCov,
                                                     &dataGLLNodesSrc, eOutputType, mapOptions.nPout,
                                                     ( eOutputType == DiscretizationType_CGLL ), &dataGLLNodesDest ) );
+
+            if( eInputType == DiscretizationType_CGLL )
+            {
+                MB_CHK_ERR( this->AssembleCoverageNodalAreas( dataGLLNodesSrcCov, dataGLLJacobianIn, dataGLLNodesSrc,
+                                                              dataGLLJacobianSrc, this->GetSourceAreas() ) );
+            }
 
             this->m_pdataGLLNodesIn  = &dataGLLNodesSrcCov;
             this->m_pdataGLLNodesOut = &dataGLLNodesDest;
@@ -1631,6 +1640,8 @@ int moab::TempestOnlineMap::IsConsistent( double dTolerance )
     int fConsistent = 0;
     for( unsigned i = 0; i < dRowSums.GetRows(); i++ )
     {
+        // A row assembled on another rank is legitimately empty here.
+        if( !m_rowOwned.empty() && i < m_rowOwned.size() && !m_rowOwned[i] ) continue;
         if( fabs( dRowSums[i] - 1.0 ) > dTolerance )
         {
             fConsistent++;
@@ -1657,140 +1668,93 @@ int moab::TempestOnlineMap::IsConservative( double dTolerance )
     return OfflineMap::IsConservative( dTolerance );
 
 #else
-    // return OfflineMap::IsConservative(dTolerance);
-
+    // Column sums of W(row, col) * A_target(row) reduced by GLOBAL DoF id, divided by the source
+    // DoF's area at the end. The area comes from any rank that has the column in its coverage
+    // (every holder carries the same corrected/assembled value); a rank can also hold columns
+    // that are not in its coverage -- they reached it inside an assembled neighbour row -- and
+    // supplies no area for those. Reducing by id rather than by local index is what makes both
+    // cases the same to the check.
     int ierr;
-    // Get map entries
-    DataArray1D< int > dataRows;
-    DataArray1D< int > dataCols;
+    const int rootProc = 0;
+    DataArray1D< int > dataRows, dataCols;
     DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
     const DataArray1D< double >& dTargetAreas = this->GetTargetAreas();
     const DataArray1D< double >& dSourceAreas = this->GetSourceAreas();
 
-    // Calculate column sums
-    std::vector< int > dColumnsUnique;
-    std::vector< double > dColumnSums;
-
-    int nColumns = m_mapRemap.GetColumns();
-    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
-    dColumnSums.resize( m_nTotDofs_SrcCov, 0.0 );
-    dColumnsUnique.resize( m_nTotDofs_SrcCov, -1 );
-
+    std::map< int, double > numer;   // colGID -> sum of W * A_target over local rows
+    std::map< int, double > area;    // colGID -> source area, where known locally
     for( unsigned i = 0; i < dataEntries.GetRows(); i++ )
     {
-        dColumnSums[dataCols[i]] += dataEntries[i] * dTargetAreas[dataRows[i]] / dSourceAreas[dataCols[i]];
-
-        assert( dataCols[i] < m_nTotDofs_SrcCov );
-
-        // GID for column DoFs: col_gdofmap[ col_ldofmap [ dataCols[i] ] ]
-        int colGID = this->GetColGlobalDoF( dataCols[i] );  // col_gdofmap[ col_ldofmap [ dataCols[i] ] ];
-        // int colGID = col_gdofmap[ col_ldofmap [ dataCols[i] ] ];
-        dColumnsUnique[dataCols[i]] = colGID;
-
-        // std::cout << "Column dataCols[i]=" << dataCols[i] << " with GID = " << colGID <<
-        // std::endl;
+        const int colGID = this->GetColGlobalDoF( dataCols[i] );
+        numer[colGID] += dataEntries[i] * dTargetAreas[dataRows[i]];
+        if( dataCols[i] < m_nTotDofs_SrcCov && (unsigned)dataCols[i] < dSourceAreas.GetRows() )
+            area[colGID] = dSourceAreas[dataCols[i]];
     }
-
-    int rootProc = 0;
-    std::vector< int > nElementsInProc;
-    const int nDATA = 3;
-    nElementsInProc.resize( size * nDATA );
-    int senddata[nDATA] = { nColumns, m_nTotDofs_SrcCov, m_nTotDofs_Src };
-    ierr = MPI_Gather( senddata, nDATA, MPI_INT, nElementsInProc.data(), nDATA, MPI_INT, rootProc, m_pcomm->comm() );
+    std::vector< int > ids;
+    std::vector< double > vals;  // 2 per id: numerator, area (-1 if unknown here)
+    for( const auto& kv : numer )
+    {
+        ids.push_back( kv.first );
+        vals.push_back( kv.second );
+        auto a = area.find( kv.first );
+        vals.push_back( a == area.end() ? -1.0 : a->second );
+    }
+    int nLocal = (int)ids.size();
+    std::vector< int > counts( size, 0 ), displs( size + 1, 0 );
+    ierr = MPI_Gather( &nLocal, 1, MPI_INT, counts.data(), 1, MPI_INT, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-
-    int nTotVals = 0, nTotColumns = 0; // nTotColumnsUnq = 0;
-    std::vector< int > dColumnIndices;
-    std::vector< double > dColumnSumsTotal;
-    std::vector< int > displs, rcount;
+    std::vector< int > allIds;
+    std::vector< double > allVals;
+    std::vector< int > vcounts( size, 0 ), vdispls( size + 1, 0 );
     if( rank == rootProc )
     {
-        displs.resize( size + 1, 0 );
-        rcount.resize( size, 0 );
-        int gsum = 0;
-        for( int ir = 0; ir < size; ++ir )
+        for( int r = 0; r < size; ++r )
         {
-            nTotVals += nElementsInProc[ir * nDATA];
-            nTotColumns += nElementsInProc[ir * nDATA + 1];
-            // nTotColumnsUnq += nElementsInProc[ir * nDATA + 2];
-
-            displs[ir] = gsum;
-            rcount[ir] = nElementsInProc[ir * nDATA + 1];
-            gsum += rcount[ir];
-
-            // printf( "%d: nTotColumns: %d, Displs: %d, rcount: %d, gsum = %d\n", ir, nTotColumns, displs[ir], rcount[ir], gsum );
+            displs[r + 1]  = displs[r] + counts[r];
+            vcounts[r]     = 2 * counts[r];
+            vdispls[r + 1] = vdispls[r] + vcounts[r];
         }
-
-        printf( "Total nnz: %d, global source elements = %d\n", nTotVals, gsum );
-
-        dColumnIndices.resize( nTotColumns, -1 );
-        dColumnSumsTotal.resize( nTotColumns, 0.0 );
-        // dColumnSourceAreas.resize ( nTotColumns, 0.0 );
+        allIds.resize( displs[size] );
+        allVals.resize( vdispls[size] );
     }
-
-    // Gather all ColumnSums to root process and accumulate
-    // We expect that the sums of all columns equate to 1.0 within user specified tolerance
-    // Need to do a gatherv here since different processes have different number of elements
-    // MPI_Reduce(&dColumnSums[0], &dColumnSumsTotal[0], m_mapRemap.GetColumns(), MPI_DOUBLE,
-    // MPI_SUM, 0, m_pcomm->comm());
-    // Use .data() rather than &vec[0] -- on non-root ranks dColumnIndices /
-    // dColumnSumsTotal are empty (only resized on root, see ~10 lines above),
-    // and &vec[0] indexing into an empty vector is undefined behavior. The
-    // .data() form returns nullptr for an empty vector, which MPI_Gatherv
-    // ignores since recvcount on non-root paths is effectively zero.
-    ierr = MPI_Gatherv( dColumnsUnique.data(), m_nTotDofs_SrcCov, MPI_INT, dColumnIndices.data(), rcount.data(),
-                        displs.data(), MPI_INT, rootProc, m_pcomm->comm() );
+    ierr = MPI_Gatherv( ids.data(), nLocal, MPI_INT, allIds.data(), counts.data(), displs.data(), MPI_INT, rootProc,
+                        m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-    ierr = MPI_Gatherv( dColumnSums.data(), m_nTotDofs_SrcCov, MPI_DOUBLE, dColumnSumsTotal.data(), rcount.data(),
-                        displs.data(), MPI_DOUBLE, rootProc, m_pcomm->comm() );
+    ierr = MPI_Gatherv( vals.data(), 2 * nLocal, MPI_DOUBLE, allVals.data(), vcounts.data(), vdispls.data(),
+                        MPI_DOUBLE, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-    // ierr = MPI_Gatherv ( &dSourceAreas[0], m_nTotDofs_SrcCov, MPI_DOUBLE, &dColumnSourceAreas[0],
-    // rcount.data(), displs.data(), MPI_DOUBLE, rootProc, m_pcomm->comm() ); if ( ierr !=
-    // MPI_SUCCESS ) return -1;
 
-    // Clean out unwanted arrays now
-    dColumnSums.clear();
-    dColumnsUnique.clear();
-
-    // Verify all column sums equal the input Jacobian
     int fConservative = 0;
     if( rank == rootProc )
     {
-        displs[size] = ( nTotColumns );
-        // std::vector<double> dColumnSumsOnRoot(nTotColumnsUnq, 0.0);
-        std::map< int, double > dColumnSumsOnRoot;
-        // std::map<int, double> dColumnSourceAreasOnRoot;
-        for( int ir = 0; ir < size; ir++ )
+        std::map< int, double > gnumer, garea;
+        for( size_t k = 0; k < allIds.size(); ++k )
         {
-            for( int ips = displs[ir]; ips < displs[ir + 1]; ips++ )
-            {
-                if( dColumnIndices[ips] < 0 ) continue;
-                // printf("%d, %d: dColumnIndices[ips]: %d\n", ir, ips, dColumnIndices[ips]);
-                // assert( dColumnIndices[ips] < nTotColumnsUnq );
-                dColumnSumsOnRoot[dColumnIndices[ips]] += dColumnSumsTotal[ips];  // / dColumnSourceAreas[ips];
-                // dColumnSourceAreasOnRoot[ dColumnIndices[ips] ] = dColumnSourceAreas[ips];
-                // dColumnSourceAreas[ dColumnIndices[ips] ]
-            }
+            gnumer[allIds[k]] += allVals[2 * k];
+            if( allVals[2 * k + 1] >= 0.0 ) garea[allIds[k]] = allVals[2 * k + 1];
         }
-
-        for( std::map< int, double >::iterator it = dColumnSumsOnRoot.begin(); it != dColumnSumsOnRoot.end(); ++it )
+        printf( "Total nnz: %lu, global source DoFs with entries = %lu\n", (unsigned long)dataEntries.GetRows(),
+                (unsigned long)gnumer.size() );
+        for( const auto& kv : gnumer )
         {
-            // if ( fabs ( it->second - dColumnSourceAreasOnRoot[it->first] ) > dTolerance )
-            if( fabs( it->second - 1.0 ) > dTolerance )
+            auto a = garea.find( kv.first );
+            if( a == garea.end() )
             {
                 fConservative++;
-                Announce( "TempestOnlineMap is not conservative in column "
-                          // "%i (%1.15e)", it->first, it->second );
-                          "%i (%1.15e)",
-                          it->first, it->second /* / dColumnSourceAreasOnRoot[it->first] */ );
+                Announce( "TempestOnlineMap: no rank supplied a source area for column %i", kv.first );
+                continue;
+            }
+            const double colsum = kv.second / a->second;
+            if( fabs( colsum - 1.0 ) > dTolerance )
+            {
+                fConservative++;
+                Announce( "TempestOnlineMap is not conservative in column %i (%1.15e)", kv.first, colsum );
             }
         }
     }
-
-    // TODO: Just do a broadcast from root instead of a reduction
     ierr = MPI_Bcast( &fConservative, 1, MPI_INT, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-
     return fConservative;
 #endif
 }

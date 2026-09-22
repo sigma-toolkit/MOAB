@@ -134,7 +134,7 @@ void test_directory_and_assembly()
 
     // Add the element terms in reverse element order to prove the result does not depend on the
     // order they were handed to the assembler.
-    GllRowAssembler asm1, asm2;
+    GllRowAssembler asm1, asm2, asm3;
     for( size_t i = 0; i < myelems.size(); ++i )
     {
         const int e = myelems[i];
@@ -148,22 +148,30 @@ void test_directory_and_assembly()
                 asm1.add_row( dof_of( e, s ), e + 1, col_of( e, c ), row_value( e, s, c ) );
                 asm2.add_row( dof_of( myelems[j], s ), myelems[j] + 1, col_of( myelems[j], NCOL - 1 - c ),
                               row_value( myelems[j], s, NCOL - 1 - c ) );
+                // the same term arriving as two overlap pieces of the same element: must be
+                // pre-summed (add_row_piece + flush_pieces), never dropped as a ghost duplicate
+                const double v = row_value( e, s, c );
+                asm3.add_row_piece( dof_of( e, s ), e + 1, col_of( e, c ), 0.25 * v );
+                asm3.add_row_piece( dof_of( e, s ), e + 1, col_of( e, c ), 0.75 * v );
             }
         }
     }
 
     std::vector< double > nodal1, nodal2;
-    std::map< int, std::vector< std::pair< int, double > > > rows1, rows2;
+    std::map< int, std::vector< std::pair< int, double > > > rows1, rows2, rows3;
+    asm3.flush_pieces();
 #ifdef MOAB_HAVE_MPI
     CHECK_ERR( asm1.assemble_nodal( dir, &pcomm, nodal1 ) );
     CHECK_ERR( asm2.assemble_nodal( dir, &pcomm, nodal2 ) );
     CHECK_ERR( asm1.assemble_rows( dir, &pcomm, rows1 ) );
     CHECK_ERR( asm2.assemble_rows( dir, &pcomm, rows2 ) );
+    CHECK_ERR( asm3.assemble_rows( dir, &pcomm, rows3 ) );
 #else
     CHECK_ERR( asm1.assemble_nodal( dir, nodal1 ) );
     CHECK_ERR( asm2.assemble_nodal( dir, nodal2 ) );
     CHECK_ERR( asm1.assemble_rows( dir, rows1 ) );
     CHECK_ERR( asm2.assemble_rows( dir, rows2 ) );
+    CHECK_ERR( asm3.assemble_rows( dir, rows3 ) );
 #endif
 
     // nodal: bitwise equal to the reference, on every rank holding the DoF, and independent of
@@ -193,6 +201,16 @@ void test_directory_and_assembly()
         CHECK( it2 != rows2.end() );
         for( size_t k = 0; k < got.size(); ++k )
             CHECK( got[k].second == it2->second[k].second );
+        // staged pieces: same column set, each entry equal to 0.25 v + 0.75 v (one rounding)
+        auto it3 = rows3.find( r.first );
+        CHECK( it3 != rows3.end() );
+        CHECK_EQUAL( (int)got.size(), (int)it3->second.size() );
+        for( size_t k = 0; k < got.size(); ++k )
+        {
+            CHECK_EQUAL( got[k].first, it3->second[k].first );
+            const double v = got[k].second;
+            CHECK( it3->second[k].second == 0.25 * v + 0.75 * v );
+        }
     }
     // every DoF owned exactly once across the ranks
     CHECK_EQUAL( (int)dir.num_owned(), nOwnedRows );

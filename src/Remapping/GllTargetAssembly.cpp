@@ -1,0 +1,300 @@
+/*
+ * GllTargetAssembly.cpp
+ *
+ *   The two pieces of machinery a GLL (spectral-element) *target* needs to give the same map
+ *   on any number of ranks as on one:
+ *
+ *   1. ExchangeGhostPiecePayload -- the FV->GLL and GLL->GLL kernels sample the TARGET basis at
+ *      the quadrature points of every overlap piece, so a piece whose target element lives on
+ *      another rank (a "ghost piece", vecTargetFaceIx < 0, present locally because
+ *      AugmentOverlapSet ships every piece of a source cell that straddles the partition
+ *      boundary) cannot be integrated locally. The per-source-cell consistency/conservation
+ *      correction sums over ALL pieces of the cell, so without the ghost pieces' integrals it is
+ *      incomplete on every rank that holds a straddling cell, and every weight touching that cell
+ *      differs from serial. Each rank integrates the pieces of its own targets and ships the
+ *      result to every other holder of the source cell; the receiver matches them to its ghost
+ *      pieces by (source GID, target GID, geometry key).
+ *
+ *   2. EmitAssembledGllRows -- direct-stiffness summation of the element-local rows onto
+ *      continuous-GLL nodes via GllRowAssembler, in ascending element GLOBAL_ID order, and
+ *      owner-only emission into the sparse matrix. Columns the owner has never seen (source DoFs
+ *      in a neighbour's coverage) are appended to the column DoF map.
+ */
+
+#include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/SharedDofDirectory.hpp"
+#include "moab/Remapping/GllRowAssembler.hpp"
+#include "moab/TupleList.hpp"
+#ifdef MOAB_HAVE_MPI
+#include "moab/gs.hpp"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <map>
+#include <tuple>
+
+namespace
+{
+// Canonical geometric key of an overlap polygon: its lexicographically smallest vertex. Two
+// pieces can share both parent GIDs (a source and a target cell meeting in two disjoint
+// polygons), and the intersection geometry is bitwise identical on every rank, so this
+// separates them identically everywhere.
+std::array< double, 3 > piece_geom_key( const Mesh& overlap, size_t ix )
+{
+    const Face& f = overlap.faces[ix];
+    std::array< double, 3 > best{ overlap.nodes[f[0]].x, overlap.nodes[f[0]].y, overlap.nodes[f[0]].z };
+    for( size_t k = 1; k < f.edges.size(); ++k )
+    {
+        const Node& n = overlap.nodes[f[k]];
+        std::array< double, 3 > c{ n.x, n.y, n.z };
+        if( c < best ) best = c;
+    }
+    return best;
+}
+}  // namespace
+
+moab::ErrorCode moab::TempestOnlineMap::ExchangeGhostPiecePayload( int L, std::vector< double >& payload )
+{
+    const size_t nPieces = m_meshOverlap->faces.size();
+    if( payload.size() != nPieces * (size_t)L )
+        MB_SET_ERR( MB_FAILURE, "payload has " << payload.size() << " values, expected " << nPieces * L );
+#ifndef MOAB_HAVE_MPI
+    return MB_SUCCESS;
+#else
+    if( !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
+
+    // Ghost pieces present locally; nothing to receive if there are none anywhere.
+    std::vector< size_t > ghost;
+    for( size_t i = 0; i < nPieces; ++i )
+        if( m_meshOverlap->vecTargetFaceIx[i] < 0 ) ghost.push_back( i );
+    int anyGhost = ghost.empty() ? 0 : 1, anyGhostGlobal = 0;
+    MPI_Allreduce( &anyGhost, &anyGhostGlobal, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+    if( !anyGhostGlobal ) return MB_SUCCESS;
+
+    // Parent GIDs of every piece, from the overlap entities' tags.
+    const std::vector< EntityHandle >& ovOrdered = m_remapper->GetMeshEntitiesOrdered( Remapper::OverlapMesh );
+    if( ovOrdered.size() != nPieces )
+        MB_SET_ERR( MB_FAILURE, "overlap mesh has " << nPieces << " faces but " << ovOrdered.size()
+                                                    << " ordered entities" );
+    Tag srcParentTag, tgtParentTag;
+    MB_CHK_ERR( m_interface->tag_get_handle( "SourceParent", srcParentTag ) );
+    MB_CHK_ERR( m_interface->tag_get_handle( "TargetParent", tgtParentTag ) );
+    std::vector< int > srcGID( nPieces ), tgtGID( nPieces );
+    if( nPieces )
+    {
+        MB_CHK_ERR( m_interface->tag_get_data( srcParentTag, ovOrdered.data(), nPieces, srcGID.data() ) );
+        MB_CHK_ERR( m_interface->tag_get_data( tgtParentTag, ovOrdered.data(), nPieces, tgtGID.data() ) );
+    }
+
+    // Which ranks hold each coverage source cell: a directory over the coverage GLOBAL_IDs.
+    const std::vector< EntityHandle >& covOrdered = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    std::vector< int > covGID( covOrdered.size() );
+    if( !covOrdered.empty() )
+        MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covOrdered.data(), covOrdered.size(),
+                                               covGID.data() ) );
+    SharedDofDirectory covDir;
+    MB_CHK_ERR( covDir.build( covGID, m_pcomm ) );
+    const std::vector< int >& covUnique = covDir.unique_gdofs();
+    auto cov_iu = [&]( int gid ) -> int {
+        auto it = std::lower_bound( covUnique.begin(), covUnique.end(), gid );
+        return ( it == covUnique.end() || *it != gid ) ? -1 : (int)( it - covUnique.begin() );
+    };
+
+    // Send each locally integrated piece of a shared source cell to every other holder.
+    const int rank = m_pcomm->rank();
+    TupleList tl;
+    tl.initialize( 3, 0, 0, 3 + L, 64 );  // to_proc, srcGID, tgtGID | key(3), payload(L)
+    tl.enableWriteAccess();
+    for( size_t i = 0; i < nPieces; ++i )
+    {
+        if( m_meshOverlap->vecTargetFaceIx[i] < 0 ) continue;
+        const int iu = cov_iu( srcGID[i] );
+        if( iu < 0 || !covDir.is_shared( iu ) ) continue;
+        const std::array< double, 3 > key = piece_geom_key( *m_meshOverlap, i );
+        const int* sh                     = covDir.sharers( iu );
+        for( int k = 0; k < covDir.num_sharers( iu ); ++k )
+        {
+            if( sh[k] == rank ) continue;
+            if( tl.get_n() == tl.get_max() )
+                tl.resize( std::max< unsigned >( tl.get_max() + 64, 3 * tl.get_max() / 2 ) );
+            const unsigned n     = tl.get_n();
+            tl.vi_wr[3 * n]      = sh[k];
+            tl.vi_wr[3 * n + 1]  = srcGID[i];
+            tl.vi_wr[3 * n + 2]  = tgtGID[i];
+            double* r            = &tl.vr_wr[( 3 + L ) * n];
+            r[0]                 = key[0];
+            r[1]                 = key[1];
+            r[2]                 = key[2];
+            for( int l = 0; l < L; ++l ) r[3 + l] = payload[i * L + l];
+            tl.inc_n();
+        }
+    }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+
+    // Match what arrived to the local ghost pieces.
+    typedef std::tuple< int, int, double, double, double > PieceKey;
+    std::map< PieceKey, size_t > ghostOf;
+    for( size_t g : ghost )
+    {
+        const std::array< double, 3 > key = piece_geom_key( *m_meshOverlap, g );
+        ghostOf[PieceKey( srcGID[g], tgtGID[g], key[0], key[1], key[2] )] = g;
+    }
+    std::vector< char > filled( nPieces, 0 );
+    for( unsigned i = 0; i < tl.get_n(); ++i )
+    {
+        const double* r = &tl.vr_rd[( 3 + L ) * i];
+        auto it = ghostOf.find( PieceKey( tl.vi_rd[3 * i + 1], tl.vi_rd[3 * i + 2], r[0], r[1], r[2] ) );
+        // A holder of the source cell with no ghost piece for it (the cell is in its coverage
+        // box but meets none of its targets, or the piece is not the ghost of anything here)
+        // has nothing to fill; drop the tuple.
+        if( it == ghostOf.end() ) continue;
+        for( int l = 0; l < L; ++l ) payload[it->second * L + l] = r[3 + l];
+        filled[it->second] = 1;
+    }
+    for( size_t g : ghost )
+        if( !filled[g] )
+            MB_SET_ERR( MB_FAILURE, "ghost overlap piece (source " << srcGID[g] << ", target " << tgtGID[g]
+                                                                   << ") received no integrals from its target's "
+                                                                      "owner; the per-source-cell correction "
+                                                                      "would be incomplete" );
+    return MB_SUCCESS;
+#endif
+}
+
+moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& asmb,
+                                                              const std::vector< unsigned >& rowGdofOfLocal )
+{
+    asmb.flush_pieces();
+
+    // Directory over this rank's row DoFs (0-based global ids), as the row map lists them.
+    std::vector< int > rowGdofs;
+    rowGdofs.reserve( rowGdofOfLocal.size() );
+    for( unsigned g : rowGdofOfLocal )
+        if( g != UINT_MAX ) rowGdofs.push_back( (int)g );
+    SharedDofDirectory dir;
+    std::vector< double > nodal;
+    std::map< int, std::vector< std::pair< int, double > > > rows;
+#ifdef MOAB_HAVE_MPI
+    MB_CHK_ERR( dir.build( rowGdofs, m_pcomm ) );
+    MB_CHK_ERR( asmb.assemble_nodal( dir, m_pcomm, nodal ) );
+    MB_CHK_ERR( asmb.assemble_rows( dir, m_pcomm, rows ) );
+#else
+    MB_CHK_ERR( dir.build( rowGdofs ) );
+    MB_CHK_ERR( asmb.assemble_nodal( dir, nodal ) );
+    MB_CHK_ERR( asmb.assemble_rows( dir, rows ) );
+#endif
+    const std::vector< int >& uniq = dir.unique_gdofs();
+
+    // gdof -> local row index; gdof -> local column index (extended for columns first seen here)
+    std::map< int, int > localRowOf, localColOf;
+    for( size_t i = 0; i < rowGdofOfLocal.size(); ++i )
+        if( rowGdofOfLocal[i] != UINT_MAX ) localRowOf[(int)rowGdofOfLocal[i]] = (int)i;
+    for( size_t j = 0; j < col_gdofmap.size(); ++j )
+        if( col_gdofmap[j] != UINT_MAX ) localColOf.emplace( (int)col_gdofmap[j], (int)j );
+
+    m_rowOwned.assign( rowGdofOfLocal.size(), 0 );
+    SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+    for( const auto& kv : rows )
+    {
+        const int gdof = kv.first;
+        auto iu        = std::lower_bound( uniq.begin(), uniq.end(), gdof );
+        if( iu == uniq.end() || *iu != gdof ) MB_SET_ERR( MB_FAILURE, "assembled row " << gdof << " is not a local DoF" );
+        const double J = nodal[iu - uniq.begin()];
+        auto lr        = localRowOf.find( gdof );
+        if( lr == localRowOf.end() ) MB_SET_ERR( MB_FAILURE, "assembled row " << gdof << " has no local index" );
+        m_rowOwned[lr->second] = 1;
+        for( const auto& cv : kv.second )
+        {
+            auto lc = localColOf.find( cv.first );
+            if( lc == localColOf.end() )
+            {
+                // A source DoF this rank never had in coverage: it reached us inside a
+                // neighbour's element row. Give it a column index of its own.
+                col_gdofmap.push_back( (unsigned)cv.first );
+                col_dtoc_dofmap.push_back( -1 );
+                lc = localColOf.emplace( cv.first, (int)col_gdofmap.size() - 1 ).first;
+            }
+            smatMap( lr->second, lc->second ) = cv.second / J;
+        }
+    }
+    return MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::AssembleCoverageNodalAreas( const DataArray3D< int >& dataGLLNodesCov,
+                                                                    const DataArray3D< double >& dataGLLJacobianCov,
+                                                                    const DataArray3D< int >& dataGLLNodesOwned,
+                                                                    const DataArray3D< double >& dataGLLJacobianOwned,
+                                                                    DataArray1D< double >& covNodalArea )
+{
+    // The coverage set of a rank need not contain every element meeting at one of its nodes;
+    // the owned set of *some* rank does, for every element. Feeding both -- the coverage copy
+    // and the owned copy of an element carry the same GLOBAL_ID and bitwise the same J_e, and
+    // the assembler counts a replicated element once -- makes the sum complete on every holder.
+    const int nP     = dataGLLNodesCov.GetRows();
+    const int nCov   = dataGLLNodesCov.GetSubColumns();
+    const int nOwned = dataGLLNodesOwned.GetSubColumns();
+
+    auto gids_of = [&]( Remapper::IntersectionContext ctx, int n, std::vector< int >& out ) -> ErrorCode {
+        const std::vector< EntityHandle >& ents = m_remapper->GetMeshEntitiesOrdered( ctx );
+        if( (int)ents.size() != n )
+            MB_SET_ERR( MB_FAILURE, "context has " << n << " faces but " << ents.size() << " ordered entities" );
+        out.assign( n, -1 );
+        if( n ) MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), ents.data(), n, out.data() ) );
+        return MB_SUCCESS;
+    };
+    std::vector< int > covGid, ownGid;
+    MB_CHK_ERR( gids_of( Remapper::CoveringMesh, nCov, covGid ) );
+    MB_CHK_ERR( gids_of( Remapper::SourceMesh, nOwned, ownGid ) );
+
+    // local unique coverage DoF -> global DoF (col_gdofmap), and the owned side (srccol_gdofmap)
+    int nCovDofs = 0;
+    for( int p = 0; p < nP; p++ )
+        for( int q = 0; q < nP; q++ )
+            for( int j = 0; j < nCov; j++ ) nCovDofs = std::max( nCovDofs, dataGLLNodesCov[p][q][j] );
+    std::vector< int > gdofs;
+    gdofs.reserve( nCovDofs );
+    for( int l = 0; l < nCovDofs; l++ )
+    {
+        if( (size_t)l >= col_gdofmap.size() || col_gdofmap[l] == UINT_MAX )
+            MB_SET_ERR( MB_FAILURE, "coverage GLL DoF " << l << " has no global id" );
+        gdofs.push_back( (int)col_gdofmap[l] );
+    }
+    GllRowAssembler asmb;
+    for( int j = 0; j < nCov; j++ )
+        for( int p = 0; p < nP; p++ )
+            for( int q = 0; q < nP; q++ )
+                asmb.add_nodal( gdofs[dataGLLNodesCov[p][q][j] - 1], covGid[j], dataGLLJacobianCov[p][q][j] );
+    for( int j = 0; j < nOwned; j++ )
+        for( int p = 0; p < nP; p++ )
+            for( int q = 0; q < nP; q++ )
+            {
+                const int l = dataGLLNodesOwned[p][q][j] - 1;
+                if( (size_t)l >= srccol_gdofmap.size() || srccol_gdofmap[l] == UINT_MAX )
+                    MB_SET_ERR( MB_FAILURE, "owned GLL DoF " << l << " has no global id" );
+                asmb.add_nodal( (int)srccol_gdofmap[l], ownGid[j], dataGLLJacobianOwned[p][q][j] );
+            }
+    // the directory must know every id a term refers to
+    std::vector< int > allGdofs( gdofs );
+    for( unsigned g : srccol_gdofmap )
+        if( g != UINT_MAX ) allGdofs.push_back( (int)g );
+
+    SharedDofDirectory dir;
+    std::vector< double > assembled;
+#ifdef MOAB_HAVE_MPI
+    MB_CHK_ERR( dir.build( allGdofs, m_pcomm ) );
+    MB_CHK_ERR( asmb.assemble_nodal( dir, m_pcomm, assembled ) );
+#else
+    MB_CHK_ERR( dir.build( allGdofs ) );
+    MB_CHK_ERR( asmb.assemble_nodal( dir, assembled ) );
+#endif
+    const std::vector< int >& uniq = dir.unique_gdofs();
+    covNodalArea.Allocate( nCovDofs );
+    for( int l = 0; l < nCovDofs; l++ )
+    {
+        auto it = std::lower_bound( uniq.begin(), uniq.end(), gdofs[l] );
+        if( it == uniq.end() || *it != gdofs[l] ) MB_SET_ERR( MB_FAILURE, "coverage DoF missing from directory" );
+        covNodalArea[l] = assembled[it - uniq.begin()];
+    }
+    return MB_SUCCESS;
+}

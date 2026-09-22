@@ -54,6 +54,7 @@ class Mesh;
 
 namespace moab
 {
+class GllRowAssembler;
 
 ///	<summary>
 ///		An offline map between two Meshes.
@@ -340,6 +341,50 @@ class TempestOnlineMap : public OfflineMap
                                         const DataArray3D< double >& dataGLLJacobian,
                                         const std::vector< unsigned >& gdofmap,
                                         DataArray1D< double >& nodalArea );
+
+    /// How rows of a continuous-GLL target are put together across ranks. Exchange: element
+    /// rows are shipped to the DoF owner and summed in ascending element GLOBAL_ID order
+    /// (GllRowAssembler); the owner alone emits the row. Legacy: every rank emits its partial
+    /// rows and the writer sees duplicates -- kept for A/B comparison and for the online iMOAB
+    /// apply, which still expects every rank to hold its own rows.
+    enum class GllRowAssembly
+    {
+        Legacy,
+        Exchange
+    };
+    void SetGllRowAssembly( GllRowAssembly m )
+    {
+        m_gllAssembly = m;
+    }
+    GllRowAssembly GetGllRowAssembly() const
+    {
+        return m_gllAssembly;
+    }
+
+    /**
+     * @brief Fill the per-piece payload of every ghost overlap piece (vecTargetFaceIx < 0) with
+     *        the values its target's owner computed. payload has L doubles per overlap face;
+     *        entries of local pieces are read, entries of ghost pieces are written.
+     */
+    moab::ErrorCode ExchangeGhostPiecePayload( int L, std::vector< double >& payload );
+
+    /**
+     * @brief Assemble the staged element rows (add_row_piece / add_nodal) onto the row DoFs
+     *        listed in rowGdofOfLocal, normalise by the assembled nodal value, and emit the rows
+     *        this rank owns into the sparse matrix. Sets m_rowOwned.
+     */
+    moab::ErrorCode EmitAssembledGllRows( GllRowAssembler& asmb, const std::vector< unsigned >& rowGdofOfLocal );
+
+    /**
+     * @brief Complete nodal areas of the coverage source DoFs of a continuous-GLL source: the
+     *        direct-stiffness sum over every element meeting at each node, fed from the coverage
+     *        and the owned element sets of all ranks. Indexed like dataGLLNodesCov's local DoFs.
+     */
+    moab::ErrorCode AssembleCoverageNodalAreas( const DataArray3D< int >& dataGLLNodesCov,
+                                                const DataArray3D< double >& dataGLLJacobianCov,
+                                                const DataArray3D< int >& dataGLLNodesOwned,
+                                                const DataArray3D< double >& dataGLLJacobianOwned,
+                                                DataArray1D< double >& covNodalArea );
 
     moab::ErrorCode SetDOFmapAssociation( DiscretizationType srcType,
                                           int srcOrder,
@@ -634,6 +679,10 @@ class TempestOnlineMap : public OfflineMap
 
     // make it int, because it can be -1 in new logic
     std::vector< int > row_dtoc_dofmap, col_dtoc_dofmap, srccol_dtoc_dofmap;
+    /// Per local row DoF: 1 if this rank owns the row (emits it). Empty means every row is
+    /// owned, which is the case for every target that is not assembled across ranks.
+    std::vector< char > m_rowOwned;
+    GllRowAssembly m_gllAssembly = GllRowAssembly::Legacy;
 
     std::map< int, int > rowMap, colMap;
     int m_input_order, m_output_order;

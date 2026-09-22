@@ -66,6 +66,23 @@ class GllRowAssembler
     }
 
     /// Element-local row entry (un-normalised numerator R_e(s,t; c)).
+    /**
+     * @brief Stage one overlap piece's contribution to a matrix entry of element egid.
+     *
+     * A target element meets several source cells, and pieces of the same element can hit
+     * the same (row, column) when the source is continuous. Those must be summed into ONE
+     * term per element before assembly, because assemble_*() treats a repeated element id as a
+     * ghost copy and drops it. flush_pieces() does that pre-sum, in the order the pieces were
+     * staged -- overlap order, which is canonical -- so the pre-sum is decomposition-independent.
+     */
+    void add_row_piece( int gdof, int egid, int colgdof, double val )
+    {
+        m_staged.push_back( { gdof, egid, colgdof, val } );
+    }
+
+    /// Pre-sum staged pieces per (element, row, column) and add them as row terms.
+    void flush_pieces();
+
     void add_row( int gdof, int egid, int colgdof, double val )
     {
         m_rows.push_back( { gdof, egid, colgdof, val } );
@@ -75,6 +92,7 @@ class GllRowAssembler
     {
         m_nodal.clear();
         m_rows.clear();
+        m_staged.clear();
     }
 
     /**
@@ -130,6 +148,7 @@ class GllRowAssembler
   private:
     std::vector< NodalTerm > m_nodal;
     std::vector< RowTerm > m_rows;
+    std::vector< RowTerm > m_staged;
 };
 
 }  // namespace moab
