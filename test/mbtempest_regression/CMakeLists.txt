@@ -1752,6 +1752,118 @@ add_convergence_test(NAME mbtempest_conv_cgll_fv_vs_cgll_cgll
   DEPENDS "mbtempest_se_convert_cs30_o4;mbtempest_se_convert_cs25_o4")
 
 # ==============================================================================
+# Category 11: Bit-for-bit parity with native TempestRemap (opt-in)
+# ==============================================================================
+#
+# The sanity check on the serial algorithms: mbtempest computes the overlap, writes it in
+# TempestRemap's Exodus layout (-i <file>.g), and GenerateOfflineMap is run on THAT overlap with
+# the same source/target .g meshes, so the two kernels see identical inputs; the maps are then
+# compared at tolerance 0 -- weights and area_a/area_b (-A). frac and the coordinate arrays are
+# not compared: native writes exact grid coordinates for rectilinear meshes and keeps the
+# degenerate pole quads mbtempest stores as triangles.
+#
+# This is only meaningful when GenerateOfflineMap and libMOAB were produced by the same
+# compiler at the same optimisation level and with the same floating-point flags: in
+# particular MOAB_STRICT_FP_TRAPS must be OFF (its -ftrapping-math suppresses FMA contraction
+# in some loops and moves ~20% of the weights by an ulp). Hence off by default.
+#
+# Mesh pairs are chosen so the overlap has no node pairs closer than TempestRemap's node-merge
+# tolerance (1e-12): its reader merges such nodes, which changes a few polygons and would make
+# the comparison a test of the reader rather than of the kernels. ne30->rll90 has 256 such
+# pairs at the cube corners and is deliberately absent; rll90->ne25 and ne30->ne25 have none.
+option(MOAB_MBTEMPEST_NATIVE_PARITY
+  "Compare mbtempest maps bit-for-bit against GenerateOfflineMap on the same overlap" OFF)
+if(MOAB_MBTEMPEST_NATIVE_PARITY)
+  find_program(TEMPESTREMAP_GENERATEOFFLINEMAP GenerateOfflineMap
+    HINTS ${TEMPESTREMAP_DIR}/bin ${TEMPESTREMAP_DIR}/../bin
+    DOC "TempestRemap's GenerateOfflineMap, built with the same compiler and FP flags as MOAB")
+  if(NOT TEMPESTREMAP_GENERATEOFFLINEMAP)
+    message(WARNING "MOAB_MBTEMPEST_NATIVE_PARITY is ON but GenerateOfflineMap was not found under "
+                    "${TEMPESTREMAP_DIR}/bin; set TEMPESTREMAP_GENERATEOFFLINEMAP. No parity tests registered.")
+  endif()
+  if(MOAB_STRICT_FP_TRAPS)
+    message(WARNING "MOAB_MBTEMPEST_NATIVE_PARITY with MOAB_STRICT_FP_TRAPS=ON: the parity tests will "
+                    "fail by an ulp in some weights (-ftrapping-math changes the FP code generation).")
+  endif()
+endif()
+
+# native GenerateOfflineMap reads Exodus; rll90.g is the same grid mbtempest -t 1 writes to h5m
+if(MOAB_MBTEMPEST_NATIVE_PARITY AND TEMPESTREMAP_GENERATEOFFLINEMAP)
+  add_mbtempest_test(NAME mbtempest_parity_gen_rll90_g
+    ARGS -t 1 -r 90 -f rll90.g
+    LABELS "mbtempest_gen;mbtempest_parity")
+endif()
+
+# add_native_parity_case(CASE <name> SOURCE <mesh.h5m> SOURCE_G <mesh.g> TARGET <mesh.h5m>
+#   TARGET_G <mesh.g> IN_TYPE <fv|cgll|dgll> IN_NP <n> OUT_TYPE <..> OUT_NP <n>
+#   [ARGS <extra mbtempest args>] [DEPENDS <tests>] [LABELS <labels>])
+macro(add_native_parity_case)
+  cmake_parse_arguments(NP "" "CASE;SOURCE;SOURCE_G;TARGET;TARGET_G;IN_TYPE;IN_NP;OUT_TYPE;OUT_NP" "ARGS;DEPENDS;LABELS" ${ARGN})
+  if(MOAB_MBTEMPEST_NATIVE_PARITY AND TEMPESTREMAP_GENERATEOFFLINEMAP)
+    set(_np_ov  ov_parity_${NP_CASE}.g)
+    set(_np_mb  map_parity_mb_${NP_CASE}.nc)
+    set(_np_nat map_parity_native_${NP_CASE}.nc)
+    add_mbtempest_test(NAME mbtempest_parity_mb_${NP_CASE}
+      ARGS -t 5 -l ${NP_SOURCE} -l ${NP_TARGET} -i ${_np_ov} -w
+           -m ${NP_IN_TYPE} -m ${NP_OUT_TYPE} -o ${NP_IN_NP} -o ${NP_OUT_NP} ${NP_ARGS} -f ${_np_mb}
+      LABELS "mbtempest_parity;${NP_LABELS}"
+      DEPENDS "${NP_DEPENDS}")
+    _mbt_claim_output(mbtempest_parity_mb_${NP_CASE} ${_np_ov})
+    add_test(NAME mbtempest_parity_native_${NP_CASE}
+      COMMAND ${TEMPESTREMAP_GENERATEOFFLINEMAP} --in_mesh ${NP_SOURCE_G} --out_mesh ${NP_TARGET_G}
+              --ov_mesh ${_np_ov} --in_type ${NP_IN_TYPE} --in_np ${NP_IN_NP}
+              --out_type ${NP_OUT_TYPE} --out_np ${NP_OUT_NP} --out_map ${_np_nat}
+      WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+    set_tests_properties(mbtempest_parity_native_${NP_CASE} PROPERTIES
+      LABELS "mbtempest;mbtempest_parity;${NP_LABELS}" TIMEOUT 600
+      DEPENDS "mbtempest_parity_mb_${NP_CASE}")
+    _mbt_link_deps(mbtempest_parity_native_${NP_CASE} "mbtempest_parity_mb_${NP_CASE}")
+    _mbt_claim_output(mbtempest_parity_native_${NP_CASE} ${_np_nat})
+    add_test(NAME mbtempest_parity_compare_${NP_CASE}
+      COMMAND ${MBCMPMAPS_EXE} -i ${MBTEMPEST_TEST_DIR}/${_np_nat} -j ${MBTEMPEST_TEST_DIR}/${_np_mb} -t 0.0 -A
+      WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+    set_tests_properties(mbtempest_parity_compare_${NP_CASE} PROPERTIES
+      LABELS "mbtempest;mbtempest_parity;mbtempest_verify;${NP_LABELS}" TIMEOUT 120
+      DEPENDS "mbtempest_parity_native_${NP_CASE}")
+    _mbt_link_deps(mbtempest_parity_compare_${NP_CASE} "mbtempest_parity_native_${NP_CASE}")
+  endif()
+endmacro()
+
+set(_np_se "mbtempest_se_convert_cs30_o4;mbtempest_se_convert_cs25_o4")
+set(_np_se2 "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs25_o2")
+# SE -> SE, both orders, all four continuity pairings
+add_native_parity_case(CASE cgll_cgll_o4_o4 SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE cgll IN_NP 4 OUT_TYPE cgll OUT_NP 4 ARGS -g GLOBAL_DOFS -g GLOBAL_DOFS DEPENDS ${_np_se} LABELS "mbtempest_se")
+add_native_parity_case(CASE dgll_dgll_o4_o4 SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE dgll IN_NP 4 OUT_TYPE dgll OUT_NP 4 ARGS -g DGLOBAL_DOFS -g DGLOBAL_DOFS DEPENDS ${_np_se} LABELS "mbtempest_se;mbtempest_dgll")
+add_native_parity_case(CASE dgll_cgll_o4_o4 SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE dgll IN_NP 4 OUT_TYPE cgll OUT_NP 4 ARGS -g DGLOBAL_DOFS -g GLOBAL_DOFS DEPENDS ${_np_se} LABELS "mbtempest_se;mbtempest_dgll")
+add_native_parity_case(CASE cgll_dgll_o4_o4 SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE cgll IN_NP 4 OUT_TYPE dgll OUT_NP 4 ARGS -g GLOBAL_DOFS -g DGLOBAL_DOFS DEPENDS ${_np_se} LABELS "mbtempest_se;mbtempest_dgll")
+add_native_parity_case(CASE cgll_cgll_o2_o2 SOURCE ne30_se_o2.h5m SOURCE_G ne30_se.g TARGET ne25_se_o2.h5m TARGET_G ne25_se.g
+  IN_TYPE cgll IN_NP 2 OUT_TYPE cgll OUT_NP 2 ARGS -g GLOBAL_DOFS -g GLOBAL_DOFS DEPENDS ${_np_se2} LABELS "mbtempest_se")
+add_native_parity_case(CASE dgll_dgll_o2_o2 SOURCE ne30_se_o2.h5m SOURCE_G ne30_se.g TARGET ne25_se_o2.h5m TARGET_G ne25_se.g
+  IN_TYPE dgll IN_NP 2 OUT_TYPE dgll OUT_NP 2 ARGS -g DGLOBAL_DOFS -g DGLOBAL_DOFS DEPENDS ${_np_se2} LABELS "mbtempest_se;mbtempest_dgll")
+# SE -> FV and FV -> SE
+add_native_parity_case(CASE cgll_fv_o4_o1 SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE cgll IN_NP 4 OUT_TYPE fv OUT_NP 1 ARGS -g GLOBAL_DOFS -g GLOBAL_ID DEPENDS ${_np_se} LABELS "mbtempest_se")
+add_native_parity_case(CASE dgll_fv_o4_o1 SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE dgll IN_NP 4 OUT_TYPE fv OUT_NP 1 ARGS -g DGLOBAL_DOFS -g GLOBAL_ID DEPENDS ${_np_se} LABELS "mbtempest_se;mbtempest_dgll")
+add_native_parity_case(CASE fv_cgll_o1_o4 SOURCE rll90.h5m SOURCE_G rll90.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE fv IN_NP 1 OUT_TYPE cgll OUT_NP 4 ARGS -g GLOBAL_ID -g GLOBAL_DOFS
+  DEPENDS "mbtempest_parity_gen_rll90_g;mbtempest_se_convert_cs25_o4" LABELS "mbtempest_se")
+add_native_parity_case(CASE fv_dgll_o1_o4 SOURCE rll90.h5m SOURCE_G rll90.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE fv IN_NP 1 OUT_TYPE dgll OUT_NP 4 ARGS -g GLOBAL_ID -g DGLOBAL_DOFS
+  DEPENDS "mbtempest_parity_gen_rll90_g;mbtempest_se_convert_cs25_o4" LABELS "mbtempest_se;mbtempest_dgll")
+# FV -> FV at orders 1-3 (the FV meshes are the SE element meshes, used as finite volumes)
+foreach(_np_o 1 2 3)
+  add_native_parity_case(CASE fv_fv_o${_np_o} SOURCE ne30_se_o4.h5m SOURCE_G ne30_se.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+    IN_TYPE fv IN_NP ${_np_o} OUT_TYPE fv OUT_NP ${_np_o} DEPENDS ${_np_se})
+endforeach()
+add_native_parity_case(CASE fv_fv_o1_rll SOURCE rll90.h5m SOURCE_G rll90.g TARGET ne25_se_o4.h5m TARGET_G ne25_se.g
+  IN_TYPE fv IN_NP 1 OUT_TYPE fv OUT_NP 1 DEPENDS "mbtempest_parity_gen_rll90_g;mbtempest_se_convert_cs25_o4")
+
+# ==============================================================================
 # Summary
 # ==============================================================================
 #
