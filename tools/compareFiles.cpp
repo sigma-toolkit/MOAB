@@ -49,6 +49,12 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "tagname,n", "tag to compare (compare all tags if not specified)", &tag_name );
     opts.addOpt< int >( "dimension,d", "topological dimension of entities to compare", &dim );
     opts.addOpt< std::string >( "outfile,o", "output file with differences", &outfile );
+    int expect_parts = -1;
+    opts.addOpt< int >( "parts,p",
+                        "require file 2 to carry exactly this many PARALLEL_PARTITION sets, each non-empty; "
+                        "exit with status 4 otherwise (a file with fewer parts than the ranks reading it leaves "
+                        "ranks with no partition, and the parallel reader crashes on them)",
+                        &expect_parts );
     bool check_coords = false;
     opts.addOpt< void >( "check_coords,c",
                          "compare the vertex coordinates of every element matched by GLOBAL_ID, in connectivity "
@@ -139,6 +145,38 @@ int main( int argc, char* argv[] )
         std::cout << "cannot compare tags, because number of entities is different:" << ents.size() << " "
                   << ents2.size() << "\n";
         exit( 1 );
+    }
+
+    if( expect_parts >= 0 )
+    {
+        Tag ptag;
+        Range psets;
+        int nparts = 0, nempty = 0;
+        if( MB_SUCCESS == mb2->tag_get_handle( "PARALLEL_PARTITION", ptag ) )
+        {
+            mb2->get_entities_by_type_and_tag( 0, MBENTITYSET, &ptag, nullptr, 1, psets );
+            nparts = (int)psets.size();
+            for( Range::iterator it = psets.begin(); it != psets.end(); ++it )
+            {
+                int n = 0;
+                mb2->get_number_entities_by_dimension( *it, 2, n );
+                if( n == 0 ) nempty++;
+            }
+        }
+        std::cout << "file 2 partition sets: " << nparts << " (expected " << expect_parts << "), empty: " << nempty
+                  << "\n";
+        if( nparts != expect_parts || nempty )
+        {
+            delete mb;
+            delete mb2;
+            return 4;
+        }
+        if( !check_coords )
+        {
+            delete mb;
+            delete mb2;
+            return 0;
+        }
     }
 
     if( check_coords )
