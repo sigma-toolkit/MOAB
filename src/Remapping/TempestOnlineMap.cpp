@@ -189,15 +189,17 @@ moab::ErrorCode moab::TempestOnlineMap::DumpGLLNodalAssembly( const DataArray3D<
     const char* dumpfile = getenv( "MBTEMPEST_DUMP_GLL_ASSEMBLY" );
     if( !dumpfile ) return moab::MB_SUCCESS;
 
+    // dataGLLNodes[i][j][k]: (i, j) the local GLL slot, k the element (Tempest face index)
     const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
-    const size_t nel = std::min( covH.size(), (size_t)dataGLLNodes.GetRows() );
+    const size_t nel = std::min( covH.size(), (size_t)dataGLLNodes.GetSubColumns() );
+    const int nP     = dataGLLNodes.GetRows();
     std::vector< int > covGID( nel, -1 );
     if( nel ) MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covH.data(), nel, covGID.data() ) );
 
     // GLOBAL_DOFS of each element's nodes, so a dof can be named the same way on every rank.
     // m_dofTagSrc is the handle SetDOFmapTags already resolved for the source DoF tag; it
     // carries np*np values per element, in the same (j, k) order as dataGLLNodes.
-    const int np2 = dataGLLNodes.GetColumns() * dataGLLNodes.GetSubColumns();
+    const int np2 = nP * nP;
     std::vector< int > gds;
     if( m_dofTagSrc && nel )
     {
@@ -210,30 +212,30 @@ moab::ErrorCode moab::TempestOnlineMap::DumpGLLNodalAssembly( const DataArray3D<
         }
     }
 
-    // term list per local dof, in the order GenerateUniqueJacobian adds them
-    std::map< int, std::vector< std::pair< int, double > > > terms;
+    // term list per local dof, in the order GenerateUniqueJacobian adds them: slot (i, j)
+    // outer, element k inner. Each term is written as <element GID>@<slot>:<J>.
+    std::map< int, std::vector< std::pair< std::pair< int, int >, double > > > terms;
     std::map< int, int > gdofOf;
-    for( size_t i = 0; i < nel; i++ )
-        for( int j = 0; j < dataGLLNodes.GetColumns(); j++ )
-            for( int k = 0; k < dataGLLNodes.GetSubColumns(); k++ )
+    for( int i = 0; i < nP; i++ )
+        for( int j = 0; j < nP; j++ )
+            for( size_t k = 0; k < nel; k++ )
             {
                 const int dof = dataGLLNodes[i][j][k] - 1;
-                terms[dof].push_back( std::make_pair( covGID[i], dataGLLJacobian[i][j][k] ) );
-                if( !gds.empty() )
-                    gdofOf[dof] = gds[i * np2 + j * dataGLLNodes.GetSubColumns() + k];
+                terms[dof].push_back( std::make_pair( std::make_pair( covGID[k], i * nP + j ), dataGLLJacobian[i][j][k] ) );
+                if( !gds.empty() ) gdofOf[dof] = gds[k * np2 + i * nP + j];
             }
 
     std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
     ofs.precision( 17 );
-    for( std::map< int, std::vector< std::pair< int, double > > >::const_iterator it = terms.begin();
-         it != terms.end(); ++it )
+    for( auto it = terms.begin(); it != terms.end(); ++it )
     {
         std::map< int, int >::const_iterator g = gdofOf.find( it->first );
         ofs << ( g != gdofOf.end() ? g->second : it->first + 1 ) << " " << it->second.size();
         double sum = 0.0;
         for( size_t t = 0; t < it->second.size(); t++ )
         {
-            ofs << " " << it->second[t].first << ":" << std::scientific << it->second[t].second;
+            ofs << " " << it->second[t].first.first << "@" << it->second[t].first.second << ":" << std::scientific
+                << it->second[t].second;
             sum += it->second[t].second;
         }
         ofs << " = " << std::scientific << sum << "\n";
@@ -815,6 +817,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
 
         // set all required input params
         m_bConserved  = !mapOptions.fNoConservation;
+        m_bNoBubble   = mapOptions.fNoBubble;
         m_eInputType  = eInputType;
         m_eOutputType = eOutputType;
 
@@ -1551,6 +1554,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
 
             if( eInputType == DiscretizationType_CGLL )
             {
+                MB_CHK_ERR( this->DumpGLLNodalAssembly( dataGLLNodesSrcCov, dataGLLJacobianIn ) );
                 MB_CHK_ERR( this->AssembleCoverageNodalAreas( dataGLLNodesSrcCov, dataGLLJacobianIn, dataGLLNodesSrc,
                                                               dataGLLJacobianSrc, this->GetSourceAreas() ) );
             }
@@ -1561,6 +1565,20 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Generate remap
             if( is_root ) dbgprint.printf( 0, "Calculating remap weights\n" );
 
+            if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_GLL2_INPUTS" ) )
+            {
+                // Same record layout as the instrumented native GenerateOfflineMap (parity work)
+                FILE* f = fopen( dumpfile, "w" );
+                for( size_t k = 0; k < m_meshInputCov->faces.size(); k++ ) fprintf( f, "SA %zu %.17e\n", k, m_meshInputCov->vecFaceArea[k] );
+                for( size_t k = 0; k < m_meshOutput->faces.size(); k++ ) fprintf( f, "TA %zu %.17e\n", k, m_meshOutput->vecFaceArea[k] );
+                for( size_t k = 0; k < m_meshOverlap->faces.size(); k++ ) fprintf( f, "OA %zu %.17e\n", k, m_meshOverlap->vecFaceArea[k] );
+                for( size_t k = 0; k < m_meshInputCov->faces.size(); k++ ) for( int p = 0; p < mapOptions.nPin; p++ ) for( int q = 0; q < mapOptions.nPin; q++ ) fprintf( f, "JI %zu %d %d %.17e\n", k, p, q, dataGLLJacobianIn[p][q][k] );
+                for( size_t k = 0; k < m_meshOutput->faces.size(); k++ ) for( int p = 0; p < mapOptions.nPout; p++ ) for( int q = 0; q < mapOptions.nPout; q++ ) fprintf( f, "JO %zu %d %d %.17e\n", k, p, q, dataGLLJacobianOut[p][q][k] );
+                for( size_t k = 0; k < this->GetTargetAreas().GetRows(); k++ ) fprintf( f, "NA %zu %.17e\n", k, this->GetTargetAreas()[k] );
+                for( size_t k = 0; k < m_meshInputCov->faces.size(); k++ ) for( size_t v = 0; v < m_meshInputCov->faces[k].edges.size(); v++ ) { const Node& n = m_meshInputCov->nodes[m_meshInputCov->faces[k][v]]; fprintf( f, "SN %zu %zu %.17e %.17e %.17e\n", k, v, n.x, n.y, n.z ); }
+                for( size_t k = 0; k < m_meshOutput->faces.size(); k++ ) for( size_t v = 0; v < m_meshOutput->faces[k].edges.size(); v++ ) { const Node& n = m_meshOutput->nodes[m_meshOutput->faces[k][v]]; fprintf( f, "TN %zu %zu %.17e %.17e %.17e\n", k, v, n.x, n.y, n.z ); }
+                fclose( f );
+            }
 #ifdef USE_NATIVE_TEMPESTREMAP_ROUTINES
             LinearRemapGLLtoGLL_Integrated( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, dataGLLNodesSrcCov,
                                             dataGLLJacobianIn, dataGLLNodesDest, dataGLLJacobianOut,

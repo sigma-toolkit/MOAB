@@ -269,7 +269,7 @@ moab::ErrorCode moab::TempestOnlineMap::AssembleNodalAreas( Remapper::Intersecti
     for( int j = 0; j < nElements; j++ )
         for( int p = 0; p < nP; p++ )
             for( int q = 0; q < nP; q++ )
-                asm_.add_nodal( gdofs[dataGLLNodes[p][q][j] - 1], egid[j], dataGLLJacobian[p][q][j] );
+                asm_.add_nodal( gdofs[dataGLLNodes[p][q][j] - 1], egid[j], dataGLLJacobian[p][q][j], p * nP + q );
 
     std::vector< double > assembled;
 #ifdef MOAB_HAVE_MPI
@@ -374,7 +374,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
         // use), so the coordinate arrays get one entry per element node, like the DGLL areas;
         // with continuous numbering they had one per unique node and the dimension check below
         // failed for every DGLL map.
-        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc,
+        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, m_bNoBubble, dataGLLNodesSrc, dataGLLJacobianSrc,
                           m_srcDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshInput, m_nDofsPEl_Src, dataGLLNodesSrc, dSourceCenterLon,
                                                dSourceCenterLat, dSourceVertexLon, dSourceVertexLat );
@@ -406,7 +406,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     else
     {
         DataArray3D< double > dataGLLJacobianDest;
-        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest,
+        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, m_bNoBubble, dataGLLNodesDest, dataGLLJacobianDest,
                           m_destDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshOutput, m_nDofsPEl_Dest, dataGLLNodesDest, dTargetCenterLon,
                                                dTargetCenterLat, dTargetVertexLon, dTargetVertexLat );
@@ -616,7 +616,12 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
                 tlValCol.vr_wr[ncInd]         = vecS[offset];
                 tlValCol.inc_n();
             }
-
+#else
+            // Without MPI every DoF is local: accumulate the fractions directly, in matrix order.
+            // (Left at zero before, so a serial build wrote frac_a = frac_b = 0.)
+            dFracA[vecCol[offset] - 1] +=
+                vecS[offset] / vecSourceFaceArea[vecCol[offset] - 1] * vecTargetFaceArea[vecRow[offset] - 1];
+            dFracB[vecRow[offset] - 1] += vecS[offset];
 #endif
             offset++;
         }
@@ -928,7 +933,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
         // use), so the coordinate arrays get one entry per element node, like the DGLL areas;
         // with continuous numbering they had one per unique node and the dimension check below
         // failed for every DGLL map.
-        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc,
+        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, m_bNoBubble, dataGLLNodesSrc, dataGLLJacobianSrc,
                           m_srcDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshInput, m_nDofsPEl_Src, dataGLLNodesSrc, dSourceCenterLon,
                                                dSourceCenterLat, dSourceVertexLon, dSourceVertexLat );
@@ -958,7 +963,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     else
     {
         DataArray3D< double > dataGLLJacobianDest;
-        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest,
+        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, m_bNoBubble, dataGLLNodesDest, dataGLLJacobianDest,
                           m_destDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshOutput, m_nDofsPEl_Dest, dataGLLNodesDest, dTargetCenterLon,
                                                dTargetCenterLat, dTargetVertexLon, dTargetVertexLat );

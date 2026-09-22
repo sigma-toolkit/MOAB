@@ -371,8 +371,8 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode ExchangeGhostPiecePayload( int L, std::vector< double >& payload );
 
     /**
-     * @brief Assemble the staged element rows (add_row_piece / add_nodal) onto the row DoFs
-     *        listed in rowGdofOfLocal, normalise by the assembled nodal value, and emit the rows
+     * @brief Assemble the staged piece terms (add_row_piece) onto the row DoFs
+     *        listed in rowGdofOfLocal (each term already divided by the nodal area) and emit the rows
      *        this rank owns into the sparse matrix. Sets m_rowOwned.
      */
     moab::ErrorCode EmitAssembledGllRows( GllRowAssembler& asmb, const std::vector< unsigned >& rowGdofOfLocal );
@@ -390,9 +390,9 @@ class TempestOnlineMap : public OfflineMap
 
     /**
      * @brief GLL node coordinates for the map file, with the position of a node shared by
-     *        several elements taken from the element of smallest GLOBAL_ID -- on every rank,
-     *        through the shared-DoF directory -- instead of from whichever element the loop
-     *        visited last, which differs between serial and every decomposition. Hides
+     *        several elements taken from the last writer in TempestRemap's (i, j, k) loop order
+     *        -- on every rank, through the shared-DoF directory -- so the value equals the
+     *        serial native one and does not depend on which elements a rank holds. Hides
      *        OfflineMap::InitializeCoordinatesFromMeshFE; vertex arrays are the base class's.
      */
     void InitializeCoordinatesFromMeshFE( const Mesh& mesh,
@@ -742,6 +742,9 @@ class TempestOnlineMap : public OfflineMap
     int m_nDofsPEl_Src, m_nDofsPEl_Dest;
     DiscretizationType m_eInputType, m_eOutputType;
     bool m_bConserved;
+    /// fNoBubble the weights were generated with; the writer regenerates GLL metadata and must
+    /// use the same value or area_a/area_b describe a different quadrature than the weights.
+    bool m_bNoBubble = false;
     int m_iMonotonicity;
 
     Mesh* m_meshInput;
