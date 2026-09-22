@@ -46,6 +46,33 @@ static ErrorCode sum_run( const std::vector< std::pair< int, double > >& run, co
     return MB_SUCCESS;
 }
 
+void GllRowAssembler::flush_pieces()
+{
+    if( m_staged.empty() ) return;
+    // stable: pieces of one (element, row, column) keep their staging order, which is the
+    // canonical overlap order, so the pre-sum below is the same on every rank.
+    std::stable_sort( m_staged.begin(), m_staged.end(), []( const RowTerm& a, const RowTerm& b ) {
+        if( a.egid != b.egid ) return a.egid < b.egid;
+        if( a.gdof != b.gdof ) return a.gdof < b.gdof;
+        return a.colgdof < b.colgdof;
+    } );
+    size_t i0 = 0;
+    while( i0 < m_staged.size() )
+    {
+        size_t i1 = i0 + 1;
+        double s  = m_staged[i0].val;
+        while( i1 < m_staged.size() && m_staged[i1].egid == m_staged[i0].egid &&
+               m_staged[i1].gdof == m_staged[i0].gdof && m_staged[i1].colgdof == m_staged[i0].colgdof )
+        {
+            s += m_staged[i1].val;
+            ++i1;
+        }
+        m_rows.push_back( { m_staged[i0].gdof, m_staged[i0].egid, m_staged[i0].colgdof, s } );
+        i0 = i1;
+    }
+    m_staged.clear();
+}
+
 #ifdef MOAB_HAVE_MPI
 ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir,
                                            ParallelComm* pcomm,
