@@ -460,6 +460,20 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
                         {
                             found       = 1;
                             foundIds[i] = ( *expts )[k];
+                            // The two positions agree to within the merge tolerance but need
+                            // not agree to the bit: where a target edge crosses a source
+                            // *vertex* (a cube corner, say) the minimum-area test can pick
+                            // either of the two source edges meeting there, and the two
+                            // canonical intersections differ in the last bits. Keeping
+                            // whichever was created first makes the node's position depend on
+                            // the order cells were visited -- and that moved a handful of
+                            // overlap-polygon areas, hence a few weights, between two element
+                            // orderings and between two decompositions. Every visitor computes
+                            // its own candidate before reaching here, so the candidate set is
+                            // the same everywhere; keeping the lexicographic minimum of the set
+                            // makes the stored position independent of the order they arrive.
+                            if( lexicographically_less( pos, coords1[k] ) )
+                                MB_CHK_ERR( mb->set_coords( &( *expts )[k], 1, pos.array() ) );
 #ifdef CHECK_CONVEXITY
                             otherIntx++;
 #endif
