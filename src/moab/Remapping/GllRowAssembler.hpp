@@ -109,10 +109,24 @@ class GllRowAssembler
      * @param dir       directory built over the same global DoF ids
      * @param[out] out  one value per unique DoF of the directory, indexed as dir.unique_gdofs()
      */
+    /// How the per-element terms of one DoF combine. Sum: direct-stiffness summation in
+    /// ascending element GLOBAL_ID order. FirstByElement: the term of the smallest element
+    /// GLOBAL_ID -- a canonical *choice* among candidates that are equal up to roundoff, such
+    /// as the position of a node computed from each element that contains it.
+    enum class Reduction
+    {
+        Sum,
+        FirstByElement
+    };
 #ifdef MOAB_HAVE_MPI
-    ErrorCode assemble_nodal( const SharedDofDirectory& dir, ParallelComm* pcomm, std::vector< double >& out ) const;
+    ErrorCode assemble_nodal( const SharedDofDirectory& dir,
+                              ParallelComm* pcomm,
+                              std::vector< double >& out,
+                              Reduction red = Reduction::Sum ) const;
 #else
-    ErrorCode assemble_nodal( const SharedDofDirectory& dir, std::vector< double >& out ) const;
+    ErrorCode assemble_nodal( const SharedDofDirectory& dir,
+                              std::vector< double >& out,
+                              Reduction red = Reduction::Sum ) const;
 #endif
 
     /**
