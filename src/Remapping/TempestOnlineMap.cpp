@@ -194,20 +194,11 @@ moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas( const std
 
     // A cell's owner is not derivable locally, so route both the ownership claim and the
     // corrected area through a trivial GLOBAL_ID partition and let the bucket join them --
-    // the same directory pattern the parallel map reader uses.
-    int localMax = 0;
-    for( size_t i = 0; i < nsrc; ++i )
-        localMax = std::max( localMax, srcGID[i] );
-    for( size_t i = 0; i < ncov; ++i )
-        localMax = std::max( localMax, covGID[i] );
-    int globalMax = 0;
-    MPI_Allreduce( &localMax, &globalMax, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
-    if( globalMax < 0 ) return moab::MB_SUCCESS;
-    const int nbase = std::max( 1, ( globalMax + 1 ) / nprocs );
-    auto bucket_of  = [nbase, nprocs]( int gid ) {
-        const int p = gid / nbase;
-        return p >= nprocs ? nprocs - 1 : p;
-    };
+    // the same directory pattern the parallel map reader uses. The bucket is gid % nprocs
+    // rather than a range partition so that no collective is needed to learn the maximum id:
+    // this runs inside a branch of GenerateRemappingWeights, and a collective there would
+    // deadlock on any rank that took a different path.
+    auto bucket_of = [nprocs]( int gid ) { return gid % nprocs; };
 
     // (bucket, gid, owner rank)
     moab::TupleList tlOwn;
