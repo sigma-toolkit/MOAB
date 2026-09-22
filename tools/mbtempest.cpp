@@ -955,18 +955,15 @@ class ToolContext
             if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" )
             {
                 this->skip_intersection = true;
-                // bilin runs the native dual-mesh kernel (LinearRemapBilinear_MOAB), which
-                // builds the global dual from the local coverage and certifies that every dual
-                // face it uses is a closed ring. A target's dual face is the one around the
-                // nearest source vertex, so one layer beyond the covering cells suffices; two
-                // is the margin for the walk from the nearest dual centroid.
-                //
-                // delaunay still runs TempestRemap's LinearRemapTriangulation, which
-                // triangulates every source centroid it is given: a triangulation of a subset
-                // is not the restriction of the triangulation of the whole (co-circular quads
-                // flip), so until its native kernel lands each rank gets the whole source mesh.
-                // --ghost -2 asks for that explicitly for either method.
-                this->nlayers = ( this->fvMethod == "bilin" ) ? 2 : moab::Intx2MeshOnSphere::FULL_COVERAGE;
+                // Both run native kernels that compute the global answer from the local
+                // coverage and certify it (LinearRemapBilinear_MOAB: every dual face used is a
+                // closed ring; LinearRemapDelaunay_MOAB: every triangle's circumcircle stays
+                // clear of the coverage boundary). bilin needs the dual face around the source
+                // vertex nearest each target, so one layer beyond the covering cells suffices
+                // and two is margin; a Delaunay circumcircle can reach about two cells out, so
+                // delaunay takes three. An insufficient halo is an error, never a wrong weight.
+                // --ghost -2 still gives every rank the whole source mesh.
+                this->nlayers = ( this->fvMethod == "bilin" ) ? 2 : 3;
             }
         }
         else

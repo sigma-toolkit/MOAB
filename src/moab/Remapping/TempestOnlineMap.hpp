@@ -187,6 +187,14 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode LinearRemapBilinear_MOAB();
 
     ///	<summary>
+    ///		Linear FV->FV interpolation on the Delaunay triangulation of source centroids,
+    ///		triangulated per cube panel from the rank-local coverage with a circumcircle
+    ///		certificate on every triangle used and a GLOBAL_ID rule for co-circular quads, so
+    ///		the parallel map equals the serial one without replicating the source mesh.
+    ///	</summary>
+    moab::ErrorCode LinearRemapDelaunay_MOAB();
+
+    ///	<summary>
     ///		Generate the OfflineMap for linear conserative element-average
     ///		spectral element to element average remapping.
     ///	</summary>
