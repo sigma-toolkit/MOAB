@@ -329,6 +329,18 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode DumpGLLNodalAssembly( const DataArray3D< int >& dataGLLNodes,
                                           const DataArray3D< double >& dataGLLJacobian );
 
+    /**
+     * @brief Nodal areas of a continuous-GLL discretization by direct-stiffness summation over
+     *        the elements meeting at each DoF, in ascending element GLOBAL_ID order, exchanged
+     *        across ranks so that every sharer holds the complete sum. Replaces
+     *        GenerateUniqueJacobian in the map writer; indexed like dataGLLNodes' local DoFs.
+     */
+    moab::ErrorCode AssembleNodalAreas( Remapper::IntersectionContext ctx,
+                                        const DataArray3D< int >& dataGLLNodes,
+                                        const DataArray3D< double >& dataGLLJacobian,
+                                        const std::vector< unsigned >& gdofmap,
+                                        DataArray1D< double >& nodalArea );
+
     moab::ErrorCode SetDOFmapAssociation( DiscretizationType srcType,
                                           int srcOrder,
                                           bool isSrcContinuous,
