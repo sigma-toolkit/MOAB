@@ -29,3 +29,6 @@ foreach( fname ${TOOLS} )
   set_target_properties( ${base} PROPERTIES COMPILE_FLAGS "${MOAB_DEFINES} ${TEST_COMP_FLAGS} -DTEST" )
   target_link_libraries( ${base} ${LIBS} )
 endforeach()
+
+# Timing and memory-scaling measurements.
+moab_banner_remaining( performance )
