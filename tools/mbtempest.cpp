@@ -955,15 +955,18 @@ class ToolContext
             if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" )
             {
                 this->skip_intersection = true;
-                // These two are global algorithms, and no halo makes them local:
-                // LinearRemapBilinear takes a different code path (a local dual, with targets
-                // whose centroid lands in no local cell left empty) as soon as its input mesh
-                // has a boundary edge, which any coverage mesh does; and a Delaunay
-                // triangulation of a subset of the source centroids is not the restriction of
-                // the triangulation of all of them (co-circular quads flip). Each rank gets the
-                // whole source mesh -- it needs only the cells and their centroids, and there
-                // is no intersection to pay for.
-                this->nlayers = moab::Intx2MeshOnSphere::FULL_COVERAGE;
+                // bilin runs the native dual-mesh kernel (LinearRemapBilinear_MOAB), which
+                // builds the global dual from the local coverage and certifies that every dual
+                // face it uses is a closed ring. A target's dual face is the one around the
+                // nearest source vertex, so one layer beyond the covering cells suffices; two
+                // is the margin for the walk from the nearest dual centroid.
+                //
+                // delaunay still runs TempestRemap's LinearRemapTriangulation, which
+                // triangulates every source centroid it is given: a triangulation of a subset
+                // is not the restriction of the triangulation of the whole (co-circular quads
+                // flip), so until its native kernel lands each rank gets the whole source mesh.
+                // --ghost -2 asks for that explicitly for either method.
+                this->nlayers = ( this->fvMethod == "bilin" ) ? 2 : moab::Intx2MeshOnSphere::FULL_COVERAGE;
             }
         }
         else

@@ -1178,12 +1178,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (bilin)\n" );
-                    if (m_meshOverlap) LinearRemapBilinear( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
-                    else
-                    {
-                        Mesh dummy;
-                        LinearRemapBilinear( *m_meshInputCov, *m_meshOutput, dummy, *this );
-                    }
+                    // Native kernel: the global dual, built from the local coverage with a
+                    // completeness certificate, instead of TempestRemap's LinearRemapBilinear,
+                    // which changes algorithm as soon as its input mesh has a boundary edge.
+                    MB_CHK_ERR( this->LinearRemapBilinear_MOAB() );
                 }
             }
             else
