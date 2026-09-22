@@ -1160,6 +1160,23 @@ foreach( fvmeth bilin delaunay intbilin invdist )
     DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np4")
 endforeach()
 
+# The native bilin/delaunay kernels certify that the halo is wide enough for every weight they
+# produce and return an error otherwise. With no ghost layers at all that certificate must fail
+# on at least one rank at np2 -- a passing run here would mean the certificate is not doing its
+# job and a rank could compute weights from a truncated stencil without anyone noticing.
+foreach( fvmeth bilin delaunay )
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail
+    NPROCS 2
+    ARGS -t 5 -l ne30_inferred_ne30_rll90_np2.h5m -l rll90_p2.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
+         --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+    LABELS "mbtempest_fvmethod"
+    DEPENDS "mbtempest_partition_ne30_rll90_np2")
+  if(TEST mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail)
+    set_tests_properties(mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail PROPERTIES
+      WILL_FAIL TRUE)
+  endif()
+endforeach()
+
 # Order-1 FV-FV at 4 ranks for the remaining mesh pairs that only had np2, so every FV-FV
 # family in the matrix is checked at two different rank counts rather than one.
 add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_icod30_fv_fv_o1_np4
