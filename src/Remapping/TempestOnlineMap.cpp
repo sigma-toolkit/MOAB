@@ -844,32 +844,28 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 // difference that propagated into every weight of that source cell.
                 if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_OVERLAP_ORDER" ) )
                 {
-                    // BfB diagnostics: every overlap piece as
-                    //     <source GLOBAL_ID> <target GLOBAL_ID> <piece area>
-                    // one file per rank. Global ids rather than local indices, so the union of
-                    // the per-rank files from a parallel run can be compared directly against
-                    // the serial file (sort both) -- that is what tells a missing or duplicated
-                    // piece apart from a piece whose area differs in its last bits.
-                    // Ghost pieces (target owned elsewhere) are written with target id -1.
-                    const std::vector< EntityHandle >& covH =
-                        m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
-                    const std::vector< EntityHandle >& tgtH =
-                        m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
-                    Tag gidTag = m_interface->globalId_tag();
-                    std::vector< int > covGID( covH.size(), -1 ), tgtGID( tgtH.size(), -1 );
-                    if( covH.size() ) m_interface->tag_get_data( gidTag, covH.data(), covH.size(), covGID.data() );
-                    if( tgtH.size() ) m_interface->tag_get_data( gidTag, tgtH.data(), tgtH.size(), tgtGID.data() );
+                    // BfB diagnostics: every overlap piece, in the order this rank visits it, as
+                    //     <source GLOBAL_ID> <target GLOBAL_ID> <ghost flag> <piece area>
+                    // one file per rank. The ids come from the SourceParent/TargetParent tags, so
+                    // they are the true parent ids even for a ghost piece whose target is owned
+                    // elsewhere (local target index -1); the ghost flag is 1 for those. Writing
+                    // the visiting order, not a sorted list, is deliberate: the per-source-cell
+                    // area sums depend on it.
+                    const std::vector< EntityHandle >& ovH =
+                        m_remapper->GetMeshEntitiesOrdered( moab::Remapper::OverlapMesh );
+                    Tag spTag = nullptr, tpTag = nullptr;
+                    m_interface->tag_get_handle( "SourceParent", spTag );
+                    m_interface->tag_get_handle( "TargetParent", tpTag );
+                    const size_t nov = std::min( ovH.size(), m_meshOverlap->faces.size() );
+                    std::vector< int > sp( nov, -1 ), tp( nov, -1 );
+                    if( nov && spTag ) m_interface->tag_get_data( spTag, ovH.data(), nov, sp.data() );
+                    if( nov && tpTag ) m_interface->tag_get_data( tpTag, ovH.data(), nov, tp.data() );
 
                     std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
                     ofs.precision( 17 );
-                    for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
-                    {
-                        const int ixs = m_meshOverlap->vecSourceFaceIx[i];
-                        const int ixt = m_meshOverlap->vecTargetFaceIx[i];
-                        const int gs  = ( ixs >= 0 && (size_t)ixs < covGID.size() ? covGID[ixs] : -1 );
-                        const int gt  = ( ixt >= 0 && (size_t)ixt < tgtGID.size() ? tgtGID[ixt] : -1 );
-                        ofs << gs << " " << gt << " " << std::scientific << m_meshOverlap->vecFaceArea[i] << "\n";
-                    }
+                    for( size_t i = 0; i < nov; i++ )
+                        ofs << sp[i] << " " << tp[i] << " " << ( m_meshOverlap->vecTargetFaceIx[i] < 0 ? 1 : 0 )
+                            << " " << std::scientific << m_meshOverlap->vecFaceArea[i] << "\n";
                 }
 
                 for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
