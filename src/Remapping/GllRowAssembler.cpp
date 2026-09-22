@@ -1,5 +1,4 @@
 #include "moab/Remapping/GllRowAssembler.hpp"
-
 #include "moab/ErrorHandler.hpp"
 
 #include <algorithm>
@@ -12,66 +11,59 @@
 namespace moab
 {
 
-// Sum one DoF's (or one matrix entry's) contributions. The run arrives sorted by contributing
-// element GLOBAL_ID, which fixes the summation order and hence the last bit of the result.
+namespace
+{
+// One term of a run: a two-part identity (nodal: slot, element; rows: source element, target
+// element with the piece index folded in by the caller) and its value.
+struct RunTerm
+{
+    int k1, k2, k3;
+    double val;
+};
+
+// Sum one DoF's (or one matrix entry's) contributions in the order given.
 //
-// An element contributes at most one term to a given DoF, so a repeated element id means the
-// same element reached this rank twice. That is normal in ghost mode, where a boundary element
-// is computed by every rank holding a copy of it, and the duplicate must be dropped rather than
-// added twice. If the copies disagree, the ghost element was not computed identically on the two
+// A given identity contributes at most one term, so a repeated identity means the same term
+// reached this rank twice. That is normal in ghost mode, where a boundary element is computed
+// by every rank holding a copy of it, and the duplicate must be dropped rather than added
+// twice. If the copies disagree, the ghost element was not computed identically on the two
 // ranks -- the bit-for-bit guarantee is broken at its source, so report it instead of quietly
 // keeping one.
-static ErrorCode sum_run( const std::vector< std::pair< int, double > >& run, const char* what, double& result )
+ErrorCode sum_run( const std::vector< RunTerm >& run, const char* what, double& result )
 {
-    double s      = 0.0;
-    int lastEgid  = -1;
-    double lastVal = 0.0;
+    double s = 0.0;
     for( size_t i = 0; i < run.size(); ++i )
     {
-        if( i && run[i].first == lastEgid )
+        if( i && run[i].k1 == run[i - 1].k1 && run[i].k2 == run[i - 1].k2 && run[i].k3 == run[i - 1].k3 )
         {
-            if( run[i].second != lastVal )
-                MB_SET_ERR( MB_FAILURE, "GllRowAssembler: replicated element " << run[i].first << " contributed "
-                                                                               << "different " << what << " values ("
-                                                                               << lastVal << " vs " << run[i].second
-                                                                               << "); the copies are not bitwise "
-                                                                                  "identical" );
-            continue;  // same element seen twice (ghost copy): count it once
+            if( run[i].val != run[i - 1].val )
+                MB_SET_ERR( MB_FAILURE, "GllRowAssembler: replicated term (" << run[i].k1 << ", " << run[i].k2 << ", " << run[i].k3
+                                                                             << ") contributed different " << what
+                                                                             << " values (" << run[i - 1].val << " vs "
+                                                                             << run[i].val
+                                                                             << "); the copies are not bitwise "
+                                                                                "identical" );
+            continue;  // same term seen twice (ghost copy): count it once
         }
-        s += run[i].second;
-        lastEgid = run[i].first;
-        lastVal  = run[i].second;
+        s += run[i].val;
     }
     result = s;
     return MB_SUCCESS;
 }
 
-void GllRowAssembler::flush_pieces()
+// Refresh a tuple list's write pointers after growing it: TupleList::resize() reallocates the
+// buffers but leaves vi_wr/vr_wr on the old memory.
+#ifdef MOAB_HAVE_MPI
+void grow( TupleList& tl )
 {
-    if( m_staged.empty() ) return;
-    // stable: pieces of one (element, row, column) keep their staging order, which is the
-    // canonical overlap order, so the pre-sum below is the same on every rank.
-    std::stable_sort( m_staged.begin(), m_staged.end(), []( const RowTerm& a, const RowTerm& b ) {
-        if( a.egid != b.egid ) return a.egid < b.egid;
-        if( a.gdof != b.gdof ) return a.gdof < b.gdof;
-        return a.colgdof < b.colgdof;
-    } );
-    size_t i0 = 0;
-    while( i0 < m_staged.size() )
+    if( tl.get_n() == tl.get_max() )
     {
-        size_t i1 = i0 + 1;
-        double s  = m_staged[i0].val;
-        while( i1 < m_staged.size() && m_staged[i1].egid == m_staged[i0].egid &&
-               m_staged[i1].gdof == m_staged[i0].gdof && m_staged[i1].colgdof == m_staged[i0].colgdof )
-        {
-            s += m_staged[i1].val;
-            ++i1;
-        }
-        m_rows.push_back( { m_staged[i0].gdof, m_staged[i0].egid, m_staged[i0].colgdof, s } );
-        i0 = i1;
+        tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
+        tl.enableWriteAccess();
     }
-    m_staged.clear();
 }
+#endif
+}  // namespace
 
 #ifdef MOAB_HAVE_MPI
 ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir,
@@ -85,19 +77,17 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
     const size_t nu = dir.num_unique();
     out.assign( nu, 0.0 );
 
-    // (gdof, egid, value) of every term that contributes to a DoF of this rank, local first.
     std::vector< NodalTerm > terms( m_nodal );
-
 #ifdef MOAB_HAVE_MPI
     const int size = ( pcomm ? (int)pcomm->size() : 1 );
     if( size > 1 )
     {
         // Replicate the terms of shared DoFs to all of their sharers: every sharer needs the
         // full nodal sum locally in order to normalise its own rows.
+        const int myrank = pcomm->rank();
         TupleList tl;
-        tl.initialize( 3, 0, 0, 1, (unsigned)std::max< size_t >( 16, m_nodal.size() ) );
+        tl.initialize( 4, 0, 0, 1, (unsigned)std::max< size_t >( 16, m_nodal.size() ) );
         tl.enableWriteAccess();
-        const int myrank = (int)pcomm->rank();
         for( const NodalTerm& t : m_nodal )
         {
             const int iu = (int)( std::lower_bound( dir.unique_gdofs().begin(), dir.unique_gdofs().end(), t.gdof ) -
@@ -109,34 +99,31 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
             {
                 const int dest = dir.sharers( iu )[k];
                 if( dest == myrank ) continue;  // already have it
-                if( tl.get_n() == tl.get_max() )
-                {
-                    tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
-                    // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
-                    tl.enableWriteAccess();
-                }
+                grow( tl );
                 const int n         = tl.get_n();
-                tl.vi_wr[3 * n]     = dest;
-                tl.vi_wr[3 * n + 1] = t.gdof;
-                tl.vi_wr[3 * n + 2] = t.egid;
+                tl.vi_wr[4 * n]     = dest;
+                tl.vi_wr[4 * n + 1] = t.gdof;
+                tl.vi_wr[4 * n + 2] = t.slot;
+                tl.vi_wr[4 * n + 3] = t.egid;
                 tl.vr_wr[n]         = t.val;
                 tl.inc_n();
             }
         }
         ( pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
         for( unsigned i = 0; i < tl.get_n(); ++i )
-            terms.push_back( { tl.vi_rd[3 * i + 1], tl.vi_rd[3 * i + 2], tl.vr_rd[i] } );
+            terms.push_back( { tl.vi_rd[4 * i + 1], tl.vi_rd[4 * i + 2], tl.vi_rd[4 * i + 3], tl.vr_rd[i] } );
     }
 #endif
 
-    // Canonical order: by DoF, then by contributing element GLOBAL_ID. Identical on every rank
-    // that holds the DoF, and identical to what a single rank would compute.
+    // Canonical order: DoF, then local slot, then element GLOBAL_ID -- GenerateUniqueJacobian's
+    // (i, j, k) loop order, so the sum equals TempestRemap's serial one bit for bit.
     std::sort( terms.begin(), terms.end(), []( const NodalTerm& a, const NodalTerm& b ) {
         if( a.gdof != b.gdof ) return a.gdof < b.gdof;
+        if( a.slot != b.slot ) return a.slot < b.slot;
         return a.egid < b.egid;
     } );
 
-    std::vector< std::pair< int, double > > run;
+    std::vector< RunTerm > run;
     size_t i0 = 0;
     while( i0 < terms.size() )
     {
@@ -148,10 +135,11 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
         {
             run.clear();
             for( size_t i = i0; i < i1; ++i )
-                run.emplace_back( terms[i].egid, terms[i].val );
-            MB_CHK_ERR( sum_run( run, "nodal", out[it - dir.unique_gdofs().begin()] ) );
-            // the run is sorted by element GLOBAL_ID: its first term is the canonical choice
-            if( red == Reduction::FirstByElement ) out[it - dir.unique_gdofs().begin()] = run.front().second;
+                run.push_back( { terms[i].slot, terms[i].egid, 0, terms[i].val } );
+            double& o = out[it - dir.unique_gdofs().begin()];
+            MB_CHK_ERR( sum_run( run, "nodal", o ) );
+            if( red == Reduction::FirstByElement ) o = run.front().val;
+            if( red == Reduction::LastByElement ) o = run.back().val;
         }
         i0 = i1;
     }
@@ -170,15 +158,13 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
     rows.clear();
     std::vector< RowTerm > terms;
     terms.reserve( m_rows.size() );
-
 #ifdef MOAB_HAVE_MPI
-    const int size   = ( pcomm ? (int)pcomm->size() : 1 );
-    const int myrank = ( pcomm ? (int)pcomm->rank() : 0 );
+    const int size = ( pcomm ? (int)pcomm->size() : 1 );
     if( size > 1 )
     {
         // Ship the terms of DoFs owned elsewhere to their owner; keep our own.
         TupleList tl;
-        tl.initialize( 4, 0, 0, 1, (unsigned)std::max< size_t >( 16, m_rows.size() ) );
+        tl.initialize( 6, 0, 0, 1, (unsigned)std::max< size_t >( 16, m_rows.size() ) );
         tl.enableWriteAccess();
         for( const RowTerm& t : m_rows )
         {
@@ -191,24 +177,21 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
                 terms.push_back( t );
                 continue;
             }
-            if( tl.get_n() == tl.get_max() )
-            {
-                tl.resize( std::max< unsigned >( tl.get_max() + 8, 3 * tl.get_max() / 2 ) );
-                // resize() reallocates the buffers but leaves the *_wr pointers on the old memory
-                tl.enableWriteAccess();
-            }
+            grow( tl );
             const int n         = tl.get_n();
-            tl.vi_wr[4 * n]     = dir.owner( iu );
-            tl.vi_wr[4 * n + 1] = t.gdof;
-            tl.vi_wr[4 * n + 2] = t.egid;
-            tl.vi_wr[4 * n + 3] = t.colgdof;
+            tl.vi_wr[6 * n]     = dir.owner( iu );
+            tl.vi_wr[6 * n + 1] = t.gdof;
+            tl.vi_wr[6 * n + 2] = t.colgdof;
+            tl.vi_wr[6 * n + 3] = t.cgid;
+            tl.vi_wr[6 * n + 4] = t.egid;
+            tl.vi_wr[6 * n + 5] = t.pidx;
             tl.vr_wr[n]         = t.val;
             tl.inc_n();
         }
         ( pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
         for( unsigned i = 0; i < tl.get_n(); ++i )
-            terms.push_back( { tl.vi_rd[4 * i + 1], tl.vi_rd[4 * i + 2], tl.vi_rd[4 * i + 3], tl.vr_rd[i] } );
-        (void)myrank;
+            terms.push_back( { tl.vi_rd[6 * i + 1], tl.vi_rd[6 * i + 2], tl.vi_rd[6 * i + 3], tl.vi_rd[6 * i + 4],
+                               tl.vi_rd[6 * i + 5], tl.vr_rd[i] } );
     }
     else
         terms = m_rows;
@@ -216,16 +199,18 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
     terms = m_rows;
 #endif
 
-    // Canonical order: row DoF, then column DoF, then contributing element GLOBAL_ID. Summing a
-    // column's terms by element id (rather than by whichever rank sent them) is what makes the
-    // assembled entry independent of the decomposition.
+    // Canonical order: row DoF, column DoF, then (source element, target element, piece) -- the
+    // order in which the kernels walk the overlap, so an entry equals TempestRemap's serial sum
+    // bit for bit and does not depend on which rank sent which term.
     std::sort( terms.begin(), terms.end(), []( const RowTerm& a, const RowTerm& b ) {
         if( a.gdof != b.gdof ) return a.gdof < b.gdof;
         if( a.colgdof != b.colgdof ) return a.colgdof < b.colgdof;
-        return a.egid < b.egid;
+        if( a.cgid != b.cgid ) return a.cgid < b.cgid;
+        if( a.egid != b.egid ) return a.egid < b.egid;
+        return a.pidx < b.pidx;
     } );
 
-    std::vector< std::pair< int, double > > run;
+    std::vector< RunTerm > run;
     size_t i0 = 0;
     while( i0 < terms.size() )
     {
@@ -241,7 +226,7 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
                 j1++;
             run.clear();
             for( size_t j = j0; j < j1; ++j )
-                run.emplace_back( terms[j].egid, terms[j].val );
+                run.push_back( { terms[j].cgid, terms[j].egid, terms[j].pidx, terms[j].val } );
             double entry = 0.0;
             MB_CHK_ERR( sum_run( run, "row", entry ) );
             row.emplace_back( terms[j0].colgdof, entry );

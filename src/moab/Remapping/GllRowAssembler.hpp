@@ -6,16 +6,25 @@
  *
  *   For a CGLL target node n, the remap row is
  *
- *       W(n, c) = [ sum_{e ni n} R_e(s_e(n), c) ] / J(n),   J(n) = sum_{e ni n} J_e(s_e(n))
+ *       W(n, c) = sum_{pieces (c_e, e) with e ni n} R_piece(s_e(n), c) / J(n),
+ *       J(n)    = sum_{e ni n} J_e(s_e(n))
  *
- *   where every R_e, J_e is local to element e: all overlap pieces of a target element live on
- *   the rank owning it, so the only cross-rank coupling is that outer sum over the elements
- *   meeting at n. This class performs exactly that sum.
+ *   where every piece term is local to the rank owning target element e: all overlap pieces of
+ *   a target element live there. The only cross-rank coupling is the outer sum over the
+ *   elements meeting at n, and this class performs exactly that sum.
  *
- *   Bit-for-bit reproducibility comes from summing a fixed multiset of per-element terms in a
- *   fixed order -- ascending element GLOBAL_ID -- rather than combining per-rank partial sums,
- *   whose grouping would change with the number of ranks. Serial runs the same code with an
- *   empty exchange, so a map computed on one rank and on many is the same map.
+ *   Bit-for-bit reproducibility comes from summing a fixed multiset of terms in a fixed order
+ *   rather than combining per-rank partial sums, whose grouping would change with the number
+ *   of ranks. The orders are TempestRemap's own, so that a map computed here on any number of
+ *   ranks equals the one GenerateOfflineMap computes in serial on the same overlap:
+ *
+ *     * nodal sums (GenerateUniqueJacobian): local GLL slot (i*nP + j) outer, element inner,
+ *       i.e. ascending (slot, element GLOBAL_ID);
+ *     * row entries: the kernels add one term per overlap piece, each already divided by J(n),
+ *       walking the overlap in (source element, target element, piece) order, i.e. ascending
+ *       (source GLOBAL_ID, target GLOBAL_ID, piece index within that pair).
+ *
+ *   Serial runs the same code with an empty exchange.
  *
  *   Neighbour terms reach the assembling rank in one of two ways (see the design note
  *   AI/plans/2026-09-21-parallel-se-target-assembly-design.md, section 5.3.1): shipped from the
@@ -39,85 +48,81 @@ namespace moab
 class GllRowAssembler
 {
   public:
-    /// One element's contribution to one DoF: which element (by GLOBAL_ID, the ordering key)
-    /// and the value it carries.
+    /// One element's contribution to one DoF.
     struct NodalTerm
     {
-        int gdof;   ///< global DoF id (0-based)
-        int egid;   ///< GLOBAL_ID of the contributing element
+        int gdof;  ///< global DoF id (0-based)
+        int slot;  ///< local GLL index of the DoF within the element, i*nP + j (primary order key)
+        int egid;  ///< GLOBAL_ID of the contributing element (secondary order key)
         double val;
     };
 
-    /// One element's contribution to one matrix entry of a DoF's row.
+    /// One overlap piece's contribution to one matrix entry of a DoF's row.
     struct RowTerm
     {
-        int gdof;    ///< global DoF id of the row (0-based)
-        int egid;    ///< GLOBAL_ID of the contributing element
-        int colgdof; ///< global DoF id of the column (0-based)
+        int gdof;     ///< global DoF id of the row (0-based)
+        int colgdof;  ///< global DoF id of the column (0-based)
+        int cgid;     ///< GLOBAL_ID of the piece's source element (order key 1)
+        int egid;     ///< GLOBAL_ID of the piece's target element (order key 2)
+        int pidx;     ///< index of the piece among those of the (source, target) pair (order key 3)
         double val;
     };
 
     GllRowAssembler() = default;
 
-    /// Element-local nodal contribution, e.g. the GLL Jacobian J_e(s,t) or the geometric area.
-    void add_nodal( int gdof, int egid, double val )
+    /// Element-local nodal contribution, e.g. the GLL Jacobian J_e(i,j) at local slot i*nP + j.
+    void add_nodal( int gdof, int egid, double val, int slot = 0 )
     {
-        m_nodal.push_back( { gdof, egid, val } );
+        m_nodal.push_back( { gdof, slot, egid, val } );
     }
 
-    /// Element-local row entry (un-normalised numerator R_e(s,t; c)).
     /**
-     * @brief Stage one overlap piece's contribution to a matrix entry of element egid.
+     * @brief One overlap piece's contribution to matrix entry (gdof, colgdof).
      *
-     * A target element meets several source cells, and pieces of the same element can hit
-     * the same (row, column) when the source is continuous. Those must be summed into ONE
-     * term per element before assembly, because assemble_*() treats a repeated element id as a
-     * ghost copy and drops it. flush_pieces() does that pre-sum, in the order the pieces were
-     * staged -- overlap order, which is canonical -- so the pre-sum is decomposition-independent.
+     * @param cgid  GLOBAL_ID of the piece's source element
+     * @param egid  GLOBAL_ID of the piece's target element (the element whose row this is)
+     * @param pidx  position of the piece among the pieces of that (source, target) pair, in
+     *              overlap order; 0 when the pair has a single piece
+     * @param val   the term as the kernel would add it to the matrix (already divided by J(n))
      */
-    void add_row_piece( int gdof, int egid, int colgdof, double val )
+    void add_row_piece( int gdof, int colgdof, int cgid, int egid, int pidx, double val )
     {
-        m_staged.push_back( { gdof, egid, colgdof, val } );
+        m_rows.push_back( { gdof, colgdof, cgid, egid, pidx, val } );
     }
 
-    /// Pre-sum staged pieces per (element, row, column) and add them as row terms.
-    void flush_pieces();
-
+    /// Element-level row term (no piece structure): one term per (row, column, element).
     void add_row( int gdof, int egid, int colgdof, double val )
     {
-        m_rows.push_back( { gdof, egid, colgdof, val } );
+        m_rows.push_back( { gdof, colgdof, -1, egid, 0, val } );
     }
 
     void clear()
     {
         m_nodal.clear();
         m_rows.clear();
-        m_staged.clear();
     }
+
+    /// How the terms of one DoF combine. Sum: DSS in ascending (slot, element GLOBAL_ID)
+    /// order. FirstByElement / LastByElement: the first / last term in that order -- a canonical
+    /// *choice* among candidates equal up to roundoff, such as the coordinates of a node
+    /// computed from each element containing it (TempestRemap keeps the last writer).
+    enum class Reduction
+    {
+        Sum,
+        FirstByElement,
+        LastByElement
+    };
 
     /**
      * @brief Sum the nodal terms of each DoF over the elements meeting at it.
      *
-     * Terms are summed in ascending (element GLOBAL_ID) order; duplicate contributions from the
-     * same element -- which would mean the same element was added twice -- are summed in the
-     * order they were added, so callers must add each element once.
-     *
-     * In parallel every sharing rank ends up with the same value for a shared DoF (the terms are
-     * replicated to all sharers, not reduced to the owner), because the nodal areas are needed
-     * locally by whoever normalises a row.
+     * In parallel every sharing rank ends up with the same value for a shared DoF (the terms
+     * are replicated to all sharers, not reduced to the owner), because the nodal areas are
+     * needed locally by whoever normalises a row.
      *
      * @param dir       directory built over the same global DoF ids
      * @param[out] out  one value per unique DoF of the directory, indexed as dir.unique_gdofs()
      */
-    /// How the per-element terms of one DoF combine. Sum: direct-stiffness summation in
-    /// ascending element GLOBAL_ID order. FirstByElement: the term of the smallest element
-    /// GLOBAL_ID -- a canonical *choice* among candidates that are equal up to roundoff, such
-    /// as the position of a node computed from each element that contains it.
-    enum class Reduction
-    {
-        Sum,
-        FirstByElement
-    };
 #ifdef MOAB_HAVE_MPI
     ErrorCode assemble_nodal( const SharedDofDirectory& dir,
                               ParallelComm* pcomm,
@@ -130,16 +135,14 @@ class GllRowAssembler
 #endif
 
     /**
-     * @brief Sum the row terms of each OWNED DoF over the elements meeting at it.
+     * @brief Sum the row terms of each OWNED DoF.
      *
-     * Non-owners ship their element terms to the owner; the owner merges them with its own and
-     * sums each column in ascending (column global DoF, element GLOBAL_ID) order.
+     * Non-owners ship their terms to the owner; the owner merges them with its own and sums
+     * each entry in ascending (source GLOBAL_ID, target GLOBAL_ID, piece) order.
      *
      * @param dir           directory built over the same row global DoF ids
      * @param[out] rows     assembled rows of the DoFs this rank owns, keyed by global DoF id;
-     *                      each row is a column-ascending list of (column gdof, value) with
-     *                      duplicate columns already summed. Un-normalised: divide by the
-     *                      assembled nodal value.
+     *                      each row is a column-ascending list of (column gdof, value).
      */
 #ifdef MOAB_HAVE_MPI
     ErrorCode assemble_rows( const SharedDofDirectory& dir,
@@ -162,9 +165,8 @@ class GllRowAssembler
   private:
     std::vector< NodalTerm > m_nodal;
     std::vector< RowTerm > m_rows;
-    std::vector< RowTerm > m_staged;
 };
 
 }  // namespace moab
 
-#endif  // MOAB_GLL_ROW_ASSEMBLER_HPP
+#endif

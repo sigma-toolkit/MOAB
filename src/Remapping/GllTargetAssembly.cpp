@@ -175,23 +175,18 @@ moab::ErrorCode moab::TempestOnlineMap::ExchangeGhostPiecePayload( int L, std::v
 moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& asmb,
                                                               const std::vector< unsigned >& rowGdofOfLocal )
 {
-    asmb.flush_pieces();
-
     // Directory over this rank's row DoFs (0-based global ids), as the row map lists them.
     std::vector< int > rowGdofs;
     rowGdofs.reserve( rowGdofOfLocal.size() );
     for( unsigned g : rowGdofOfLocal )
         if( g != UINT_MAX ) rowGdofs.push_back( (int)g );
     SharedDofDirectory dir;
-    std::vector< double > nodal;
     std::map< int, std::vector< std::pair< int, double > > > rows;
 #ifdef MOAB_HAVE_MPI
     MB_CHK_ERR( dir.build( rowGdofs, m_pcomm ) );
-    MB_CHK_ERR( asmb.assemble_nodal( dir, m_pcomm, nodal ) );
     MB_CHK_ERR( asmb.assemble_rows( dir, m_pcomm, rows ) );
 #else
     MB_CHK_ERR( dir.build( rowGdofs ) );
-    MB_CHK_ERR( asmb.assemble_nodal( dir, nodal ) );
     MB_CHK_ERR( asmb.assemble_rows( dir, rows ) );
 #endif
     const std::vector< int >& uniq = dir.unique_gdofs();
@@ -212,8 +207,7 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
         const int gdof = kv.first;
         auto iu        = std::lower_bound( uniq.begin(), uniq.end(), gdof );
         if( iu == uniq.end() || *iu != gdof ) MB_SET_ERR( MB_FAILURE, "assembled row " << gdof << " is not a local DoF" );
-        const double J = nodal[iu - uniq.begin()];
-        auto lr        = localRowOf.find( gdof );
+        auto lr = localRowOf.find( gdof );
         if( lr == localRowOf.end() ) MB_SET_ERR( MB_FAILURE, "assembled row " << gdof << " has no local index" );
         m_rowOwned[lr->second] = 1;
         for( const auto& cv : kv.second )
@@ -232,7 +226,7 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
                 lc                  = localColOf.emplace( cv.first, newCol ).first;
                 m_appColOfGid[cv.first] = newCol;
             }
-            smatMap( lr->second, lc->second ) = cv.second / J;
+            smatMap( lr->second, lc->second ) = cv.second;  // terms were divided by J(n) per piece
         }
     }
     MB_CHK_ERR( this->SetupExchangeApply( dir, localRowOf ) );
@@ -451,7 +445,7 @@ moab::ErrorCode moab::TempestOnlineMap::AssembleCoverageNodalAreas( const DataAr
     for( int j = 0; j < nCov; j++ )
         for( int p = 0; p < nP; p++ )
             for( int q = 0; q < nP; q++ )
-                asmb.add_nodal( gdofs[dataGLLNodesCov[p][q][j] - 1], covGid[j], dataGLLJacobianCov[p][q][j] );
+                asmb.add_nodal( gdofs[dataGLLNodesCov[p][q][j] - 1], covGid[j], dataGLLJacobianCov[p][q][j], p * nP + q );
     for( int j = 0; j < nOwned; j++ )
         for( int p = 0; p < nP; p++ )
             for( int q = 0; q < nP; q++ )
@@ -459,7 +453,7 @@ moab::ErrorCode moab::TempestOnlineMap::AssembleCoverageNodalAreas( const DataAr
                 const int l = dataGLLNodesOwned[p][q][j] - 1;
                 if( (size_t)l >= srccol_gdofmap.size() || srccol_gdofmap[l] == UINT_MAX )
                     MB_SET_ERR( MB_FAILURE, "owned GLL DoF " << l << " has no global id" );
-                asmb.add_nodal( (int)srccol_gdofmap[l], ownGid[j], dataGLLJacobianOwned[p][q][j] );
+                asmb.add_nodal( (int)srccol_gdofmap[l], ownGid[j], dataGLLJacobianOwned[p][q][j], p * nP + q );
             }
     // the directory must know every id a term refers to
     std::vector< int > allGdofs( gdofs );
@@ -542,8 +536,8 @@ void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
                 ApplyLocalMap( face, mesh.nodes, dG[j], dG[i], node );
                 double lon, lat;
                 XYZtoRLL_Deg( node.x, node.y, node.z, lon, lat );
-                aLon.add_nodal( (int)gmap[iNode], gid[k], lon );
-                aLat.add_nodal( (int)gmap[iNode], gid[k], lat );
+                aLon.add_nodal( (int)gmap[iNode], gid[k], lon, i * nP + j );
+                aLat.add_nodal( (int)gmap[iNode], gid[k], lat, i * nP + j );
                 gdofs.push_back( (int)gmap[iNode] );
             }
     }
@@ -551,13 +545,13 @@ void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
     std::vector< double > outLon, outLat;
 #ifdef MOAB_HAVE_MPI
     if( MB_SUCCESS != dir.build( gdofs, m_pcomm ) ||
-        MB_SUCCESS != aLon.assemble_nodal( dir, m_pcomm, outLon, GllRowAssembler::Reduction::FirstByElement ) ||
-        MB_SUCCESS != aLat.assemble_nodal( dir, m_pcomm, outLat, GllRowAssembler::Reduction::FirstByElement ) )
+        MB_SUCCESS != aLon.assemble_nodal( dir, m_pcomm, outLon, GllRowAssembler::Reduction::LastByElement ) ||
+        MB_SUCCESS != aLat.assemble_nodal( dir, m_pcomm, outLat, GllRowAssembler::Reduction::LastByElement ) )
         _EXCEPTIONT( "canonical GLL node coordinates: assembly failed" );
 #else
     if( MB_SUCCESS != dir.build( gdofs ) ||
-        MB_SUCCESS != aLon.assemble_nodal( dir, outLon, GllRowAssembler::Reduction::FirstByElement ) ||
-        MB_SUCCESS != aLat.assemble_nodal( dir, outLat, GllRowAssembler::Reduction::FirstByElement ) )
+        MB_SUCCESS != aLon.assemble_nodal( dir, outLon, GllRowAssembler::Reduction::LastByElement ) ||
+        MB_SUCCESS != aLat.assemble_nodal( dir, outLat, GllRowAssembler::Reduction::LastByElement ) )
         _EXCEPTIONT( "canonical GLL node coordinates: assembly failed" );
 #endif
     const std::vector< int >& uniq = dir.unique_gdofs();

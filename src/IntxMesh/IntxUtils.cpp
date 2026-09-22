@@ -1118,7 +1118,7 @@ CartVect IntxUtils::spherical_to_cart( IntxUtils::SphereCoords& sc )
     return res;
 }
 
-ErrorCode IntxUtils::ScaleToRadius( Interface* mb, EntityHandle set, double R )
+ErrorCode IntxUtils::ScaleToRadius( Interface* mb, EntityHandle set, double R, double rel_tol )
 {
     Range nodes;
     ErrorCode rval = mb->get_entities_by_type( set, MBVERTEX, nodes, true );  // recursive
@@ -1134,6 +1134,7 @@ ErrorCode IntxUtils::ScaleToRadius( Interface* mb, EntityHandle set, double R )
         if( rval != moab::MB_SUCCESS ) return rval;
         double len = pos.length();
         if( len == 0. ) return MB_FAILURE;
+        if( rel_tol > 0.0 && fabs( len - R ) <= rel_tol * R ) continue;  // already on the sphere
         pos  = R / len * pos;
         rval = mb->set_coords( &nd, 1, pos.array() );
         if( rval != moab::MB_SUCCESS ) return rval;
