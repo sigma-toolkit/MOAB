@@ -637,10 +637,16 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
         }
     }
 
-    auto tri_contains = []( const PanelTri& pt, int t, double x, double y ) {
-        const double* A = &pt.xy[2 * pt.tri[3 * t]];
-        const double* B = &pt.xy[2 * pt.tri[3 * t + 1]];
-        const double* C = &pt.xy[2 * pt.tri[3 * t + 2]];
+    // Containment with the three vertices in GLOBAL_ID order. Triangle emits the vertices of a
+    // given triangle in an order that depends on the point set it was handed, and the sign
+    // tests below are roundoff-sensitive for a point within an ulp of an edge; evaluating them
+    // in a canonical order makes "does this triangle contain the point" the same on every rank.
+    auto tri_contains = [&]( const PanelTri& pt, int t, double x, double y ) {
+        int v[3] = { pt.tri[3 * t], pt.tri[3 * t + 1], pt.tri[3 * t + 2] };
+        std::sort( v, v + 3, [&]( int a, int b ) { return faceGID[pt.global[a]] < faceGID[pt.global[b]]; } );
+        const double* A = &pt.xy[2 * v[0]];
+        const double* B = &pt.xy[2 * v[1]];
+        const double* C = &pt.xy[2 * v[2]];
         const double s1 = ( B[0] - A[0] ) * ( y - A[1] ) - ( B[1] - A[1] ) * ( x - A[0] );
         const double s2 = ( C[0] - B[0] ) * ( y - B[1] ) - ( C[1] - B[1] ) * ( x - B[0] );
         const double s3 = ( A[0] - C[0] ) * ( y - C[1] ) - ( A[1] - C[1] ) * ( x - C[0] );
@@ -702,6 +708,36 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
         if( tFinal < 0 )
             MB_SET_ERR( moab::MB_FAILURE, "[LinearRemapDelaunay_MOAB] rank " << rank << ": target face " << ixFirst
                                               << " is contained by no local triangle -- increase --ghost" );
+
+        // A target on a shared edge is contained by both triangles of the pair; which one the
+        // walk reaches first depends on where it started. Take the one with the smaller sorted
+        // GLOBAL_ID triple among the containing candidates. A containing neighbour that is
+        // missing (coverage boundary) cannot be compared, so that case is an error.
+        {
+            int best = tFinal;
+            for( int m = 0; m < 3; m++ )
+            {
+                const int u = pt.nbr[3 * tFinal + m];
+                if( u >= 0 )
+                {
+                    if( tri_contains( pt, u, gx, gy ) && tri_key( u ) < tri_key( best ) ) best = u;
+                }
+                else
+                {
+                    // Edge opposite vertex m has no neighbour: is the point on it?
+                    const int a = pt.tri[3 * tFinal + ( m + 1 ) % 3], b = pt.tri[3 * tFinal + ( m + 2 ) % 3];
+                    const double* A = &pt.xy[2 * a];
+                    const double* B = &pt.xy[2 * b];
+                    const double sgn = ( B[0] - A[0] ) * ( gy - A[1] ) - ( B[1] - A[1] ) * ( gx - A[0] );
+                    const double L2  = ( B[0] - A[0] ) * ( B[0] - A[0] ) + ( B[1] - A[1] ) * ( B[1] - A[1] );
+                    if( sgn * sgn <= 1e-24 * L2 * L2 )
+                        MB_SET_ERR( moab::MB_FAILURE, "[LinearRemapDelaunay_MOAB] rank " << rank << ": target face "
+                                                          << ixFirst << " lies on a triangle edge at the coverage boundary; "
+                                                             "the other triangle is not local -- increase --ghost" );
+                }
+            }
+            tFinal = best;
+        }
 
         // Certificate: the circumdisc must stay clear of the coverage boundary, so no source
         // centroid absent from this rank could have been inside it.
