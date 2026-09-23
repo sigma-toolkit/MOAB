@@ -355,8 +355,10 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
     std::map< int, size_t > covIndexOfGid;
     for( size_t j = 0; j < nCovOrig; ++j ) covIndexOfGid.emplace( covGids[j], j );
     const int nIntsPerCell = 5 + srcTagSize + maxVerts;  // dest, cell gid, nverts, origProc, imask, dofs, vertex gids
+    const int nRealsPerCell = 3 * maxVerts + srcTagSize;  // vertex coordinates, then the source area of each slot
+    const DataArray1D< double >& srcAreas = this->GetSourceAreas();
     TupleList tlC;
-    tlC.initialize( nIntsPerCell, 0, 0, 3 * maxVerts, (unsigned)std::max< size_t >( 1, shipments.size() ) );
+    tlC.initialize( nIntsPerCell, 0, 0, nRealsPerCell, (unsigned)std::max< size_t >( 1, shipments.size() ) );
     tlC.enableWriteAccess();
     for( const auto& sh : shipments )
     {
@@ -382,11 +384,20 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
         vi[3]            = origProc;
         vi[4]            = imask;
         for( int s = 0; s < srcTagSize; ++s ) vi[5 + s] = covDofs[cit->second * srcTagSize + s];
+        double* vr = tlC.vr_wr + nRealsPerCell * n;
         for( int v = 0; v < maxVerts; ++v )
         {
             vi[5 + srcTagSize + v] = ( v < nconn ? vgids[v] : -1 );
-            for( int d = 0; d < 3; ++d )
-                tlC.vr_wr[3 * maxVerts * n + 3 * v + d] = ( v < nconn ? vcoords[3 * v + d] : 0.0 );
+            for( int d = 0; d < 3; ++d ) vr[3 * v + d] = ( v < nconn ? vcoords[3 * v + d] : 0.0 );
+        }
+        // The source area behind each slot's DoF (the FV cell area, or the assembled nodal area
+        // of a continuous source), so the receiver's OfflineMap area array can cover the
+        // appended columns as OfflineMap::CheckMap requires.
+        for( int s = 0; s < srcTagSize; ++s )
+        {
+            const size_t slot = cit->second * srcTagSize + s;
+            const int c       = ( slot < col_dtoc_dofmap.size() ? col_dtoc_dofmap[slot] : -1 );
+            vr[3 * maxVerts + s] = ( c >= 0 && (unsigned)c < srcAreas.GetRows() ? srcAreas[c] : 0.0 );
         }
         tlC.inc_n();
     }
@@ -415,10 +426,11 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
     std::vector< EntityHandle > newCells;
     Range newVerts;
     std::vector< int > newDofs;
+    std::vector< double > newAreas;
     for( const auto& kv : tupleOfCellGid )
     {
         const int* vi     = tlC.vi_rd + nIntsPerCell * kv.second;
-        const double* vr  = tlC.vr_rd + 3 * maxVerts * kv.second;
+        const double* vr  = tlC.vr_rd + nRealsPerCell * kv.second;
         const int cellGid = vi[1], nconn = vi[2];
         if( covIndexOfGid.count( cellGid ) )
             MB_SET_ERR( MB_FAILURE, "source cell " << cellGid << " arrived although it is already in the coverage" );
@@ -446,6 +458,7 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
         if( imaskTag ) MB_CHK_ERR( m_interface->tag_set_data( imaskTag, &cell, 1, vi + 4 ) );
         newCells.push_back( cell );
         newDofs.insert( newDofs.end(), vi + 5, vi + 5 + srcTagSize );
+        newAreas.insert( newAreas.end(), vr + 3 * maxVerts, vr + 3 * maxVerts + srcTagSize );
     }
     MB_CHK_ERR( m_remapper->AppendCoverageEntities( newCells, newVerts ) );
 
@@ -456,6 +469,16 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
     for( size_t j = 0; j < nCovOrig * srcTagSize && j < col_gdofmap.size() && (int)j < m_nTotDofs_SrcCov; ++j )
         if( col_gdofmap[j] != UINT_MAX ) colOfGid.emplace( (int)col_gdofmap[j], (int)j );
     col_dtoc_dofmap.resize( ( nCovOrig + newCells.size() ) * srcTagSize, -1 );
+    // OfflineMap::CheckMap asserts that the source area array spans every matrix column; the
+    // appended columns get the area their provider holds for the same DoF (the writer never
+    // reads past m_nTotDofs_SrcCov, so area_a in the file is unchanged).
+    DataArray1D< double >& areas = this->GetSourceAreas();
+    if( areas.GetRows() < (size_t)( m_nTotDofs_SrcCov + m_nColsAppended ) )
+    {
+        DataArray1D< double > grown( m_nTotDofs_SrcCov + m_nColsAppended );
+        for( size_t c = 0; c < areas.GetRows(); ++c ) grown[c] = areas[c];
+        areas = grown;
+    }
     std::vector< char > fed( m_nColsAppended, 0 );
     for( size_t j = 0; j < newCells.size(); ++j )
         for( int s = 0; s < srcTagSize; ++s )
@@ -464,7 +487,11 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
             auto it        = colOfGid.find( gdof );
             if( it == colOfGid.end() ) continue;
             col_dtoc_dofmap[( nCovOrig + j ) * srcTagSize + s] = it->second;
-            if( it->second >= m_nTotDofs_SrcCov ) fed[it->second - m_nTotDofs_SrcCov] = 1;
+            if( it->second >= m_nTotDofs_SrcCov )
+            {
+                fed[it->second - m_nTotDofs_SrcCov] = 1;
+                areas[it->second]                   = newAreas[j * srcTagSize + s];
+            }
         }
     for( int c = 0; c < m_nColsAppended; ++c )
         if( !fed[c] )
