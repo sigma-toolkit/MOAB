@@ -345,10 +345,11 @@ class TempestOnlineMap : public OfflineMap
                                         DataArray1D< double >& nodalArea );
 
     /// How rows of a continuous-GLL target are put together across ranks. Exchange: element
-    /// rows are shipped to the DoF owner and summed in ascending element GLOBAL_ID order
-    /// (GllRowAssembler); the owner alone emits the row. Legacy: every rank emits its partial
-    /// rows and the writer sees duplicates -- kept for A/B comparison and for the online iMOAB
-    /// apply, which still expects every rank to hold its own rows.
+    /// rows are shipped to every rank sharing the DoF and summed there in ascending element
+    /// GLOBAL_ID order (GllRowAssembler), so all sharers hold the same complete row; the owner
+    /// alone writes it to a file, every sharer applies it locally. Legacy: every rank keeps its
+    /// partial rows normalised by its partial nodal area -- kept for A/B comparison only
+    /// (mbtempest --gll_assembly legacy, iMOAB MOAB_GLL_ASSEMBLY=legacy).
     enum class GllRowAssembly
     {
         Legacy,
@@ -371,9 +372,11 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode ExchangeGhostPiecePayload( int L, std::vector< double >& payload );
 
     /**
-     * @brief Assemble the staged piece terms (add_row_piece) onto the row DoFs
-     *        listed in rowGdofOfLocal (each term already divided by the nodal area) and emit the rows
-     *        this rank owns into the sparse matrix. Sets m_rowOwned.
+     * @brief Assemble the staged piece terms (add_row_piece) onto the row DoFs listed in
+     *        rowGdofOfLocal (each term already divided by the nodal area) and write every local
+     *        row -- owned or not, all sharers receive the same assembled row -- into the
+     *        TempestRemap sparse matrix, before the Eigen matrix is built from it. Sets
+     *        m_rowOwned (the writer's emission mask) and runs ExtendCoverageForAssembledRows().
      */
     moab::ErrorCode EmitAssembledGllRows( GllRowAssembler& asmb, const std::vector< unsigned >& rowGdofOfLocal );
 
@@ -708,23 +711,25 @@ class TempestOnlineMap : public OfflineMap
     std::vector< char > m_rowOwned;
     GllRowAssembly m_gllAssembly = GllRowAssembly::Legacy;
 
-    /* Exchange-mode bookkeeping (set by EmitAssembledGllRows). An owner's assembled row can
-     * reference source DoFs outside its coverage: they are appended as matrix columns
-     * [m_nTotDofs_SrcCov, m_nTotDofs_SrcCov + m_nColsAppended). ApplyWeights fetches their
-     * values from a rank that has them in coverage, and after the product sends each owned
-     * shared row value to the other holders of that node, whose own rows are empty. */
-    int m_nColsAppended  = 0;
-    bool m_applyExchange = false;
-    std::vector< int > m_appColSendTo, m_appColSendCol, m_appColSendGid;  // provider side
-    std::map< int, int > m_appColOfGid;                                   // requester: gid -> column
-    std::vector< int > m_rowSendTo, m_rowSendRow, m_rowSendGid;          // row owner side
-    std::map< int, int > m_rowOfGid;                                      // non-owner: gid -> row
+    /* Exchange-mode bookkeeping (set by EmitAssembledGllRows). An assembled row of a shared
+     * node can reference source DoFs this rank never had in coverage -- they were contributed by
+     * a neighbour's element. They are appended as matrix columns
+     * [m_nTotDofs_SrcCov, m_nTotDofs_SrcCov + m_nColsAppended); the writer keeps that view.
+     * For the apply, ExtendCoverageForAssembledRows() migrates the source cells carrying those
+     * DoFs into this rank's coverage set once, so their values arrive with every other coverage
+     * value (the coupler's coverage comm graph, or the analytic definition in mbtempest) and
+     * the product is purely local. */
+    int m_nColsAppended = 0;
+    std::map< int, int > m_appColOfGid;  // appended source DoF gid -> matrix column
 
-    /// Collective: build the two exchange plans above. dir is the row DoF directory.
-    moab::ErrorCode SetupExchangeApply( const SharedDofDirectory& dir, const std::map< int, int >& localRowOf );
-    /// Collective, forward apply only: fill appended columns / broadcast owned rows.
-    moab::ErrorCode ExchangeAppendedColumns();
-    moab::ErrorCode ExchangeOwnedRows();
+    /**
+     * @brief Collective, once after EmitAssembledGllRows: fetch the source cells behind the
+     *        appended columns from a rank that holds them, add them to the coverage set and to
+     *        the ordered coverage entity list (after the original coverage), and extend
+     *        col_dtoc_dofmap so a tag read over that list feeds the appended columns. Bumps the
+     *        remapper's coverage generation.
+     */
+    moab::ErrorCode ExtendCoverageForAssembledRows();
 
     std::map< int, int > rowMap, colMap;
     int m_input_order, m_output_order;
