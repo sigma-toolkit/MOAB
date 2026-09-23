@@ -4,6 +4,8 @@ AUTOMAKE_OPTIONS = foreign subdir-objects no-dependencies
 SUBDIRS = . io obb perf
 if HAVE_HDF5
   SUBDIRS += h5file
+  # mbconvert/mbpart regression cases (their outputs are .h5m, as under CMake)
+  SUBDIRS += tool_regression
 endif
 if PARALLEL
   SUBDIRS += parallel
