@@ -6282,7 +6282,15 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     {
         const double dNormalTolerance = 1.0E-8;
         const double dStrictTolerance = 1.0E-12;
-        weightMap->CheckMap( true, true, ( fMonotoneTypeID && *fMonotoneTypeID ), dNormalTolerance, dStrictTolerance );
+        try
+        {
+            weightMap->CheckMap( true, true, ( fMonotoneTypeID && *fMonotoneTypeID ), dNormalTolerance,
+                                 dStrictTolerance );
+        }
+        catch( Exception& e )
+        {
+            MB_SET_ERR( moab::MB_FAILURE, "TempestRemap exception in CheckMap: " << e.ToString() );
+        }
     }
 
     return moab::MB_SUCCESS;
