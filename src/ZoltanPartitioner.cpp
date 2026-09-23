@@ -47,8 +47,6 @@ static int NumPoints       = 0;
 static int* NumEdges       = NULL;
 static int* NborGlobalId   = NULL;
 static int* NborProcs      = NULL;
-static double* ObjWeights  = NULL;
-static double* EdgeWeights = NULL;
 static int* Parts          = NULL;
 
 const bool debug = false;
@@ -242,8 +240,6 @@ ErrorCode ZoltanPartitioner::repartition_to_procs( std::vector< double >& x,
     NumEdges     = NULL;
     NborGlobalId = NULL;
     NborProcs    = NULL;
-    ObjWeights   = NULL;
-    EdgeWeights  = NULL;
     Parts        = NULL;
 
     float version;
@@ -350,8 +346,6 @@ ErrorCode ZoltanPartitioner::repartition( std::vector< double >& x,
     NumEdges     = NULL;
     NborGlobalId = NULL;
     NborProcs    = NULL;
-    ObjWeights   = NULL;
-    EdgeWeights  = NULL;
     Parts        = NULL;
 
     float version;
@@ -527,8 +521,6 @@ ErrorCode ZoltanPartitioner::partition_mesh_and_geometry( const double part_geom
                                                           const int part_dim,
                                                           const bool write_as_sets,
                                                           const bool write_as_tags,
-                                                          const int obj_weight,
-                                                          const int edge_weight,
                                                           const int projection_type,
                                                           const bool recompute_rcb_box,
                                                           const bool print_time )
@@ -556,7 +548,6 @@ ErrorCode ZoltanPartitioner::partition_mesh_and_geometry( const double part_geom
     std::vector< double > pts;  // x[0], y[0], z[0], ... from MOAB
     std::vector< int > ids;     // point ids from MOAB
     std::vector< int > adjs, length, parts;
-    std::vector< double > obj_weights, edge_weights;
     Range elems;
 
     // Get a mesh from MOAB and diide it across processors.
@@ -609,13 +600,7 @@ ErrorCode ZoltanPartitioner::partition_mesh_and_geometry( const double part_geom
         std::cout << " time to assemble graph: " << ( clock() - t ) / (double)CLOCKS_PER_SEC << "s. \n";
         t = clock();
     }
-    double* o_wgt = NULL;
-    double* e_wgt = NULL;
-    if( obj_weights.size() > 0 ) o_wgt = &obj_weights[0];
-    if( edge_weights.size() > 0 ) e_wgt = &edge_weights[0];
-
-    myNumPts = mbInitializePoints( (int)ids.size(), &pts[0], &ids[0], &adjs[0], &length[0], o_wgt, e_wgt, &parts[0],
-                                   part_geom );
+    myNumPts = mbInitializePoints( (int)ids.size(), &pts[0], &ids[0], &adjs[0], &length[0], &parts[0], part_geom );
 
     // Initialize Zoltan.  This is a C call.  The simple C++ code
     // that creates Zoltan objects does not keep track of whether
@@ -679,22 +664,6 @@ ErrorCode ZoltanPartitioner::partition_mesh_and_geometry( const double part_geom
     // request only partition assignments
     retval = myZZ->Set_Param( "RETURN_LISTS", "PARTITION ASSIGNMENTS" );
     if( ZOLTAN_OK != retval ) return MB_FAILURE;
-
-    if( obj_weight > 0 )
-    {
-        std::ostringstream str;
-        str << obj_weight;
-        retval = myZZ->Set_Param( "OBJ_WEIGHT_DIM", str.str().c_str() );
-        if( ZOLTAN_OK != retval ) return MB_FAILURE;
-    }
-
-    if( edge_weight > 0 )
-    {
-        std::ostringstream str;
-        str << edge_weight;
-        retval = myZZ->Set_Param( "EDGE_WEIGHT_DIM", str.str().c_str() );
-        if( ZOLTAN_OK != retval ) return MB_FAILURE;
-    }
 
     // Call backs:
 
@@ -1128,8 +1097,6 @@ int ZoltanPartitioner::mbInitializePoints( int npts,
                                            int* ids,
                                            int* adjs,
                                            int* length,
-                                           double* obj_weights,
-                                           double* edge_weights,
                                            int* parts,
                                            bool part_geom )
 {
@@ -1214,7 +1181,6 @@ int ZoltanPartitioner::mbInitializePoints( int npts,
         pts    = (double*)malloc( sizeof( double ) * 3 * mySize );
         ids    = (int*)malloc( sizeof( int ) * mySize );
         length = (int*)malloc( sizeof( int ) * mySize );
-        if( obj_weights != NULL ) obj_weights = (double*)malloc( sizeof( double ) * mySize );
         MPI_Recv( pts, 3 * mySize, MPI_DOUBLE, 0, 0x01, mbpc->comm(), &stat );
         MPI_Recv( ids, mySize, MPI_INT, 0, 0x03, mbpc->comm(), &stat );
         MPI_Recv( length, mySize, MPI_INT, 0, 0x06, mbpc->comm(), &stat );
@@ -1224,7 +1190,6 @@ int ZoltanPartitioner::mbInitializePoints( int npts,
             sum += length[j];
 
         adjs = (int*)malloc( sizeof( int ) * sum );
-        if( edge_weights != NULL ) edge_weights = (double*)malloc( sizeof( double ) * sum );
         nborProcs = (int*)malloc( sizeof( int ) * sum );
         MPI_Recv( adjs, sum, MPI_INT, 0, 0x07, mbpc->comm(), &stat );
         MPI_Recv( nborProcs, sum, MPI_INT, 0, 0x08, mbpc->comm(), &stat );
@@ -1236,8 +1201,6 @@ int ZoltanPartitioner::mbInitializePoints( int npts,
     NumEdges     = length;
     NborGlobalId = adjs;
     NborProcs    = nborProcs;
-    ObjWeights   = obj_weights;
-    EdgeWeights  = edge_weights;
     Parts        = parts;
 
     return mySize;
@@ -1389,15 +1352,14 @@ void mbGetObjectList( void* /* userDefinedData */,
                       int /* numLids */,
                       ZOLTAN_ID_PTR gids,
                       ZOLTAN_ID_PTR lids,
-                      int wgt_dim,
-                      float* obj_wgts,
+                      int /* wgt_dim: no object weights are set */,
+                      float* /* obj_wgts */,
                       int* err )
 {
     for( int i = 0; i < NumPoints; i++ )
     {
         gids[i] = GlobalIds[i];
         lids[i] = i;
-        if( wgt_dim > 0 ) obj_wgts[i] = ObjWeights[i];
     }
 
     *err = 0;
@@ -1481,8 +1443,8 @@ void mbGetEdgeList( void* /* userDefinedData */,
                     int* /* numEdges */,
                     ZOLTAN_ID_PTR nborGlobalIds,
                     int* nborProcs,
-                    int wgt_dim,
-                    float* edge_wgts,
+                    int /* wgt_dim: no edge weights are set */,
+                    float* /* edge_wgts */,
                     int* err )
 {
     int i, id, idSum, j;
@@ -1507,7 +1469,6 @@ void mbGetEdgeList( void* /* userDefinedData */,
         {
             nborGlobalIds[next] = NborGlobalId[idSum];
             nborProcs[next]     = NborProcs[idSum];
-            if( wgt_dim > 0 ) edge_wgts[next] = EdgeWeights[idSum];
             next++;
             idSum++;
         }
@@ -1655,8 +1616,6 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
     NumEdges     = &length[0];
     NborGlobalId = &adjacencies[0];
     NborProcs    = &nbor_proc[0];
-    ObjWeights   = NULL;
-    EdgeWeights  = NULL;
     Parts        = NULL;
 
     float version;

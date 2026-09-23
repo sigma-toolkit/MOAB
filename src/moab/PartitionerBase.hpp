@@ -58,8 +58,6 @@ class PartitionerBase
                                                    const int part_dim           = 3,
                                                    const bool write_as_sets     = true,
                                                    const bool write_as_tags     = false,
-                                                   const int obj_weight         = 0,
-                                                   const int edge_weight        = 0,
                                                    const int projection_type    = 0,
                                                    const bool recompute_rcb_box = false,
                                                    const bool print_time        = false ) = 0;
