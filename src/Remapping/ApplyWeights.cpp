@@ -16,6 +16,7 @@
 #include "moab/Remapping/TempestOnlineMap.hpp"
 
 #include <algorithm>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -202,6 +203,63 @@ inline void deterministicSparseMatTransposeVecMulNative( const typename moab::Te
 }
 ///////////////////////////////////////////////////////////////////////////////
 
+// Row-by-row product from a CSR plan whose entries are already in the order they must be summed.
+inline void deterministicSparseMatVecMulSorted( const std::vector< int >& rowPtr,
+                                                const std::vector< int >& col,
+                                                const std::vector< double >& val,
+                                                const typename moab::TempestOnlineMap::WeightColVector& x,
+                                                typename moab::TempestOnlineMap::WeightRowVector& result )
+{
+    const int nrows = (int)rowPtr.size() - 1;
+    for( int r = 0; r < nrows; ++r )
+    {
+        double sum = 0.0;
+        for( int k = rowPtr[r]; k < rowPtr[r + 1]; ++k ) sum += val[k] * x( col[k] );
+        result( r ) = sum;
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void moab::TempestOnlineMap::BuildApplyPlan()
+{
+    // One entry list per row, ordered by the GLOBAL id of the column (col_gdofmap), not by the
+    // local column index. Local column numbering follows the coverage: it differs between
+    // decompositions, and columns appended by the cross-rank row assembly sit at the end. Two
+    // ranks holding the same row (or one rank and a serial run) sum the same terms in the same
+    // order and get the same bits. Entries whose column has no global id (there are none for a
+    // well-formed map) sort after the others, by local index.
+    const int nrows = (int)m_weightMatrix.rows();
+    m_applyRowPtr.assign( nrows + 1, 0 );
+    m_applyCol.clear();
+    m_applyVal.clear();
+    m_applyCol.reserve( m_weightMatrix.nonZeros() );
+    m_applyVal.reserve( m_weightMatrix.nonZeros() );
+    std::vector< std::tuple< long, int, double > > row;  // (sort key, local col, value)
+    for( int r = 0; r < nrows; ++r )
+    {
+        row.clear();
+        for( WeightMatrix::InnerIterator it( m_weightMatrix, r ); it; ++it )
+        {
+            const int c    = (int)it.col();
+            const long key = ( c < (int)col_gdofmap.size() && col_gdofmap[c] != UINT_MAX )
+                                 ? (long)col_gdofmap[c]
+                                 : (long)UINT_MAX + 1L + c;
+            row.emplace_back( key, c, it.value() );
+        }
+        std::sort( row.begin(), row.end() );
+        for( const auto& e : row )
+        {
+            m_applyCol.push_back( std::get< 1 >( e ) );
+            m_applyVal.push_back( std::get< 2 >( e ) );
+        }
+        m_applyRowPtr[r + 1] = (int)m_applyCol.size();
+    }
+    m_applyPlanStale = false;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& srcVals,
                                                       std::vector< double >& tgtVals,
                                                       bool transpose )
@@ -262,8 +320,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
 #endif
         }
 
-        // Now apply the operator: m_rowVector = m_weightMatrix * m_colVector;
-        deterministicSparseMatVecMulClean( m_weightMatrix, m_colVector, m_rowVector );
+        // Now apply the operator: m_rowVector = m_weightMatrix * m_colVector, every row summed in
+        // ascending global column id (see BuildApplyPlan), so the result does not depend on how
+        // the columns are numbered locally.
+        if( m_applyPlanStale ) this->BuildApplyPlan();
+        deterministicSparseMatVecMulSorted( m_applyRowPtr, m_applyCol, m_applyVal, m_colVector, m_rowVector );
+        // deterministicSparseMatVecMulClean( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMul( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulNative( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulKahan( m_weightMatrix, m_colVector, m_rowVector );
