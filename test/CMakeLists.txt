@@ -244,7 +244,7 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                     parallel/imoab_ptest2.cpp parallel/imoab_read_compute_map.cpp
                     parallel/imoab_scrip.cpp parallel/imoab_setwithGid.cpp parallel/imoab_phatm_ocn_coupler.cpp
                     parallel/imoab_apg2_ol_coupler.cpp parallel/imoab_spmv_bfb.cpp
-                    parallel/imoab_dualmap_caas.cpp )
+                    parallel/imoab_dualmap_caas.cpp parallel/imoab_gll_target.cpp )
     
     foreach( fname ${MBTR_TESTS} )
       string( REPLACE ".cpp" "" base ${fname} )
@@ -287,7 +287,7 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     # ${MOAB_BUILD}/test/parallel); MBCMPFILES is the h5m comparator the
     # tol-mode configs require. Both are wired through ENVIRONMENT below.
     set(_imoab_bfb_configs
-        dualmap_caas spmv_bfb
+        dualmap_caas spmv_bfb gll_target_fv_cgll gll_target_cgll_cgll
         coupler coupler_bfb coupler_bilin coupler_twohop
         map_target read_compute_map map_r2l
         phatm_ocn_coupler domain_culling scrip setwithgid ptest2)
