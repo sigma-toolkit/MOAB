@@ -502,8 +502,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     }
 #endif
 
-    // Number of non-zeros in the remap matrix operator
-    int nS = m_weightMatrix.nonZeros();
+    // Number of non-zeros in the remap matrix operator, counting a row replicated on several
+    // sharers once (on its owner)
+    int nS = this->NumEmittedNonZeros();
 
 #if defined( MOAB_HAVE_MPI )
     int locbuf[5] = { (int)nA, (int)nB, nS, nSourceNodesPerFace, nTargetNodesPerFace };
@@ -590,6 +591,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 #endif
     for( int i = 0; i < m_weightMatrix.outerSize(); ++i )
     {
+        if( !this->IsRowEmitted( i ) ) continue;  // another rank owns this replicated row
         for( WeightMatrix::InnerIterator it( m_weightMatrix, i ); it; ++it )
         {
             vecRow[offset] = 1 + this->GetRowGlobalDoF( it.row() );  // row index
@@ -987,7 +989,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     int tot_vsrc_size                    = dSourceVertexLon.GetRows() * dSourceVertexLon.GetColumns();
     int tot_vtgt_size                    = m_dTargetVertexLon.GetRows() * m_dTargetVertexLon.GetColumns();
 
-    const int weightMatNNZ = m_weightMatrix.nonZeros();
+    const int weightMatNNZ = this->NumEmittedNonZeros();
     moab::Tag tagMapMetaData, tagMapIndexRow, tagMapIndexCol, tagMapValues, srcEleIDs, tgtEleIDs;
     MB_CHK_SET_ERR( m_interface->tag_get_handle( "SMAT_DATA", 13, moab::MB_TYPE_INTEGER, tagMapMetaData,
                                                  moab::MB_TAG_CREAT | moab::MB_TAG_SPARSE ),
@@ -1070,6 +1072,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     // Loop over the matrix entries and find the max global ID for rows and columns
     for( int k = 0, offset = 0; k < m_weightMatrix.outerSize(); ++k )
     {
+        if( !this->IsRowEmitted( k ) ) continue;  // another rank owns this replicated row
         for( moab::TempestOnlineMap::WeightMatrix::InnerIterator it( m_weightMatrix, k ); it; ++it, ++offset )
         {
             smatrowvals[offset] = this->GetRowGlobalDoF( it.row() );
