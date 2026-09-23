@@ -48,6 +48,7 @@ run_bfb_harness() {
     local reload=1
     [ -n "${LOAD_FLAGS:-}" ] || reload=0
     local fail=0
+    local dtol="${DIGEST_TOLERANCE:-}"
 
     if [ $reload -eq 1 ]; then
     section "Phase A: serial compute online + write maps"
@@ -89,7 +90,6 @@ run_bfb_harness() {
         _stash_artifacts "$n"
     done
 
-    local dtol="${DIGEST_TOLERANCE:-}"
     if [ -n "$dtol" ]; then
         section "Phase D: tolerance digest compare (rel-tol=$dtol)"
     else
