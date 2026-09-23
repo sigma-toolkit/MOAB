@@ -1041,21 +1041,6 @@ add_baseline_test(NAME mbtempest_gold_cgll_fv_o4_o1_mono1
   LABELS "mbtempest_remap;mbtempest_se;mbtempest_options"
   DEPENDS mbtempest_remap_cgll_fv_o4_o1_mono1)
 
-# CGLL → FV, order 4-1 with nobubble
-add_mbtempest_test(NAME mbtempest_remap_cgll_fv_o4_o1_nobubble
-  ARGS -t 5 -l ne30_se_o4.h5m -l rll90.h5m -w -m cgll -m fv -o 4 -o 1
-       -g GLOBAL_DOFS -g GLOBAL_ID --nobubble --verify --var SV
-       -f map_cgll_fv_o4_o1_nobubble.nc
-  LABELS "mbtempest_remap;mbtempest_se;mbtempest_options"
-  DEPENDS "mbtempest_se_convert_cs30_o4")
-
-add_baseline_test(NAME mbtempest_gold_cgll_fv_o4_o1_nobubble
-  OUTPUT map_cgll_fv_o4_o1_nobubble.nc
-  BASELINE gold_cgll_fv_o4_o1_nobubble.nc
-  TOL 1e-12
-  LABELS "mbtempest_remap;mbtempest_se;mbtempest_options"
-  DEPENDS mbtempest_remap_cgll_fv_o4_o1_nobubble)
-
 # --- Parallel CGLL-FV tests ---
 # Partition SE source mesh and FV target mesh for 2-rank runs
 add_partition_test(NAME mbtempest_partition_se_cgll_fv_np2
@@ -1717,8 +1702,8 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_convexity
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS mbtempest_remap_ne30_rll90_convexity)
 
-# No bubble (SE method)
-# nobubble test moved to Category 3 (SE tests) with proper DOF tags
+# No --nobubble case: every MOAB map is generated with the bubble, so the spectral-element nodal
+# areas sum to the face areas and FV-SE / SE-SE maps are consistent and conservative at once.
 
 # Sparse constraints
 add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_sparse

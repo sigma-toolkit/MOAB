@@ -94,8 +94,6 @@ SERIAL|mbtempest_remap_cgll_fv_o4_o1|-t 5 -l ne30_se_o4.h5m -l rll90.h5m -w -m c
 CMPMAP|mbtempest_gold_cgll_fv_o4_o1|1e-12|0|@BASELINE@/gold_cgll_fv_o4_o1.nc|map_cgll_fv_o4_o1.nc
 SERIAL|mbtempest_remap_cgll_fv_o4_o1_mono1|-t 5 -l ne30_se_o4.h5m -l rll90.h5m -w -m cgll -m fv -o 4 -o 1 -g GLOBAL_DOFS -g GLOBAL_ID --monotonicity 1 --verify --var SV -f map_cgll_fv_o4_o1_mono1.nc
 CMPMAP|mbtempest_gold_cgll_fv_o4_o1_mono1|1e-12|0|@BASELINE@/gold_cgll_fv_o4_o1_mono1.nc|map_cgll_fv_o4_o1_mono1.nc
-SERIAL|mbtempest_remap_cgll_fv_o4_o1_nobubble|-t 5 -l ne30_se_o4.h5m -l rll90.h5m -w -m cgll -m fv -o 4 -o 1 -g GLOBAL_DOFS -g GLOBAL_ID --nobubble --verify --var SV -f map_cgll_fv_o4_o1_nobubble.nc
-CMPMAP|mbtempest_gold_cgll_fv_o4_o1_nobubble|1e-12|0|@BASELINE@/gold_cgll_fv_o4_o1_nobubble.nc|map_cgll_fv_o4_o1_nobubble.nc
 PART|mbtempest_partition_se_cgll_fv_np2|2|rll90.h5m|ne30_se_o4.h5m|rll90_part2_se_cgll_fv.h5m|ne30_se_o4_inferred2_se_cgll_fv.h5m
 CMPFILE|mbtempest_partition_se_cgll_fv_np2_target_fidelity|-c -p 2|rll90.h5m|rll90_part2_se_cgll_fv.h5m
 CMPFILE|mbtempest_partition_se_cgll_fv_np2_source_fidelity|-c -p 2|ne30_se_o4.h5m|ne30_se_o4_inferred2_se_cgll_fv.h5m

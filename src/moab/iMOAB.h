@@ -1295,8 +1295,11 @@ ErrCode iMOAB_WriteMapFile(
  * \param[in] disc_order_source   (int *)                   The discretization order for the solution field on the source grid.
  * \param[in] disc_method_target  (iMOAB_String)            The discretization type ("fv", "cgll", "dgll") for the solution field on the source grid.
  * \param[in] disc_order_target   (int *)                   The discretization order for the solution field on the source grid.
- * \param[in] fNoBubble           (int *)                   The flag to indicate whether to use bubbles in the interior of SE nodes.
- *                                                          Default: true i.e., no bubbles used.
+ * \param[in] fNoBubble           (int *)                   Set to 0 (bubble on; the value every MOAB driver uses) so the GLL nodal areas of a
+ *                                                          spectral-element mesh sum to its face areas and an FV->SE or SE->SE map can be
+ *                                                          consistent and conservative at once; 1 drops the bubble and leaves the map
+ *                                                          conservative only to the quadrature error of the element areas. A null pointer
+ *                                                          also means bubble on.
  * \param[in] fMonotoneTypeID     (int *)                   The flag to indicate whether solution monotonicity is to be preserved. 0: none, 1: mono.
  * \param[in] fVolumetric         (int *)                   The flag to indicate whether we need to compute volumetric projection weights.
  * \param[in] fNoConservation     (int *)                   The flag to indicate whether to ignore conservation of solution field during projection.

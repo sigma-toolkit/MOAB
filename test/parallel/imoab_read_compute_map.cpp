@@ -327,7 +327,7 @@ int main( int argc, char* argv[] )
     const iMOAB_String map_from_mem_identifier = "map-computed-online";
     const iMOAB_String disc_methods[2]         = { "fv", "fv" };
     const iMOAB_String dof_tag_names[2]        = { "GLOBAL_ID", "GLOBAL_ID" };
-    int fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 0, fNoConserve = 0, fNoBubble = 1, fInverseDistanceMap = 0;
+    int fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 0, fNoConserve = 0, fNoBubble = 0, fInverseDistanceMap = 0;
     if( couComm != MPI_COMM_NULL )
     {
         // compute the mesh intersection between ATM and OCN
