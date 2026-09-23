@@ -160,8 +160,11 @@ int main( int argc, char* argv[] )
     opts.addOpt< void >( ",T", "Print CPU time for each phase.", &print_time );
 
     int projection_type = 0;
-    opts.addOpt< int >( "project_on_sphere,p",
-                        "use spherical coordinates (1) or gnomonic projection (2) for partitioning ",
+    // Long form only: -p is --parmetis. (It was registered here too, and the later registration
+    // won, so with ParMETIS built -p silently meant --project_on_sphere.)
+    opts.addOpt< int >( "project_on_sphere",
+                        "Partition in spherical coordinates (1) or in a gnomonic projection onto the "
+                        "cube faces (2) instead of Cartesian coordinates. For meshes on a sphere.",
                         &projection_type );
 #ifdef MOAB_HAVE_METIS
     bool partition_tagged_sets = false;
