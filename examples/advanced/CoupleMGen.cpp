@@ -126,7 +126,8 @@ int main( int argc, char* argv[] )
 
     popts.addOpt< int >( string( "ghost_layers,g" ), string( "Number of ghost layers (default=0)" ), &opts.GL );
 
-    popts.addOpt< void >( "parallel_merge,p", "use parallel mesh merge, not vertex ID based merge", &opts.parmerge );
+    // Long form only: -p is --print below. (Both were registered as -p, and the later one won.)
+    popts.addOpt< void >( "parallel_merge", "use parallel mesh merge, not vertex ID based merge", &opts.parmerge );
 
     Coupler::Method method = Coupler::LINEAR_FE;
 
