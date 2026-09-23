@@ -340,8 +340,10 @@ endif()
 
 # ------------------------------------------------------------------------------------------
 # ctest banners. Everything registered here is a mesh test unless it reads or writes a file
-# format (io) or drives an API on top of the mesh rather than the mesh itself (general).
+# format (io), exercises the iMOAB interface (iMOAB), or drives something else on top of the
+# mesh rather than the mesh itself (general).
 # ------------------------------------------------------------------------------------------
 moab_banner_matching( io "^(mhdf_public_test|TestMHDFParallel|file_options_test)$" )
-moab_banner_matching( general "^(imoab_|test_remapping$|gll_assembly_test|test_prog_opt$)" )
+moab_banner_matching( iMOAB "^imoab_" )
+moab_banner_matching( general "^(test_remapping$|gll_assembly_test|test_prog_opt$)" )
 moab_banner_remaining( core )
