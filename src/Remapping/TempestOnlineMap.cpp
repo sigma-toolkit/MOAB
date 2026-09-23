@@ -2764,62 +2764,25 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     return moab::MB_SUCCESS;
 }
 
-moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& solnTag,
-                                                                  const std::string& solnName,
-                                                                  moab::Remapper::IntersectionContext ctx,
-                                                                  sample_function testFunction,
-                                                                  moab::Tag* clonedSolnTag,
-                                                                  std::string cloneSolnName )
+namespace
 {
-    const bool outputEnabled = ( is_root );
-    int discOrder;
-    DiscretizationType discMethod;
-    // moab::EntityHandle meshset;
-    std::vector< moab::EntityHandle > entities;
-    Mesh* trmesh;
-    switch( ctx )
-    {
-        case Remapper::SourceMesh:
-            // meshset    = m_remapper->m_covering_source_set;
-            trmesh     = m_remapper->m_covering_source;
-            if( m_remapper->point_cloud_source )
-                entities.assign( m_remapper->m_covering_source_vertices.begin(), m_remapper->m_covering_source_vertices.end() );
-            else
-                entities = m_remapper->m_covering_source_ordered.handles;
-            discOrder  = m_nDofsPEl_Src;
-            discMethod = m_eInputType;
-            break;
-
-        case Remapper::TargetMesh:
-            // meshset = m_remapper->m_target_set;
-            trmesh = m_remapper->m_target;
-            if( m_remapper->point_cloud_target )
-                entities.assign( m_remapper->m_target_vertices.begin(), m_remapper->m_target_vertices.end() );
-            else
-                entities = m_remapper->m_target_ordered.handles;
-            discOrder  = m_nDofsPEl_Dest;
-            discMethod = m_eOutputType;
-            break;
-
-        default:
-            if( outputEnabled )
-                std::cout << "Invalid context specified for defining an analytical solution tag" << std::endl;
-            return moab::MB_FAILURE;
-    }
-
-    // Let us create teh solution tag with appropriate information for name, discretization order
-    // (DoF space)
-    MB_CHK_ERR( m_interface->tag_get_handle( solnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE, solnTag,
-                                             MB_TAG_DENSE | MB_TAG_CREAT ) );
-    if( clonedSolnTag != nullptr )
-    {
-        if( cloneSolnName.size() == 0 )
-        {
-            cloneSolnName = solnName + std::string( "Cloned" );
-        }
-        MB_CHK_ERR( m_interface->tag_get_handle( cloneSolnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE,
-                                                 *clonedSolnTag, MB_TAG_DENSE | MB_TAG_CREAT ) );
-    }
+// Sample (GLL) or integrate (FV) an analytic function on every face of trmesh and store the
+// result on the MOAB entity behind each face, entities[i] <-> trmesh->faces[i]. dtoc maps a
+// tag slot (element, p, q) to the index of its unique node in the mesh's GLL numbering; pass
+// nullptr to derive it from the mesh itself.
+moab::ErrorCode sample_analytic_on_mesh( moab::Interface* mbi,
+                                         Mesh* trmesh,
+                                         const std::vector< moab::EntityHandle >& entities,
+                                         const std::vector< int >* dtoc,
+                                         int discOrder,
+                                         moab::TempestOnlineMap::DiscretizationType discMethod,
+                                         moab::Tag solnTag,
+                                         moab::TempestOnlineMap::sample_function testFunction,
+                                         bool outputEnabled )
+{
+    constexpr auto DiscretizationType_FV   = moab::TempestOnlineMap::DiscretizationType_FV;
+    constexpr auto DiscretizationType_CGLL = moab::TempestOnlineMap::DiscretizationType_CGLL;
+    constexpr auto DiscretizationType_DGLL = moab::TempestOnlineMap::DiscretizationType_DGLL;
 
     // Triangular quadrature rule
     const int TriQuadratureOrder = 10;
@@ -3008,30 +2971,32 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
             }
         }
 
-        // Let us rearrange the data based on DoF ID specification
-        if( ctx == Remapper::SourceMesh )
+        // Let us rearrange the data based on DoF ID specification. Without a caller-supplied
+        // slot map (a mesh built for this call alone) the map is the one SetDOFmapAssociation
+        // would build from this mesh's GLL metadata.
+        std::vector< int > localDtoc;
+        if( !dtoc )
         {
-            for( unsigned j = 0; j < entities.size(); j++ )
+            localDtoc.resize( discOrder * discOrder * nElements );
+            for( int k = 0; k < nElements; k++ )
                 for( int p = 0; p < discOrder; p++ )
                     for( int q = 0; q < discOrder; q++ )
                     {
-                        const int offsetDOF = j * discOrder * discOrder + p * discOrder + q;
-                        dVarMB[offsetDOF]   = dVar[col_dtoc_dofmap[offsetDOF]];
+                        const int offsetDOF = k * discOrder * discOrder + p * discOrder + q;
+                        localDtoc[offsetDOF] = ( fDiscontinuous ? offsetDOF : dataGLLNodes[p][q][k] - 1 );
                     }
+            dtoc = &localDtoc;
         }
-        else
-        {
-            for( unsigned j = 0; j < entities.size(); j++ )
-                for( int p = 0; p < discOrder; p++ )
-                    for( int q = 0; q < discOrder; q++ )
-                    {
-                        const int offsetDOF = j * discOrder * discOrder + p * discOrder + q;
-                        dVarMB[offsetDOF]   = dVar[row_dtoc_dofmap[offsetDOF]];
-                    }
-        }
+        for( unsigned j = 0; j < entities.size(); j++ )
+            for( int p = 0; p < discOrder; p++ )
+                for( int q = 0; q < discOrder; q++ )
+                {
+                    const int offsetDOF = j * discOrder * discOrder + p * discOrder + q;
+                    dVarMB[offsetDOF]   = dVar[( *dtoc )[offsetDOF]];
+                }
 
         // Set the tag data
-        MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities.data(), entities.size(), &dVarMB[0] ) );
+        MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVarMB[0] ) );
     }
     else
     {
@@ -3099,7 +3064,7 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
                     dVar[i] += dTotalSample / trmesh->vecFaceArea[i];
                 }
             }
-            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
+            MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
         else /* discMethod == DiscretizationType_PCLOUD */
         {
@@ -3127,8 +3092,99 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
                 dVar[j]        = dSample;
             }
 
-            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
+            MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
+    }
+
+    return moab::MB_SUCCESS;
+}
+}  // namespace
+
+
+moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& solnTag,
+                                                                  const std::string& solnName,
+                                                                  moab::Remapper::IntersectionContext ctx,
+                                                                  sample_function testFunction,
+                                                                  moab::Tag* clonedSolnTag,
+                                                                  std::string cloneSolnName )
+{
+    const bool outputEnabled = ( is_root );
+    int discOrder;
+    DiscretizationType discMethod;
+    // moab::EntityHandle meshset;
+    std::vector< moab::EntityHandle > entities;
+    Mesh* trmesh;
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            // meshset    = m_remapper->m_covering_source_set;
+            trmesh     = m_remapper->m_covering_source;
+            if( m_remapper->point_cloud_source )
+                entities.assign( m_remapper->m_covering_source_vertices.begin(), m_remapper->m_covering_source_vertices.end() );
+            else
+                entities = m_remapper->m_covering_source_ordered.handles;
+            discOrder  = m_nDofsPEl_Src;
+            discMethod = m_eInputType;
+            break;
+
+        case Remapper::TargetMesh:
+            // meshset = m_remapper->m_target_set;
+            trmesh = m_remapper->m_target;
+            if( m_remapper->point_cloud_target )
+                entities.assign( m_remapper->m_target_vertices.begin(), m_remapper->m_target_vertices.end() );
+            else
+                entities = m_remapper->m_target_ordered.handles;
+            discOrder  = m_nDofsPEl_Dest;
+            discMethod = m_eOutputType;
+            break;
+
+        default:
+            if( outputEnabled )
+                std::cout << "Invalid context specified for defining an analytical solution tag" << std::endl;
+            return moab::MB_FAILURE;
+    }
+
+    // Let us create teh solution tag with appropriate information for name, discretization order
+    // (DoF space)
+    MB_CHK_ERR( m_interface->tag_get_handle( solnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE, solnTag,
+                                             MB_TAG_DENSE | MB_TAG_CREAT ) );
+    if( clonedSolnTag != nullptr )
+    {
+        if( cloneSolnName.size() == 0 )
+        {
+            cloneSolnName = solnName + std::string( "Cloned" );
+        }
+        MB_CHK_ERR( m_interface->tag_get_handle( cloneSolnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE,
+                                                 *clonedSolnTag, MB_TAG_DENSE | MB_TAG_CREAT ) );
+    }
+
+    // Cells that ExtendCoverageForAssembledRows migrated into the coverage are MOAB entities
+    // behind no TempestRemap face: sample them on a mesh built from those cells alone. Same
+    // vertex coordinates and connectivity, so an FV average or a GLL sample equals the one the
+    // providing rank computes on its own copy.
+    std::vector< moab::EntityHandle > appended;
+    if( ctx == Remapper::SourceMesh && m_nColsAppended > 0 && !m_remapper->point_cloud_source &&
+        entities.size() > trmesh->faces.size() )
+    {
+        appended.assign( entities.begin() + trmesh->faces.size(), entities.end() );
+        entities.resize( trmesh->faces.size() );
+    }
+    const std::vector< int >* dtoc = ( ctx == Remapper::SourceMesh ? &col_dtoc_dofmap : &row_dtoc_dofmap );
+    MB_CHK_ERR( sample_analytic_on_mesh( m_interface, trmesh, entities, dtoc, discOrder, discMethod, solnTag,
+                                         testFunction, outputEnabled ) );
+    if( !appended.empty() )
+    {
+        moab::EntityHandle tmpset;
+        MB_CHK_ERR( m_interface->create_meshset( MESHSET_SET, tmpset ) );
+        MB_CHK_ERR( m_interface->add_entities( tmpset, appended.data(), (int)appended.size() ) );
+        Mesh tmpmesh;
+        moab::Range tmpelems;
+        TempestRemapper::OrderedEntities tmpordered;
+        MB_CHK_ERR( m_remapper->convert_mesh_to_tempest_private( &tmpmesh, tmpset, tmpelems, nullptr, tmpordered ) );
+        tmpmesh.CalculateFaceAreas( false );
+        MB_CHK_ERR( sample_analytic_on_mesh( m_interface, &tmpmesh, tmpordered.handles, nullptr, discOrder, discMethod,
+                                             solnTag, testFunction, false ) );
+        MB_CHK_ERR( m_interface->delete_entities( &tmpset, 1 ) );
     }
 
     return moab::MB_SUCCESS;

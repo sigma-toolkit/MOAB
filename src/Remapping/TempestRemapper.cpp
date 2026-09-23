@@ -695,6 +695,25 @@ int TempestRemapper::GetMeshEntityIndex( Remapper::IntersectionContext ctx, moab
     }
 }
 
+moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab::EntityHandle >& cells,
+                                                         const moab::Range& vertices )
+{
+    if( cells.empty() ) return MB_SUCCESS;
+    if( !m_covering_source_set ) MB_SET_ERR( MB_FAILURE, "no covering set to extend" );
+    for( EntityHandle eh : cells )
+        if( m_covering_source_ordered.index_of( eh ) >= 0 )
+            MB_SET_ERR( MB_FAILURE, "cell is already part of the coverage" );
+    MB_CHK_ERR( m_interface->add_entities( m_covering_source_set, cells.data(), (int)cells.size() ) );
+    if( !vertices.empty() ) MB_CHK_ERR( m_interface->add_entities( m_covering_source_set, vertices ) );
+    for( EntityHandle eh : cells )
+        m_covering_source_entities.insert( eh );
+    m_covering_source_vertices.merge( vertices );
+    m_covering_source_ordered.handles.insert( m_covering_source_ordered.handles.end(), cells.begin(), cells.end() );
+    m_covering_source_ordered.build_lookup();
+    m_coverage_generation++;
+    return MB_SUCCESS;
+}
+
 ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
                                                             EntityHandle mesh_set,
                                                             moab::Range& elems,
