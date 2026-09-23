@@ -3648,6 +3648,17 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
     {
         cover_set = data.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
         MB_CHK_ERR( context.MBI->get_entities_by_dimension( cover_set, 2, owned ) );
+        // A graph built before the row assembly of a continuous-GLL target extended the
+        // coverage knows nothing of the added source cells; their tag values would stay
+        // undefined and the apply would read them.
+        const int gen = data.tempestData.remapper->GetCoverageGeneration();
+        if( cgraph->get_coverage_generation() >= 0 && cgraph->get_coverage_generation() != gen )
+            MB_SET_ERR( moab::MB_FAILURE,
+                        "the coverage of app " << data.name << " changed (generation "
+                                               << cgraph->get_coverage_generation() << " -> " << gen
+                                               << ") after its communication graph for context " << *context_id
+                                               << " was built; call iMOAB_CoverageGraph / iMOAB_ComputeCommGraph "
+                                                  "after iMOAB_ComputeScalarProjectionWeights" );
     }
 #endif
 
@@ -3840,7 +3851,10 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Handle TempestRemap coverage mesh for intersection applications
 #ifdef MOAB_HAVE_TEMPESTREMAP
         if( data1.tempestData.remapper != nullptr )  // This is the case for intersection operations
+        {
             fset1 = data1.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
+            if( cgraph ) cgraph->set_coverage_generation( data1.tempestData.remapper->GetCoverageGeneration() );
+        }
 #endif
 
         Range ents_of_interest;
@@ -3914,7 +3928,11 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Handle TempestRemap coverage mesh for intersection applications
 #ifdef MOAB_HAVE_TEMPESTREMAP
         if( data2.tempestData.remapper != nullptr )  // This is the case for intersection operations
+        {
             fset2 = data2.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
+            if( cgraph_rev )
+                cgraph_rev->set_coverage_generation( data2.tempestData.remapper->GetCoverageGeneration() );
+        }
 #endif
 
         Range ents_of_interest;
@@ -4596,6 +4614,8 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
             newRecvGraph->set_context_id( *context_id );                  // Differentiate from original graph
             newRecvGraph->SetReceivingAfterCoverage( idsFromProcs );      // Store coverage requirements
             newRecvGraph->set_cover_set( cover_set );                     // Associate with coverage mesh set
+            newRecvGraph->set_coverage_generation(
+                context.appDatas[*pid_intx].tempestData.remapper->GetCoverageGeneration() );
 
             // Store in application's graph map; replace any existing graph for this context.
             auto& pgraphMap = context.appDatas[*pid_migr].pgraph;

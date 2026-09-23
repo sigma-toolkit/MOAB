@@ -176,6 +176,18 @@ class ParCommGraph
     {
         cover_set = cover;
     }
+    /// Coverage generation (TempestRemapper::GetCoverageGeneration) this graph was built from,
+    /// or -1 when it was not built from a coverage set. A receive through this graph onto a
+    /// coverage that changed since (the row assembly of a continuous-GLL target adds source
+    /// cells) would leave the newer cells without data, so iMOAB refuses it.
+    int get_coverage_generation() const
+    {
+        return coverage_generation;
+    }
+    void set_coverage_generation( int gen )
+    {
+        coverage_generation = gen;
+    }
 
     // return local graph for a specific task
     ErrorCode split_owned_range( int sender_rank, Range& owned );
@@ -250,6 +262,7 @@ class ParCommGraph
     int rankInJoin, joinSize;
     int compid1, compid2;
     int context_id;          // used to identify the other comp for intersection
+    int coverage_generation = -1;  // see get_coverage_generation()
     EntityHandle cover_set;  // will be initialized only if it is the receiver parcomm graph, in
                              // CoverageGraph
 
