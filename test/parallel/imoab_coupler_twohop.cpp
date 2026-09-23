@@ -394,7 +394,7 @@ int main( int argc, char* argv[] )
 
     MPI_Barrier( MPI_COMM_WORLD );
 
-    int fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 0, fNoConserve = 0, fNoBubble = 1, fInverseDistanceMap = 0;
+    int fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 0, fNoConserve = 0, fNoBubble = 0, fInverseDistanceMap = 0;
 
 #ifdef ENABLE_ATMOCN_COUPLING
 #ifdef VERBOSE
@@ -691,8 +691,8 @@ int main( int argc, char* argv[] )
                 CHECKIERR( ierr, "failed to get temperature field" );
                 int err_code = 1;
                 check_baseline_file( baseline, gidElems, tempElems, 1.e-9, err_code );
-                if( 0 == err_code )
-                    std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
+                CHECKIERR( err_code, "baseline test atm2ocn failed" )
+                std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
             }
         }
 #endif
@@ -860,8 +860,8 @@ int main( int argc, char* argv[] )
                 CHECKIERR( ierr, "failed to get temperature field" );
                 int err_code = 1;
                 check_baseline_file( baseline, gidElems, tempElems, 1.e-9, err_code );
-                if( 0 == err_code )
-                    std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
+                CHECKIERR( err_code, "baseline test atm2ocn failed" )
+                std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
             }
 
             std::cout << "wrote ocn data on component to disk\n";
