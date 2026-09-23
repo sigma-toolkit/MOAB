@@ -397,9 +397,10 @@ class ToolContext
 
         opts.addOpt< std::string >( "gll_assembly",
                                     "How rows of a continuous-GLL target are put together across ranks: "
-                                    "'exchange' (default) ships element rows to the node's owner and sums them in "
-                                    "element GLOBAL_ID order, so the map is the same on any rank count; 'legacy' "
-                                    "lets every rank emit its partial rows (duplicates in the file), for A/B only",
+                                    "'exchange' (default) ships element rows to every rank sharing the node and sums "
+                                    "them in element GLOBAL_ID order, so the map is the same on any rank count "
+                                    "(iMOAB: MOAB_GLL_ASSEMBLY); 'legacy' lets every rank emit its partial rows "
+                                    "(duplicates in the file), for A/B only",
                                     &gllAssembly );
 
         opts.addOpt< std::string >( "soln_output",

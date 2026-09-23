@@ -190,6 +190,18 @@ and never change the computed map.
 | `MBTEMPEST_DUMP_GLL_ASSEMBLY` | each continuous-GLL degree of freedom's nodal-area terms in summation order: `<GLOBAL_DOFS> <n> <elem GID>:<J_e> ... = <sum>` | `area_a` differs for a CGLL source — a differing term *set* means the sum is partial and needs cross-rank assembly; the same set in a different *order* needs only a sort |
 | `MBTEMPEST_DUMP_INCIRCLE` | near-degenerate in-circle tests in the native Delaunay kernel | a Delaunay map differs by a flipped diagonal, to confirm the quad is co-circular within tolerance and the `GLOBAL_ID` tie-break decided it |
 
+One further variable is not a dump but a switch, read by the iMOAB library rather than by
+`mbtempest` (whose equivalent is `--gll_assembly`):
+
+| Variable | Effect | Use it when |
+|---|---|---|
+| `MOAB_GLL_ASSEMBLY` | `exchange` (default): the rows of a continuous-GLL target are assembled across ranks and every sharer of a node holds the same complete row; `legacy`: each rank keeps its partial rows normalised by its partial nodal area | A/B comparison of an online coupled run against the pre-assembly behaviour; with `legacy` the element copies of a shared target node differ between ranks |
+
+With the default, an online coupler must build the coverage communication graph
+(`iMOAB_CoverageGraph`, or `iMOAB_ComputeCommGraph` onto the intersection application) *after*
+`iMOAB_ComputeScalarProjectionWeights` for a continuous-GLL target, because the assembly may add
+source cells to the coverage; iMOAB refuses a receive through an older graph.
+
 The vertices in the overlap dump are written at 17 significant digits deliberately: a mesh
 export (`mbconvert` to VTK) writes about 10, which is not enough to compare intersection
 geometry and has twice led to the wrong conclusion that two overlap meshes were identical.

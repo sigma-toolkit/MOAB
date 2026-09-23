@@ -1274,6 +1274,18 @@ ErrCode iMOAB_WriteMapFile(
  * The mesh intersection data-structure is used along with conservative remapping techniques in TempestRemap to compute
  * the projection weights for transferring the tag (\p soln_tag_name) from \p pid_src to \p pid_target applications.
  *
+ * \note
+ * For a continuous-GLL target ("cgll"), the rows of nodes shared between ranks are assembled across ranks: every
+ * sharing rank receives the same complete row (the terms of every element meeting at the node, summed in ascending
+ * element GLOBAL_ID order), so the weights are identical to the serial map on any rank count and every rank applies
+ * its own copy without a reduction. The assembled row may reference source degrees of freedom that a neighbour's
+ * element brought in; the source cells carrying them are migrated into this rank's coverage set once, here. A
+ * coverage communication graph (iMOAB_CoverageGraph, iMOAB_ComputeCommGraph onto the intersection application)
+ * must therefore be built AFTER this call for such a target; a receive through a graph built before it fails with
+ * a message naming this requirement. Setting the environment variable MOAB_GLL_ASSEMBLY=legacy restores the
+ * previous behaviour (each rank normalises its partial rows by its own partial nodal area; copies of a shared node
+ * then differ between ranks) for A/B comparison only.
+ *
  * <B>Operations:</B> Collective
  *
  * \param[in] pid_intersection (iMOAB_AppID)                The unique pointer to the intersection application ID.
