@@ -6,7 +6,8 @@ modes:
 - **`bfb` mode** — strict byte-for-byte comparison of per-cell digests
   across rank counts. Requires the test binary to (a) write computed
   weight maps to disk and (b) emit `--digest_prefix` per-cell dumps.
-  Currently: `dualmap_caas`, `spmv_bfb`.
+  Currently: `dualmap_caas`, `spmv_bfb`, `gll_target_fv_cgll`, `gll_target_cgll_cgll`
+  (the last two through the online phase only).
 - **`tol` mode** — tolerance-based comparison of `h5m` output artifacts
   via `mbcmpfiles` (L2-norm of every common double tag is checked
   against `TOLERANCE`, default `1e-9`). Required for tests whose
@@ -86,7 +87,17 @@ DIGEST_KERNELS="lo hi dual"        # one ${TEST_NAME}_digest_<k>_<n>.txt per ker
 DEFAULT_RANKS="1 2 4"
 H5M_ARTIFACTS=""                   # optional: also strict-cmp h5m outputs
 EXTRA_ARGS=""                      # optional: extra flags for every run
+# Optional online phase: run the binary at EVERY rank count computing the map
+# online and digesting, then strict-cmp each digest against its n=1 twin.
+ONLINE_DIGEST_FLAGS=""             # e.g. "--src_disc fv --tgt_disc cgll -o ${TEST_NAME}_digest"
+ONLINE_DIGEST_KERNELS=""           # e.g. "online": one ${TEST_NAME}_digest_<k>_<n>.txt per kernel
+ONLINE_VS_RELOAD_KERNEL=""         # optional: reload kernel the n=1 online digest must also equal
 ```
+
+A config may set `LOAD_FLAGS=""` to skip the reload phases (A-D) and run only the
+online phase, for binaries whose map cannot be reloaded from a file yet
+(`gll_target_fv_cgll`, `gll_target_cgll_cgll`: a continuous-GLL target whose
+shared-node copies the binary itself checks for bitwise agreement).
 
 > **Namespacing rule (mandatory).** Every persistent artifact a config writes
 > — baselines, digests, renamed h5m references — **must** be prefixed with

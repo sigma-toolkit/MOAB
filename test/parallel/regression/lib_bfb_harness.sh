@@ -10,13 +10,23 @@
 #   Phase D: cmp -s every (kernel, n) digest pair vs the n=1 baseline
 #   Phase E (optional): if config sets $H5M_ARTIFACTS, also strict-compare
 #            those h5m outputs across ranks via mbcmpfiles (tolerance 0).
+#   Phase O (optional): if config sets $ONLINE_DIGEST_FLAGS, run the binary at
+#            EVERY rank count computing the map online and emitting digests
+#            for $ONLINE_DIGEST_KERNELS; cmp -s each against its n=1 online
+#            digest, and -- when the reload phases ran too -- against the
+#            n=1 reload digest of the kernel named by $ONLINE_VS_RELOAD_KERNEL.
+#            The reload phases (A-D) are skipped when LOAD_FLAGS is empty,
+#            for binaries whose map cannot be reloaded from a file yet.
 #
 # Required from the sourced config:
 #   EXE, TEST_NAME, SRC_FLAG, TGT_FLAG, DEFAULT_SRC, DEFAULT_TGT,
-#   ONLINE_FLAGS, LOAD_FLAGS, DIGEST_FLAG, DIGEST_PREFIX, DIGEST_KERNELS,
-#   DEFAULT_RANKS
+#   DIGEST_PREFIX, DEFAULT_RANKS, and either
+#     ONLINE_FLAGS, LOAD_FLAGS, DIGEST_FLAG, DIGEST_KERNELS   (reload phases)
+#   or
+#     ONLINE_DIGEST_FLAGS, ONLINE_DIGEST_KERNELS               (online phase)
+#   or both.
 # Optional:
-#   EXTRA_ARGS, H5M_ARTIFACTS
+#   EXTRA_ARGS, H5M_ARTIFACTS, ONLINE_VS_RELOAD_KERNEL
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib_common.sh"
 
@@ -35,6 +45,11 @@ run_bfb_harness() {
     log " RANKS   : ${ranks[*]}"
     log " WORKDIR : $RUN_WORKDIR"
 
+    local reload=1
+    [ -n "${LOAD_FLAGS:-}" ] || reload=0
+    local fail=0
+
+    if [ $reload -eq 1 ]; then
     section "Phase A: serial compute online + write maps"
     run_logged step_A.log $MPIRUN -n 1 "$EXE" \
         $SRC_FLAG "$src" $TGT_FLAG "$tgt" \
@@ -80,7 +95,6 @@ run_bfb_harness() {
     else
         section "Phase D: strict cmp of per-cell digests"
     fi
-    local fail=0
     for k in $DIGEST_KERNELS; do
         for n in "${ranks[@]}"; do
             [ "$n" = "1" ] && continue
@@ -106,6 +120,37 @@ run_bfb_harness() {
                 mbcmp_h5m "${TEST_NAME}_${art}.n1" "${TEST_NAME}_${art}.n${n}" 0 "${art} n=${n}" \
                     || fail=$((fail+1))
             done
+        done
+    fi
+    fi  # reload phases
+
+    if [ -n "${ONLINE_DIGEST_FLAGS:-}" ]; then
+        section "Phase O: online compute + digests at every rank count"
+        for n in "${ranks[@]}"; do
+            run_logged "step_O_n${n}.log" $MPIRUN -n "$n" "$EXE" \
+                $SRC_FLAG "$src" $TGT_FLAG "$tgt" \
+                $ONLINE_DIGEST_FLAGS ${EXTRA_ARGS:-} \
+                || die "online run at n=$n exited non-zero"
+            for k in $ONLINE_DIGEST_KERNELS; do
+                local f="${DIGEST_PREFIX}_${k}_${n}.txt"
+                [ -s "$f" ] || die "expected online digest '$f' missing/empty"
+            done
+        done
+        section "Phase O: strict cmp of online digests vs n=1"
+        for k in $ONLINE_DIGEST_KERNELS; do
+            for n in "${ranks[@]}"; do
+                [ "$n" = "1" ] && continue
+                strict_cmp "${DIGEST_PREFIX}_${k}_1.txt" \
+                           "${DIGEST_PREFIX}_${k}_${n}.txt" \
+                           "online ${k} n=${n}" \
+                    || fail=$((fail+1))
+            done
+            if [ $reload -eq 1 ] && [ -n "${ONLINE_VS_RELOAD_KERNEL:-}" ]; then
+                strict_cmp "${DIGEST_PREFIX}_${ONLINE_VS_RELOAD_KERNEL}_1.txt" \
+                           "${DIGEST_PREFIX}_${k}_1.txt" \
+                           "online ${k} vs reload ${ONLINE_VS_RELOAD_KERNEL} (n=1)" \
+                    || fail=$((fail+1))
+            fi
         done
     fi
 
