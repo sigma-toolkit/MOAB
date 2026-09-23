@@ -6179,6 +6179,28 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     moab::TempestOnlineMap* weightMap = tdata.weightMaps[std::string( solution_weights_identifier )];
     assert( weightMap != nullptr );
 
+    // Rows of a continuous-GLL target are assembled across ranks (every sharer of a node ends
+    // up with the same complete row, as in the offline mbtempest map) unless the environment
+    // asks for the legacy per-rank partial rows, which are kept only for A/B comparison.
+    {
+        const char* env = getenv( "MOAB_GLL_ASSEMBLY" );
+        std::string mode( env ? env : "exchange" );
+        if( mode == "legacy" )
+            weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Legacy );
+        else if( mode == "exchange" )
+            weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Exchange );
+        else
+            MB_SET_ERR( moab::MB_FAILURE,
+                        "MOAB_GLL_ASSEMBLY must be 'exchange' or 'legacy', got '" << mode << "'" );
+        int rank = 0;
+#ifdef MOAB_HAVE_MPI
+        if( data_intx.pcomm ) rank = data_intx.pcomm->rank();
+#endif
+        if( env && !rank )
+            std::cout << "[iMOAB_ComputeScalarProjectionWeights]: MOAB_GLL_ASSEMBLY=" << mode
+                      << " selects the " << mode << " row assembly for continuous-GLL targets\n";
+    }
+
     GenerateOfflineMapAlgorithmOptions mapOptions;
     mapOptions.nPin           = *disc_order_source;
     mapOptions.nPout          = *disc_order_target;
