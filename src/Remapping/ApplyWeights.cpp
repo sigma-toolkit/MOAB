@@ -220,9 +220,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
     // Perform the actual projection of weights: application of weight matrix onto the source
     // solution vector
 
-    if( transpose && m_applyExchange && size > 1 )
-        MB_SET_ERR( moab::MB_FAILURE, "transpose apply of a cross-rank assembled GLL map is not implemented; "
-                                      "generate the map with --gll_assembly legacy" );
     if( transpose )
     {
         // Permute the source data first
@@ -231,6 +228,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
             if( row_dtoc_dofmap[i] >= 0 )
                 m_rowVector( row_dtoc_dofmap[i] ) = srcVals[i];  // permute and set the row (source) vector properly
         }
+
+        // A row assembled across ranks is held by every sharer of its node; count it once, on
+        // the owner, or the adjoint would add its contribution once per sharer.
+        if( !m_rowOwned.empty() )
+            for( size_t i = 0; i < m_rowOwned.size() && (int)i < m_rowVector.size(); ++i )
+                if( !m_rowOwned[i] ) m_rowVector( i ) = 0.0;
 
         // Now apply the adjoint operator: m_colVector = m_weightMatrix.adjoint() * m_rowVector;
         deterministicSparseMatTransposeVecMulClean( m_weightMatrix, m_rowVector, m_colVector );
@@ -258,13 +261,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
             output_file << i << " " << col_gdofmap[col_dtoc_dofmap[i]] + 1 << "  " << srcVals[i] << "\n";
 #endif
         }
-        
-        // Exchange-mode map: source DoFs outside this rank's coverage come from a rank that has them
-        MB_CHK_ERR( this->ExchangeAppendedColumns() );
+
         // Now apply the operator: m_rowVector = m_weightMatrix * m_colVector;
         deterministicSparseMatVecMulClean( m_weightMatrix, m_colVector, m_rowVector );
-        // ... and a node's value is computed by its owner only; give it to the other holders
-        MB_CHK_ERR( this->ExchangeOwnedRows() );
         // deterministicSparseMatVecMul( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulNative( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulKahan( m_weightMatrix, m_colVector, m_rowVector );

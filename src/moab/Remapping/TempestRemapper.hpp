@@ -359,6 +359,27 @@ class TempestRemapper : public Remapper
     int GetMeshEntityIndex( Remapper::IntersectionContext ctx, moab::EntityHandle eh ) const;
 
     /**
+     * @brief Add source cells to the covering set after the coverage was built: they join the
+     *        coverage entity range and are appended, in the order given, to the ordered coverage
+     *        list behind the original coverage cells (which keep their TempestRemap face indices).
+     *        Used by the cross-rank row assembly for the source DoFs a neighbour's element
+     *        contributed to one of this rank's rows. Bumps the coverage generation.
+     */
+    moab::ErrorCode AppendCoverageEntities( const std::vector< moab::EntityHandle >& cells,
+                                            const moab::Range& vertices );
+
+    /**
+     * @brief Counts every change to the coverage set's contents. A communication graph built
+     *        from the coverage (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) records the value
+     *        it saw, so a receive through a graph older than the coverage can be refused
+     *        instead of silently leaving the newer cells without data.
+     */
+    int GetCoverageGeneration() const
+    {
+        return m_coverage_generation;
+    }
+
+    /**
      * @brief Get the mesh vertices corresponding to the intersection context. Useful for point-cloud
      *        meshes.
      *
@@ -638,6 +659,7 @@ class TempestRemapper : public Remapper
 
     /* Element handles in TempestRemap face order, one list per context (see OrderedEntities). */
     OrderedEntities m_source_ordered, m_target_ordered, m_covering_source_ordered, m_overlap_ordered;
+    int m_coverage_generation = 0;  // see GetCoverageGeneration()
 
     /* Intersection context on a sphere */
     moab::Intx2MeshOnSphere* mbintx        = nullptr;

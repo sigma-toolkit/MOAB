@@ -16,9 +16,12 @@
  *      pieces by (source GID, target GID, geometry key).
  *
  *   2. EmitAssembledGllRows -- direct-stiffness summation of the element-local rows onto
- *      continuous-GLL nodes via GllRowAssembler, in ascending element GLOBAL_ID order, and
- *      owner-only emission into the sparse matrix. Columns the owner has never seen (source DoFs
- *      in a neighbour's coverage) are appended to the column DoF map.
+ *      continuous-GLL nodes via GllRowAssembler, in ascending element GLOBAL_ID order. Every
+ *      rank sharing a node receives the same assembled row and writes it into the sparse matrix
+ *      before the Eigen copy is built; the owner mask only selects who writes it to a file.
+ *      Columns a rank has never seen (source DoFs a neighbour's element brought into the row)
+ *      are appended to the column DoF map, and ExtendCoverageForAssembledRows() then migrates
+ *      the source cells carrying them into the coverage once, so the apply is purely local.
  */
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
@@ -32,6 +35,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <set>
 #include <tuple>
 
 namespace
@@ -184,7 +188,10 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
     std::map< int, std::vector< std::pair< int, double > > > rows;
 #ifdef MOAB_HAVE_MPI
     MB_CHK_ERR( dir.build( rowGdofs, m_pcomm ) );
-    MB_CHK_ERR( asmb.assemble_rows( dir, m_pcomm, rows ) );
+    // Every sharer of a row DoF receives the same assembled row: each applies its own copy and
+    // no value has to be reduced or forwarded at apply time. The owner mask below only decides
+    // who writes the row to a file.
+    MB_CHK_ERR( asmb.assemble_rows( dir, m_pcomm, rows, GllRowAssembler::Delivery::AllSharers ) );
 #else
     MB_CHK_ERR( dir.build( rowGdofs ) );
     MB_CHK_ERR( asmb.assemble_rows( dir, rows ) );
@@ -209,7 +216,7 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
         if( iu == uniq.end() || *iu != gdof ) MB_SET_ERR( MB_FAILURE, "assembled row " << gdof << " is not a local DoF" );
         auto lr = localRowOf.find( gdof );
         if( lr == localRowOf.end() ) MB_SET_ERR( MB_FAILURE, "assembled row " << gdof << " has no local index" );
-        m_rowOwned[lr->second] = 1;
+        if( dir.is_owned( iu - uniq.begin() ) ) m_rowOwned[lr->second] = 1;
         for( const auto& cv : kv.second )
         {
             auto lc = localColOf.find( cv.first );
@@ -229,82 +236,93 @@ moab::ErrorCode moab::TempestOnlineMap::EmitAssembledGllRows( GllRowAssembler& a
             smatMap( lr->second, lc->second ) = cv.second;  // terms were divided by J(n) per piece
         }
     }
-    MB_CHK_ERR( this->SetupExchangeApply( dir, localRowOf ) );
+    MB_CHK_ERR( this->ExtendCoverageForAssembledRows() );
     return MB_SUCCESS;
 }
 
-moab::ErrorCode moab::TempestOnlineMap::SetupExchangeApply( const SharedDofDirectory& dir,
-                                                            const std::map< int, int >& localRowOf )
+moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
 {
-    m_appColSendTo.clear();
-    m_appColSendCol.clear();
-    m_appColSendGid.clear();
-    m_rowSendTo.clear();
-    m_rowSendRow.clear();
-    m_rowSendGid.clear();
-    m_rowOfGid.clear();
-    m_applyExchange = true;
 #ifdef MOAB_HAVE_MPI
     if( !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
     const int rank = m_pcomm->rank(), P = m_pcomm->size();
+    const bool fvSource   = ( m_eInputType == DiscretizationType_FV );
+    const int srcTagSize  = ( fvSource ? 1 : m_nDofsPEl_Src * m_nDofsPEl_Src );
+    const std::vector< EntityHandle >& covOrdered = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const size_t nCovOrig                         = covOrdered.size();
 
-    // Rows: the owner of a shared node sends its value to every other holder.
-    const std::vector< int >& uniq = dir.unique_gdofs();
-    for( size_t iu = 0; iu < uniq.size(); ++iu )
+    // Collective even when this rank needs nothing: someone may need one of its cells.
+    int anyAppended = m_nColsAppended, anyAppendedAll = 0;
+    MPI_Allreduce( &anyAppended, &anyAppendedAll, 1, MPI_INT, MPI_SUM, m_pcomm->comm() );
+    if( !anyAppendedAll ) return MB_SUCCESS;
+
+    Tag gidTag = m_interface->globalId_tag();
+    Tag origProcTag = 0, imaskTag = 0;
+    if( m_interface->tag_get_handle( "orig_sending_processor", origProcTag ) != MB_SUCCESS ) origProcTag = 0;
+    if( m_interface->tag_get_handle( "GRID_IMASK", imaskTag ) != MB_SUCCESS ) imaskTag = 0;
+
+    // The coverage cells' DoF ids and the cell GLOBAL_IDs; the largest cell in the coverage
+    // fixes the tuple width the cells travel in.
+    std::vector< int > covDofs( nCovOrig * srcTagSize, -1 ), covGids( nCovOrig, -1 );
+    if( nCovOrig )
     {
-        auto lr = localRowOf.find( uniq[iu] );
-        if( lr == localRowOf.end() ) continue;
-        if( dir.owner( (int)iu ) == rank )
-        {
-            const int* sh = dir.sharers( (int)iu );
-            for( int k = 0; k < dir.num_sharers( (int)iu ); ++k )
-                if( sh[k] != rank )
-                {
-                    m_rowSendTo.push_back( sh[k] );
-                    m_rowSendRow.push_back( lr->second );
-                    m_rowSendGid.push_back( uniq[iu] );
-                }
-        }
-        else
-            m_rowOfGid[uniq[iu]] = lr->second;
+        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, covOrdered.data(), nCovOrig, covDofs.data() ) );
+        MB_CHK_ERR( m_interface->tag_get_data( gidTag, covOrdered.data(), nCovOrig, covGids.data() ) );
     }
+    int maxVerts = 0;
+    for( size_t j = 0; j < nCovOrig; ++j )
+    {
+        const EntityHandle* conn;
+        int nconn;
+        MB_CHK_ERR( m_interface->get_connectivity( covOrdered[j], conn, nconn ) );
+        maxVerts = std::max( maxVerts, nconn );
+    }
+    MPI_Allreduce( MPI_IN_PLACE, &maxVerts, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
 
-    // Appended columns: rendezvous at rank gid % P. Every rank offers the gids of its coverage
-    // columns and requests its appended ones; the rendezvous names the lowest offering rank as
-    // provider and tells it who needs what.
-    std::map< int, int > covColOfGid;
-    for( int j = 0; j < m_nTotDofs_SrcCov && j < (int)col_gdofmap.size(); ++j )
-        if( col_gdofmap[j] != UINT_MAX ) covColOfGid.emplace( (int)col_gdofmap[j], j );
+    // Step 1 -- rendezvous at rank (gid % P): offers name, for every DoF of every coverage cell,
+    // the cell that carries it; requests name the DoFs behind the appended columns. The
+    // rendezvous picks one provider per DoF -- a cell the coupler can feed (orig_sending_processor
+    // >= 0) before one it cannot, then the lowest rank, then the lowest cell GLOBAL_ID -- so the
+    // choice is the same for any arrival order.
     TupleList tlA;
-    tlA.initialize( 4, 0, 0, 0, (unsigned)std::max< size_t >( 1, covColOfGid.size() + m_appColOfGid.size() ) );
+    tlA.initialize( 6, 0, 0, 0, (unsigned)std::max< size_t >( 1, nCovOrig * srcTagSize + m_appColOfGid.size() ) );
     tlA.enableWriteAccess();
-    auto pushA = [&]( int gid, int kind ) {
-        const unsigned n   = tlA.get_n();
-        tlA.vi_wr[4 * n]     = gid % P;
-        tlA.vi_wr[4 * n + 1] = gid;
-        tlA.vi_wr[4 * n + 2] = kind;  // 0 offer, 1 request
-        tlA.vi_wr[4 * n + 3] = rank;
+    auto pushA = [&]( int gid, int kind, int cellGid, int feedable ) {
+        const unsigned n     = tlA.get_n();
+        tlA.vi_wr[6 * n]     = gid % P;
+        tlA.vi_wr[6 * n + 1] = gid;
+        tlA.vi_wr[6 * n + 2] = kind;  // 0 offer, 1 request
+        tlA.vi_wr[6 * n + 3] = rank;
+        tlA.vi_wr[6 * n + 4] = cellGid;
+        tlA.vi_wr[6 * n + 5] = feedable;
         tlA.inc_n();
     };
-    for( const auto& kv : covColOfGid ) pushA( kv.first, 0 );
-    for( const auto& kv : m_appColOfGid ) pushA( kv.first, 1 );
+    for( size_t j = 0; j < nCovOrig; ++j )
+    {
+        int origProc = 0;
+        if( origProcTag ) MB_CHK_ERR( m_interface->tag_get_data( origProcTag, &covOrdered[j], 1, &origProc ) );
+        const int feedable = ( origProc >= 0 ? 0 : 1 );
+        for( int s = 0; s < srcTagSize; ++s )
+            if( covDofs[j * srcTagSize + s] > 0 ) pushA( covDofs[j * srcTagSize + s] - 1, 0, covGids[j], feedable );
+    }
+    for( const auto& kv : m_appColOfGid ) pushA( kv.first, 1, -1, 0 );
     ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlA, 0 );
 
-    std::map< int, int > provider;                          // gid -> lowest offering rank
+    std::map< int, std::tuple< int, int, int > > provider;  // gid -> (feedable, rank, cell gid)
     std::vector< std::pair< int, int > > requests;          // (gid, requester)
     for( unsigned i = 0; i < tlA.get_n(); ++i )
     {
-        const int gid = tlA.vi_rd[4 * i + 1], kind = tlA.vi_rd[4 * i + 2], who = tlA.vi_rd[4 * i + 3];
+        const int gid = tlA.vi_rd[6 * i + 1], kind = tlA.vi_rd[6 * i + 2], who = tlA.vi_rd[6 * i + 3];
         if( kind == 0 )
         {
+            std::tuple< int, int, int > cand( tlA.vi_rd[6 * i + 5], who, tlA.vi_rd[6 * i + 4] );
             auto it = provider.find( gid );
-            if( it == provider.end() || who < it->second ) provider[gid] = who;
+            if( it == provider.end() || cand < it->second ) provider[gid] = cand;
         }
         else
             requests.emplace_back( gid, who );
     }
     int missing = 0;
-    TupleList tlB;
+    TupleList tlB;  // to provider: (cell gid, requester)
     tlB.initialize( 3, 0, 0, 0, (unsigned)std::max< size_t >( 1, requests.size() ) );
     tlB.enableWriteAccess();
     for( const auto& rq : requests )
@@ -315,9 +333,9 @@ moab::ErrorCode moab::TempestOnlineMap::SetupExchangeApply( const SharedDofDirec
             missing++;
             continue;
         }
-        const unsigned n   = tlB.get_n();
-        tlB.vi_wr[3 * n]     = it->second;
-        tlB.vi_wr[3 * n + 1] = rq.first;
+        const unsigned n     = tlB.get_n();
+        tlB.vi_wr[3 * n]     = std::get< 1 >( it->second );
+        tlB.vi_wr[3 * n + 1] = std::get< 2 >( it->second );
         tlB.vi_wr[3 * n + 2] = rq.second;
         tlB.inc_n();
     }
@@ -326,78 +344,132 @@ moab::ErrorCode moab::TempestOnlineMap::SetupExchangeApply( const SharedDofDirec
     if( missingAll )
         MB_SET_ERR( MB_FAILURE, missingAll << " appended source columns are in no rank's coverage" );
     ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlB, 0 );
+
+    // Step 2 -- the provider ships each requested cell once per requester: GLOBAL_ID, the DoF
+    // ids, the coupler's sender rank, the mask, and the vertices (GLOBAL_ID + coordinates) in
+    // connectivity order, so the receiver rebuilds the cell with the same node order and the
+    // same geometry.
+    std::set< std::pair< int, int > > shipments;  // (requester, cell gid)
     for( unsigned i = 0; i < tlB.get_n(); ++i )
+        shipments.emplace( tlB.vi_rd[3 * i + 2], tlB.vi_rd[3 * i + 1] );
+    std::map< int, size_t > covIndexOfGid;
+    for( size_t j = 0; j < nCovOrig; ++j ) covIndexOfGid.emplace( covGids[j], j );
+    const int nIntsPerCell = 5 + srcTagSize + maxVerts;  // dest, cell gid, nverts, origProc, imask, dofs, vertex gids
+    TupleList tlC;
+    tlC.initialize( nIntsPerCell, 0, 0, 3 * maxVerts, (unsigned)std::max< size_t >( 1, shipments.size() ) );
+    tlC.enableWriteAccess();
+    for( const auto& sh : shipments )
     {
-        const int gid = tlB.vi_rd[3 * i + 1], who = tlB.vi_rd[3 * i + 2];
-        auto c        = covColOfGid.find( gid );
-        if( c == covColOfGid.end() ) MB_SET_ERR( MB_FAILURE, "named provider of column " << gid << " does not hold it" );
-        m_appColSendTo.push_back( who );
-        m_appColSendCol.push_back( c->second );
-        m_appColSendGid.push_back( gid );
+        auto cit = covIndexOfGid.find( sh.second );
+        if( cit == covIndexOfGid.end() )
+            MB_SET_ERR( MB_FAILURE, "named provider of source cell " << sh.second << " does not hold it" );
+        const EntityHandle cell = covOrdered[cit->second];
+        const EntityHandle* conn;
+        int nconn;
+        MB_CHK_ERR( m_interface->get_connectivity( cell, conn, nconn ) );
+        std::vector< int > vgids( nconn );
+        std::vector< double > vcoords( 3 * nconn );
+        MB_CHK_ERR( m_interface->tag_get_data( gidTag, conn, nconn, vgids.data() ) );
+        MB_CHK_ERR( m_interface->get_coords( conn, nconn, vcoords.data() ) );
+        int origProc = -1, imask = 1;
+        if( origProcTag ) MB_CHK_ERR( m_interface->tag_get_data( origProcTag, &cell, 1, &origProc ) );
+        if( imaskTag ) m_interface->tag_get_data( imaskTag, &cell, 1, &imask );
+        const unsigned n = tlC.get_n();
+        int* vi          = tlC.vi_wr + nIntsPerCell * n;
+        vi[0]            = sh.first;
+        vi[1]            = sh.second;
+        vi[2]            = nconn;
+        vi[3]            = origProc;
+        vi[4]            = imask;
+        for( int s = 0; s < srcTagSize; ++s ) vi[5 + s] = covDofs[cit->second * srcTagSize + s];
+        for( int v = 0; v < maxVerts; ++v )
+        {
+            vi[5 + srcTagSize + v] = ( v < nconn ? vgids[v] : -1 );
+            for( int d = 0; d < 3; ++d )
+                tlC.vr_wr[3 * maxVerts * n + 3 * v + d] = ( v < nconn ? vcoords[3 * v + d] : 0.0 );
+        }
+        tlC.inc_n();
     }
-#else
-    (void)dir;
-    (void)localRowOf;
-#endif
-    return MB_SUCCESS;
-}
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlC, 0 );
 
-moab::ErrorCode moab::TempestOnlineMap::ExchangeAppendedColumns()
-{
-#ifdef MOAB_HAVE_MPI
-    if( !m_applyExchange || !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
-    TupleList tl;
-    tl.initialize( 2, 0, 0, 1, (unsigned)std::max< size_t >( 1, m_appColSendTo.size() ) );
-    tl.enableWriteAccess();
-    for( size_t k = 0; k < m_appColSendTo.size(); ++k )
+    // Step 3 -- rebuild the received cells. Vertices are matched by GLOBAL_ID against the
+    // coverage vertices already here (the migration that built the coverage identifies them the
+    // same way); a cell that two providers both sent is created once. The new cells enter the
+    // ordered coverage list in ascending GLOBAL_ID, behind the original coverage.
+    std::map< int, EntityHandle > vertexOfGid;
     {
-        const unsigned n = tl.get_n();
-        tl.vi_wr[2 * n]     = m_appColSendTo[k];
-        tl.vi_wr[2 * n + 1] = m_appColSendGid[k];
-        tl.vr_wr[n]         = m_colVector( m_appColSendCol[k] );
-        tl.inc_n();
+        const Range& covVerts = m_remapper->m_covering_source_vertices;
+        std::vector< int > vg( covVerts.size() );
+        if( !covVerts.empty() ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, covVerts, vg.data() ) );
+        size_t k = 0;
+        for( Range::const_iterator it = covVerts.begin(); it != covVerts.end(); ++it, ++k )
+        {
+            if( vg[k] <= 0 )
+                MB_SET_ERR( MB_FAILURE, "coverage vertices lack a valid GLOBAL_ID; the appended source cells "
+                                        "cannot be matched to them" );
+            vertexOfGid.emplace( vg[k], *it );
+        }
     }
-    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
-    size_t got = 0;
-    for( unsigned i = 0; i < tl.get_n(); ++i )
+    std::map< int, unsigned > tupleOfCellGid;
+    for( unsigned i = 0; i < tlC.get_n(); ++i ) tupleOfCellGid.emplace( tlC.vi_rd[nIntsPerCell * i + 1], i );
+    std::vector< EntityHandle > newCells;
+    Range newVerts;
+    std::vector< int > newDofs;
+    for( const auto& kv : tupleOfCellGid )
     {
-        auto it = m_appColOfGid.find( tl.vi_rd[2 * i + 1] );
-        if( it == m_appColOfGid.end() ) MB_SET_ERR( MB_FAILURE, "received an unrequested column value" );
-        m_colVector( it->second ) = tl.vr_rd[i];
-        got++;
+        const int* vi     = tlC.vi_rd + nIntsPerCell * kv.second;
+        const double* vr  = tlC.vr_rd + 3 * maxVerts * kv.second;
+        const int cellGid = vi[1], nconn = vi[2];
+        if( covIndexOfGid.count( cellGid ) )
+            MB_SET_ERR( MB_FAILURE, "source cell " << cellGid << " arrived although it is already in the coverage" );
+        std::vector< EntityHandle > conn( nconn );
+        for( int v = 0; v < nconn; ++v )
+        {
+            const int vgid = vi[5 + srcTagSize + v];
+            auto vit       = vertexOfGid.find( vgid );
+            if( vit == vertexOfGid.end() )
+            {
+                EntityHandle vh;
+                MB_CHK_ERR( m_interface->create_vertex( vr + 3 * v, vh ) );
+                MB_CHK_ERR( m_interface->tag_set_data( gidTag, &vh, 1, &vgid ) );
+                vit = vertexOfGid.emplace( vgid, vh ).first;
+                newVerts.insert( vh );
+            }
+            conn[v] = vit->second;
+        }
+        EntityType etype = ( nconn == 3 ? MBTRI : ( nconn == 4 ? MBQUAD : MBPOLYGON ) );
+        EntityHandle cell;
+        MB_CHK_ERR( m_interface->create_element( etype, conn.data(), nconn, cell ) );
+        MB_CHK_ERR( m_interface->tag_set_data( gidTag, &cell, 1, &cellGid ) );
+        MB_CHK_ERR( m_interface->tag_set_data( m_dofTagSrc, &cell, 1, vi + 5 ) );
+        if( origProcTag ) MB_CHK_ERR( m_interface->tag_set_data( origProcTag, &cell, 1, vi + 3 ) );
+        if( imaskTag ) MB_CHK_ERR( m_interface->tag_set_data( imaskTag, &cell, 1, vi + 4 ) );
+        newCells.push_back( cell );
+        newDofs.insert( newDofs.end(), vi + 5, vi + 5 + srcTagSize );
     }
-    if( got != m_appColOfGid.size() )
-        MB_SET_ERR( MB_FAILURE, "received " << got << " of " << m_appColOfGid.size() << " appended column values" );
-#endif
-    return MB_SUCCESS;
-}
+    MB_CHK_ERR( m_remapper->AppendCoverageEntities( newCells, newVerts ) );
 
-moab::ErrorCode moab::TempestOnlineMap::ExchangeOwnedRows()
-{
-#ifdef MOAB_HAVE_MPI
-    if( !m_applyExchange || !m_pcomm || m_pcomm->size() <= 1 ) return MB_SUCCESS;
-    TupleList tl;
-    tl.initialize( 2, 0, 0, 1, (unsigned)std::max< size_t >( 1, m_rowSendTo.size() ) );
-    tl.enableWriteAccess();
-    for( size_t k = 0; k < m_rowSendTo.size(); ++k )
-    {
-        const unsigned n = tl.get_n();
-        tl.vi_wr[2 * n]     = m_rowSendTo[k];
-        tl.vi_wr[2 * n + 1] = m_rowSendGid[k];
-        tl.vr_wr[n]         = m_rowVector( m_rowSendRow[k] );
-        tl.inc_n();
-    }
-    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
-    size_t got = 0;
-    for( unsigned i = 0; i < tl.get_n(); ++i )
-    {
-        auto it = m_rowOfGid.find( tl.vi_rd[2 * i + 1] );
-        if( it == m_rowOfGid.end() ) MB_SET_ERR( MB_FAILURE, "received a row value for a node this rank does not hold" );
-        m_rowVector( it->second ) = tl.vr_rd[i];
-        got++;
-    }
-    if( got != m_rowOfGid.size() )
-        MB_SET_ERR( MB_FAILURE, "received " << got << " of " << m_rowOfGid.size() << " non-owned row values" );
+    // Step 4 -- the new cells' tag slots feed the appended columns (or a coverage column of a
+    // continuous source when the cell shares that node with the coverage); slots carrying a DoF
+    // no row references are ignored, as an FV slot outside the coverage would be.
+    std::map< int, int > colOfGid( m_appColOfGid );
+    for( size_t j = 0; j < nCovOrig * srcTagSize && j < col_gdofmap.size() && (int)j < m_nTotDofs_SrcCov; ++j )
+        if( col_gdofmap[j] != UINT_MAX ) colOfGid.emplace( (int)col_gdofmap[j], (int)j );
+    col_dtoc_dofmap.resize( ( nCovOrig + newCells.size() ) * srcTagSize, -1 );
+    std::vector< char > fed( m_nColsAppended, 0 );
+    for( size_t j = 0; j < newCells.size(); ++j )
+        for( int s = 0; s < srcTagSize; ++s )
+        {
+            const int gdof = newDofs[j * srcTagSize + s] - 1;
+            auto it        = colOfGid.find( gdof );
+            if( it == colOfGid.end() ) continue;
+            col_dtoc_dofmap[( nCovOrig + j ) * srcTagSize + s] = it->second;
+            if( it->second >= m_nTotDofs_SrcCov ) fed[it->second - m_nTotDofs_SrcCov] = 1;
+        }
+    for( int c = 0; c < m_nColsAppended; ++c )
+        if( !fed[c] )
+            MB_SET_ERR( MB_FAILURE, "appended source column " << col_gdofmap[m_nTotDofs_SrcCov + c]
+                                                                 << " is carried by none of the received cells" );
 #endif
     return MB_SUCCESS;
 }
