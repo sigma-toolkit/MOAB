@@ -8,7 +8,7 @@ Partition a MOAB-readable mesh into a given number of parts with Zoltan or Metis
 mbpart [options] <#parts> <input_file> <output_file>
 ```
 
-Without a method option the default is Zoltan `RCB` (or Metis `ML_KWAY` in a Metis-only build).
+Without a method option the default is Zoltan `RCB` (or Metis `ML_KWAY` in a Metis-only build). Partitions are unweighted: every element counts the same, and every adjacency is an unweighted graph edge.
 
 ## Methods
 
@@ -26,7 +26,6 @@ Without a method option the default is Zoltan `RCB` (or Metis `ML_KWAY` in a Met
 | `--project_on_sphere <n>` | For meshes on a sphere: cut in spherical coordinates (`1`) or in a gnomonic projection onto the cube faces (`2`) instead of in Cartesian space. Long form only. |
 | `-b, --recompute_rcb_box` | Recompute the bounding box at every RCB cut |
 | `-i, --imbalance <tol>` | Imbalance tolerance for PHG/Hypergraph (default 1.03) |
-| `-v, --vertex_w <n>` / `-e, --edge_w <n>` | Number of weights per graph vertex / edge. **Currently accepted but ignored**: the values are never read, and Zoltan always receives 0 |
 
 ## Partitioning a second mesh the same way (Zoltan)
 

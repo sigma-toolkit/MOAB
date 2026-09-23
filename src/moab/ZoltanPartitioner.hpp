@@ -126,8 +126,6 @@ class ZoltanPartitioner : public PartitionerBase< int >
                                                    const int part_dim           = 3,
                                                    const bool write_as_sets     = true,
                                                    const bool write_as_tags     = false,
-                                                   const int obj_weight         = 0,
-                                                   const int edge_weight        = 0,
                                                    const int projection_type    = 0,
                                                    const bool recompute_rcb_box = false,
                                                    const bool print_time        = false );
@@ -235,10 +233,8 @@ class ZoltanPartitioner : public PartitionerBase< int >
                             int* ids,
                             int* adjs,
                             int* length,
-                            double* obj_weights  = NULL,
-                            double* edge_weights = NULL,
-                            int* parts           = NULL,
-                            bool part_geom       = false );
+                            int* parts     = NULL,
+                            bool part_geom = false );
 };
 
 inline ErrorCode ZoltanPartitioner::partition_mesh( const int nparts,
@@ -251,8 +247,8 @@ inline ErrorCode ZoltanPartitioner::partition_mesh( const int nparts,
                                                     const char*,
                                                     const bool print_time )
 {
-    return partition_mesh_and_geometry( -1.0, nparts, method, NULL, 1.03, part_dim, write_as_sets, write_as_tags, 0, 0,
-                                        0, false, print_time );
+    return partition_mesh_and_geometry( -1.0, nparts, method, NULL, 1.03, part_dim, write_as_sets, write_as_tags, 0,
+                                        false, print_time );
 }
 
 #endif

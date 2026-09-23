@@ -118,11 +118,6 @@ int main( int argc, char* argv[] )
 
     double part_geom_mesh_size = -1.0;
 #ifdef MOAB_HAVE_ZOLTAN
-    int obj_weight = 0;
-    opts.addOpt< int >( "vertex_w,v", "(Zoltan) Number of weights associated with a graph vertex." );
-
-    int edge_weight = 0;
-    opts.addOpt< int >( "edge_w,e", "(Zoltan) Number of weights associated with an edge." );
 
     bool moab_partition_slave   = false;
     std::string slave_file_name = "";
@@ -373,7 +368,7 @@ int main( int argc, char* argv[] )
             MB_CHK_SET_ERR( zoltan_tool->partition_mesh_and_geometry(
                                 part_geom_mesh_size, num_parts, zoltan_method.c_str(),
                                 ( !parm_method.empty() ? parm_method.c_str() : oct_method.c_str() ), imbal_tol,
-                                part_dim, write_sets, write_tags, obj_weight, edge_weight, projection_type,
+                                part_dim, write_sets, write_tags, projection_type,
                                 recompute_box_rcb, print_time ),
                             "Zoltan partitioner failed." );
         }
