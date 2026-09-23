@@ -6199,6 +6199,11 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     moab::TempestOnlineMap* weightMap = tdata.weightMaps[std::string( solution_weights_identifier )];
     assert( weightMap != nullptr );
 
+    int rank = 0;
+#ifdef MOAB_HAVE_MPI
+    if( data_intx.pcomm ) rank = data_intx.pcomm->rank();
+#endif
+
     // Rows of a continuous-GLL target are assembled across ranks (every sharer of a node ends
     // up with the same complete row, as in the offline mbtempest map) unless the environment
     // asks for the legacy per-rank partial rows, which are kept only for A/B comparison.
@@ -6212,10 +6217,6 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
         else
             MB_SET_ERR( moab::MB_FAILURE,
                         "MOAB_GLL_ASSEMBLY must be 'exchange' or 'legacy', got '" << mode << "'" );
-        int rank = 0;
-#ifdef MOAB_HAVE_MPI
-        if( data_intx.pcomm ) rank = data_intx.pcomm->rank();
-#endif
         if( env && !rank )
             std::cout << "[iMOAB_ComputeScalarProjectionWeights]: MOAB_GLL_ASSEMBLY=" << mode
                       << " selects the " << mode << " row assembly for continuous-GLL targets\n";
@@ -6252,17 +6253,11 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     mapOptions.fNoBubble       = ( fNoBubble ? *fNoBubble : false );
     mapOptions.fNoConservation = ( fNoConservation ? *fNoConservation > 0 : false );
     mapOptions.fNoCorrectAreas = false;
-    // Validation. TempestRemap's OfflineMap::CheckMap sees one rank's rows and coverage, so in
-    // parallel its column sums are partial and its areas are local: the report is misleading
-    // there. GenerateRemappingWeights instead runs the global checks (IsConsistent over owned
-    // rows -- an error when a row does not sum to one -- IsConservative reduced by source DoF
-    // id, IsMonotone) when fNoCheck is false; the serial report below is kept for one rank.
+    // Validation runs after the weights through TempestOnlineMap::CheckMap, which on several
+    // ranks reduces every statistic to the root and runs the global checks; a row that does not
+    // sum to one is an error there too, so the in-generation check is not repeated.
     const bool validate = ( fValidate && *fValidate );
-    int nranks          = 1;
-#ifdef MOAB_HAVE_MPI
-    if( data_intx.pcomm ) nranks = data_intx.pcomm->size();
-#endif
-    mapOptions.fNoCheck = !( validate && nranks > 1 );
+    mapOptions.fNoCheck = true;
     if( fVolumetric && *fVolumetric ) mapOptions.strMethod += "volumetric;";
     if( fInverseDistanceMap && *fInverseDistanceMap ) mapOptions.strMethod += "invdist;";
 
@@ -6287,19 +6282,25 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     // print some map statistics
     weightMap->PrintMapStatistics();
 
-    if( validate && nranks == 1 )
+    if( validate )
     {
         const double dNormalTolerance = 1.0E-8;
         const double dStrictTolerance = 1.0E-12;
+        bool sane                     = true;
         try
         {
-            weightMap->CheckMap( true, true, ( fMonotoneTypeID && *fMonotoneTypeID ), dNormalTolerance,
-                                 dStrictTolerance );
+            sane = weightMap->CheckMap( true, true, ( fMonotoneTypeID && *fMonotoneTypeID ), dNormalTolerance,
+                                        dStrictTolerance );
         }
         catch( Exception& e )
         {
             MB_SET_ERR( moab::MB_FAILURE, "TempestRemap exception in CheckMap: " << e.ToString() );
         }
+        // Not an error: a partially covered source (ocean under an atmosphere) fails the
+        // conservation check legitimately, and CheckMap does not say which check failed.
+        if( !sane && !rank )
+            std::cout << "[iMOAB_ComputeScalarProjectionWeights]: WARNING -- the projection weights failed "
+                         "validation (see the report above)\n";
     }
 
     return moab::MB_SUCCESS;

@@ -150,6 +150,20 @@ class TempestOnlineMap : public OfflineMap
     ///	</summary>
     virtual int IsMonotone( double dTolerance );
 
+    /**
+     * @brief Sanity report on the map. On one rank this is OfflineMap::CheckMap. Distributed, the
+     *        per-rank report would show partial column sums and local areas, so the three global
+     *        checks run instead and every statistic (nnz, DoF ranges, areas, fractions, weight
+     *        and row-sum ranges) is reduced to the root -- rows replicated on several sharers
+     *        counted once, source DoFs once -- before it is printed there.
+     */
+    virtual bool CheckMap( bool fCheckConsistency,
+                           bool fCheckConservation,
+                           bool fCheckMonotonicity,
+                           double dNormalTolerance,
+                           double dStrictTolerance,
+                           double dTotalOverlapArea = 0.0 );
+
     ///	<summary>
     ///		If we computed the reduction, get the vector representing the source areas for all entities
     /// in the mesh

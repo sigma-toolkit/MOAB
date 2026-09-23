@@ -35,6 +35,7 @@
 
 #include <fstream>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <numeric>
 #include <map>
@@ -1829,6 +1830,194 @@ int moab::TempestOnlineMap::IsConservative( double dTolerance )
     ierr = MPI_Bcast( &fConservative, 1, MPI_INT, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
     return fConservative;
+#endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool moab::TempestOnlineMap::CheckMap( bool fCheckConsistency,
+                                       bool fCheckConservation,
+                                       bool fCheckMonotonicity,
+                                       double dNormalTolerance,
+                                       double dStrictTolerance,
+                                       double dTotalOverlapArea )
+{
+#ifndef MOAB_HAVE_MPI
+    return OfflineMap::CheckMap( fCheckConsistency, fCheckConservation, fCheckMonotonicity, dNormalTolerance,
+                                 dStrictTolerance, dTotalOverlapArea );
+#else
+    if( !m_pcomm || m_pcomm->size() == 1 )
+        return OfflineMap::CheckMap( fCheckConsistency, fCheckConservation, fCheckMonotonicity, dNormalTolerance,
+                                     dStrictTolerance, dTotalOverlapArea );
+
+    const int rootProc = 0;
+    MPI_Comm comm      = m_pcomm->comm();
+    if( is_root ) printf( "------------------------------------------------------------\nAnalyzing map (%d ranks)\n", size );
+
+    bool ok = true;
+    if( fCheckConsistency )
+    {
+        const int n = this->IsConsistent( dNormalTolerance );
+        if( is_root ) printf( "..Per-dof consistency  (tol %1.5e).. %s\n", dNormalTolerance, n == 0 ? "PASS" : "FAIL" );
+        ok = ok && ( n == 0 );
+    }
+    if( fCheckConservation )
+    {
+        const int n = this->IsConservative( dNormalTolerance );
+        if( is_root ) printf( "..Per-dof conservation (tol %1.5e).. %s\n", dNormalTolerance, n == 0 ? "PASS" : "FAIL" );
+        ok = ok && ( n == 0 );
+    }
+    if( fCheckMonotonicity )
+    {
+        const int n = this->IsMonotone( dStrictTolerance );
+        if( is_root ) printf( "..Per-dof monotonicity (tol %1.5e).. %s\n", dStrictTolerance, n == 0 ? "PASS" : "FAIL" );
+        ok = ok && ( n == 0 );
+    }
+
+    // Per-rank contributions over the rows this rank emits (a replicated row counted once).
+    DataArray1D< int > dataRows, dataCols;
+    DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
+    const DataArray1D< double >& dTargetAreas = this->GetTargetAreas();
+    const DataArray1D< double >& dSourceAreas = this->GetSourceAreas();
+
+    const double inf = std::numeric_limits< double >::infinity();
+    // sums: nnz, owned rows, target area ; mins/maxs: weight, row sum, target area, row gid, col gid
+    double lsum[3] = { 0.0, 0.0, 0.0 };
+    double lmin[5] = { inf, inf, inf, inf, inf };
+    double lmax[5] = { -inf, -inf, -inf, -inf, -inf };
+    std::vector< double > rowSum( m_mapRemap.GetRows(), 0.0 );
+    std::vector< char > rowHasEntry( m_mapRemap.GetRows(), 0 );
+    std::map< int, double > colW, colWA, colArea;  // by global column id
+    for( unsigned i = 0; i < dataEntries.GetRows(); i++ )
+    {
+        const int r = dataRows[i];
+        if( !this->IsRowEmitted( r ) ) continue;
+        const double w = dataEntries[i];
+        lsum[0] += 1.0;
+        lmin[0] = std::min( lmin[0], w );
+        lmax[0] = std::max( lmax[0], w );
+        rowSum[r] += w;
+        rowHasEntry[r] = 1;
+        const int colGID = this->GetColGlobalDoF( dataCols[i] );
+        colW[colGID] += w;
+        colWA[colGID] += w * dTargetAreas[r];
+        if( dataCols[i] < m_nTotDofs_SrcCov && (unsigned)dataCols[i] < dSourceAreas.GetRows() )
+            colArea[colGID] = dSourceAreas[dataCols[i]];
+        lmin[4] = std::min( lmin[4], (double)colGID );
+        lmax[4] = std::max( lmax[4], (double)colGID );
+    }
+    for( size_t r = 0; r < rowSum.size(); ++r )
+    {
+        if( !this->IsRowEmitted( (int)r ) ) continue;
+        lsum[1] += 1.0;
+        if( r < dTargetAreas.GetRows() )
+        {
+            lsum[2] += dTargetAreas[r];
+            lmin[2] = std::min( lmin[2], dTargetAreas[r] );
+            lmax[2] = std::max( lmax[2], dTargetAreas[r] );
+        }
+        if( rowHasEntry[r] )
+        {
+            lmin[1] = std::min( lmin[1], rowSum[r] );
+            lmax[1] = std::max( lmax[1], rowSum[r] );
+        }
+        const double rg = (double)this->GetRowGlobalDoF( (int)r );
+        lmin[3]         = std::min( lmin[3], rg );
+        lmax[3]         = std::max( lmax[3], rg );
+    }
+    double gsum[3], gmin[5], gmax[5];
+    MPI_Reduce( lsum, gsum, 3, MPI_DOUBLE, MPI_SUM, rootProc, comm );
+    MPI_Reduce( lmin, gmin, 5, MPI_DOUBLE, MPI_MIN, rootProc, comm );
+    MPI_Reduce( lmax, gmax, 5, MPI_DOUBLE, MPI_MAX, rootProc, comm );
+
+    // Column statistics are reduced by global source DoF id: a coverage column lives on several
+    // ranks and must be counted once.
+    std::vector< int > ids;
+    std::vector< double > vals;  // 3 per id: sum W, sum W*A_target, area (-1 if not held here)
+    for( const auto& kv : colW )
+    {
+        ids.push_back( kv.first );
+        vals.push_back( kv.second );
+        vals.push_back( colWA[kv.first] );
+        auto a = colArea.find( kv.first );
+        vals.push_back( a == colArea.end() ? -1.0 : a->second );
+    }
+    int nLocal = (int)ids.size();
+    std::vector< int > counts( size, 0 ), displs( size + 1, 0 ), vcounts( size, 0 ), vdispls( size + 1, 0 );
+    MPI_Gather( &nLocal, 1, MPI_INT, counts.data(), 1, MPI_INT, rootProc, comm );
+    std::vector< int > allIds;
+    std::vector< double > allVals;
+    if( is_root )
+    {
+        for( int r = 0; r < size; ++r )
+        {
+            displs[r + 1]  = displs[r] + counts[r];
+            vcounts[r]     = 3 * counts[r];
+            vdispls[r + 1] = vdispls[r] + vcounts[r];
+        }
+        allIds.resize( displs[size] );
+        allVals.resize( vdispls[size] );
+    }
+    MPI_Gatherv( ids.data(), nLocal, MPI_INT, allIds.data(), counts.data(), displs.data(), MPI_INT, rootProc, comm );
+    MPI_Gatherv( vals.data(), 3 * nLocal, MPI_DOUBLE, allVals.data(), vcounts.data(), vdispls.data(), MPI_DOUBLE,
+                 rootProc, comm );
+
+    if( is_root )
+    {
+        std::map< int, double > gW, gWA, gA;
+        for( size_t k = 0; k < allIds.size(); ++k )
+        {
+            gW[allIds[k]] += allVals[3 * k];
+            gWA[allIds[k]] += allVals[3 * k + 1];
+            if( allVals[3 * k + 2] >= 0.0 ) gA[allIds[k]] = allVals[3 * k + 2];
+        }
+        double srcArea = 0.0, srcAreaMin = inf, srcAreaMax = -inf;
+        double fracAMin = inf, fracAMax = -inf, colWMin = inf, colWMax = -inf;
+        size_t nNoArea = 0;
+        for( const auto& kv : gW )
+        {
+            colWMin = std::min( colWMin, kv.second );
+            colWMax = std::max( colWMax, kv.second );
+            auto a  = gA.find( kv.first );
+            if( a == gA.end() )
+            {
+                nNoArea++;
+                continue;
+            }
+            srcArea += a->second;
+            srcAreaMin      = std::min( srcAreaMin, a->second );
+            srcAreaMax      = std::max( srcAreaMax, a->second );
+            const double fa = gWA[kv.first] / a->second;
+            fracAMin        = std::min( fracAMin, fa );
+            fracAMax        = std::max( fracAMax, fa );
+        }
+        const double fourpi = 4.0 * M_PI;
+        printf( "..\n" );
+        printf( "..  Total nonzero entries: %.0f\n", gsum[0] );
+        printf( "..   Column index min/max: %.0f / %.0f (%lu source dofs with entries)\n", gmin[4] + 1, gmax[4] + 1,
+                (unsigned long)gW.size() );
+        printf( "..      Row index min/max: %.0f / %.0f (%.0f target dofs)\n", gmin[3] + 1, gmax[3] + 1, gsum[1] );
+        printf( "..      Source area / 4pi: %1.15e\n", srcArea / fourpi );
+        printf( "..    Source area min/max: %1.15e / %1.15e\n", srcAreaMin, srcAreaMax );
+        printf( "..      Target area / 4pi: %1.15e\n", gsum[2] / fourpi );
+        printf( "..    Target area min/max: %1.15e / %1.15e\n", gmin[2], gmax[2] );
+        printf( "..    Source frac min/max: %1.15e / %1.15e\n", fracAMin, fracAMax );
+        printf( "..    Target frac min/max: %1.15e / %1.15e\n", gmin[1], gmax[1] );
+        printf( "..    Map weights min/max: %1.15e / %1.15e\n", gmin[0], gmax[0] );
+        printf( "..       Row sums min/max: %1.15e / %1.15e\n", gmin[1], gmax[1] );
+        printf( "..   Consist. err min/max: %1.15e / %1.15e\n", gmin[1] - 1.0, gmax[1] - 1.0 );
+        printf( "..    Col wt.sums min/max: %1.15e / %1.15e\n", colWMin, colWMax );
+        printf( "..   Conserv. err min/max: %1.15e / %1.15e\n", fracAMin - 1.0, fracAMax - 1.0 );
+        if( nNoArea ) printf( "..NOTE: %lu source dofs with entries have no area on any rank\n", (unsigned long)nNoArea );
+        if( fabs( srcArea - fourpi ) > 1.0e-12 ) printf( "..NOTE: Source weights do not agree with sphere area (tol 1.00000e-12)\n" );
+        if( fabs( gsum[2] - fourpi ) > 1.0e-12 ) printf( "..NOTE: Target weights do not agree with sphere area (tol 1.00000e-12)\n" );
+        printf( "------------------------------------------------------------\n" );
+        fflush( stdout );
+    }
+    int okInt = ok ? 1 : 0;
+    MPI_Bcast( &okInt, 1, MPI_INT, rootProc, comm );
+    return okInt != 0;
 #endif
 }
 
