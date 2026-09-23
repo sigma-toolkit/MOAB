@@ -709,6 +709,22 @@ class TempestOnlineMap : public OfflineMap
     /// Per local row DoF: 1 if this rank owns the row (emits it). Empty means every row is
     /// owned, which is the case for every target that is not assembled across ranks.
     std::vector< char > m_rowOwned;
+    /// A row assembled across ranks sits on every sharer of its node; only its owner writes it
+    /// to a file or counts it in a global check. Rows of any other map are all "emitted".
+    bool IsRowEmitted( int row ) const
+    {
+        return m_rowOwned.empty() || (size_t)row >= m_rowOwned.size() || m_rowOwned[row];
+    }
+    /// Number of matrix entries in emitted rows (the file's local nnz).
+    int NumEmittedNonZeros() const
+    {
+        if( m_rowOwned.empty() ) return (int)m_weightMatrix.nonZeros();
+        int n = 0;
+        for( int r = 0; r < m_weightMatrix.outerSize(); ++r )
+            if( IsRowEmitted( r ) )
+                for( WeightMatrix::InnerIterator it( m_weightMatrix, r ); it; ++it ) ++n;
+        return n;
+    }
     GllRowAssembly m_gllAssembly = GllRowAssembly::Legacy;
 
     /* Exchange-mode bookkeeping (set by EmitAssembledGllRows). An assembled row of a shared
