@@ -149,10 +149,12 @@ ErrorCode GllRowAssembler::assemble_nodal( const SharedDofDirectory& dir, std::v
 #ifdef MOAB_HAVE_MPI
 ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
                                           ParallelComm* pcomm,
-                                          std::map< int, std::vector< std::pair< int, double > > >& rows ) const
+                                          std::map< int, std::vector< std::pair< int, double > > >& rows,
+                                          Delivery delivery ) const
 #else
 ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
-                                          std::map< int, std::vector< std::pair< int, double > > >& rows ) const
+                                          std::map< int, std::vector< std::pair< int, double > > >& rows,
+                                          Delivery delivery ) const
 #endif
 {
     rows.clear();
@@ -162,24 +164,16 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
     const int size = ( pcomm ? (int)pcomm->size() : 1 );
     if( size > 1 )
     {
-        // Ship the terms of DoFs owned elsewhere to their owner; keep our own.
+        // Ship the terms of shared DoFs to whoever assembles them: the owner alone, or every
+        // other sharer (we keep our own copy in that case). Unshared DoFs stay local.
+        const int myrank = pcomm->rank();
         TupleList tl;
         tl.initialize( 6, 0, 0, 1, (unsigned)std::max< size_t >( 16, m_rows.size() ) );
         tl.enableWriteAccess();
-        for( const RowTerm& t : m_rows )
-        {
-            const int iu = (int)( std::lower_bound( dir.unique_gdofs().begin(), dir.unique_gdofs().end(), t.gdof ) -
-                                  dir.unique_gdofs().begin() );
-            const bool mine =
-                ( iu == (int)dir.num_unique() || dir.unique_gdofs()[iu] != t.gdof ) ? true : dir.is_owned( iu );
-            if( mine )
-            {
-                terms.push_back( t );
-                continue;
-            }
+        auto ship = [&]( const RowTerm& t, int dest ) {
             grow( tl );
             const int n         = tl.get_n();
-            tl.vi_wr[6 * n]     = dir.owner( iu );
+            tl.vi_wr[6 * n]     = dest;
             tl.vi_wr[6 * n + 1] = t.gdof;
             tl.vi_wr[6 * n + 2] = t.colgdof;
             tl.vi_wr[6 * n + 3] = t.cgid;
@@ -187,6 +181,31 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
             tl.vi_wr[6 * n + 5] = t.pidx;
             tl.vr_wr[n]         = t.val;
             tl.inc_n();
+        };
+        for( const RowTerm& t : m_rows )
+        {
+            const int iu = (int)( std::lower_bound( dir.unique_gdofs().begin(), dir.unique_gdofs().end(), t.gdof ) -
+                                  dir.unique_gdofs().begin() );
+            const bool known = !( iu == (int)dir.num_unique() || dir.unique_gdofs()[iu] != t.gdof );
+            if( !known || !dir.is_shared( iu ) )
+            {
+                terms.push_back( t );
+                continue;
+            }
+            if( delivery == Delivery::Owner )
+            {
+                if( dir.is_owned( iu ) )
+                    terms.push_back( t );
+                else
+                    ship( t, dir.owner( iu ) );
+            }
+            else
+            {
+                terms.push_back( t );
+                const int* sh = dir.sharers( iu );
+                for( int k = 0; k < dir.num_sharers( iu ); ++k )
+                    if( sh[k] != myrank ) ship( t, sh[k] );
+            }
         }
         ( pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
         for( unsigned i = 0; i < tl.get_n(); ++i )
@@ -196,6 +215,8 @@ ErrorCode GllRowAssembler::assemble_rows( const SharedDofDirectory& dir,
     else
         terms = m_rows;
 #else
+    (void)dir;
+    (void)delivery;
     terms = m_rows;
 #endif
 
