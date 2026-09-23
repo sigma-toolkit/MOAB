@@ -1727,6 +1727,9 @@ int moab::TempestOnlineMap::IsConservative( double dTolerance )
     std::map< int, double > area;    // colGID -> source area, where known locally
     for( unsigned i = 0; i < dataEntries.GetRows(); i++ )
     {
+        // A row assembled across ranks sits on every sharer of its node; its owner alone
+        // contributes it to the column sums.
+        if( !m_rowOwned.empty() && (size_t)dataRows[i] < m_rowOwned.size() && !m_rowOwned[dataRows[i]] ) continue;
         const int colGID = this->GetColGlobalDoF( dataCols[i] );
         numer[colGID] += dataEntries[i] * dTargetAreas[dataRows[i]];
         if( dataCols[i] < m_nTotDofs_SrcCov && (unsigned)dataCols[i] < dSourceAreas.GetRows() )

@@ -6252,8 +6252,17 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     mapOptions.fNoBubble       = ( fNoBubble ? *fNoBubble : false );
     mapOptions.fNoConservation = ( fNoConservation ? *fNoConservation > 0 : false );
     mapOptions.fNoCorrectAreas = false;
-    // mapOptions.fNoCheck        = !( fValidate ? *fValidate : true );
-    mapOptions.fNoCheck = true;
+    // Validation. TempestRemap's OfflineMap::CheckMap sees one rank's rows and coverage, so in
+    // parallel its column sums are partial and its areas are local: the report is misleading
+    // there. GenerateRemappingWeights instead runs the global checks (IsConsistent over owned
+    // rows -- an error when a row does not sum to one -- IsConservative reduced by source DoF
+    // id, IsMonotone) when fNoCheck is false; the serial report below is kept for one rank.
+    const bool validate = ( fValidate && *fValidate );
+    int nranks          = 1;
+#ifdef MOAB_HAVE_MPI
+    if( data_intx.pcomm ) nranks = data_intx.pcomm->size();
+#endif
+    mapOptions.fNoCheck = !( validate && nranks > 1 );
     if( fVolumetric && *fVolumetric ) mapOptions.strMethod += "volumetric;";
     if( fInverseDistanceMap && *fInverseDistanceMap ) mapOptions.strMethod += "invdist;";
 
@@ -6278,7 +6287,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     // print some map statistics
     weightMap->PrintMapStatistics();
 
-    if( fValidate && *fValidate )
+    if( validate && nranks == 1 )
     {
         const double dNormalTolerance = 1.0E-8;
         const double dStrictTolerance = 1.0E-12;
