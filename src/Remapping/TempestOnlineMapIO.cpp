@@ -1651,6 +1651,7 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
     // from a complete one (== n_a but a column missing -> real error).
     m_nTotDofs_SrcGlobal = nA;
     m_weightMatrix.setFromTriplets( tripletList.begin(), tripletList.end() );
+    this->InvalidateApplyPlan();
     // Reset the source and target data first
     m_rowVector.setZero();
     m_colVector.setZero();

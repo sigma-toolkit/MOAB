@@ -731,6 +731,19 @@ class TempestOnlineMap : public OfflineMap
      */
     moab::ErrorCode ExtendCoverageForAssembledRows();
 
+    /* Forward-apply plan: every row's entries in ascending GLOBAL column id, so the product is
+     * summed in the same order on every rank and in serial (local column numbering differs
+     * between decompositions; coverage order and appended columns are two examples). Built
+     * lazily from m_weightMatrix on the first apply after the matrix was (re)filled. */
+    std::vector< int > m_applyRowPtr, m_applyCol;
+    std::vector< double > m_applyVal;
+    bool m_applyPlanStale = true;
+    void InvalidateApplyPlan()
+    {
+        m_applyPlanStale = true;
+    }
+    void BuildApplyPlan();
+
     std::map< int, int > rowMap, colMap;
     int m_input_order, m_output_order;
 

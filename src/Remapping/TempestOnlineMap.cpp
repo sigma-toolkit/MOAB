@@ -738,6 +738,7 @@ int moab::TempestOnlineMap::DropAbsentColumns()
     }
     // Remove the explicit zeros so iterators no longer visit them.
     m_weightMatrix.prune( []( const Eigen::Index&, const Eigen::Index&, const double& v ) { return v != 0.0; } );
+    this->InvalidateApplyPlan();
     return dropped;
 }
 ///////////////////////////////////////////////////////////////////////////////

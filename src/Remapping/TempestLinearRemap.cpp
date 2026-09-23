@@ -409,6 +409,7 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
     }
     m_weightMatrix.setFromTriplets( tripletList.begin(), tripletList.end() );
     m_weightMatrix.makeCompressed();
+    this->InvalidateApplyPlan();
 
 #ifdef VERBOSE
     std::stringstream sstr;
