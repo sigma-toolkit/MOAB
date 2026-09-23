@@ -169,6 +169,28 @@ void WriteNCDF::time_and_date( char* time_string, char* date_string )
     date_string[10] = '\0';
 }
 
+// Wrap the highest-dimension elements of `container` (0 = the whole mesh) into material sets,
+// one per element type because an Exodus block holds a single element type, numbered after the
+// blocks already collected. Nothing is added when the container has no elements.
+static void make_blocks_by_type( Interface* mdb, Tag materialTag, EntityHandle container, int user_dimension,
+                                 std::vector< EntityHandle >& blocks )
+{
+    Range elems;
+    for( int d = user_dimension; d > 0 && elems.empty(); --d )
+        mdb->get_entities_by_dimension( container, d, elems, container != 0 );
+    for( EntityType t = MBEDGE; t < MBENTITYSET; ++t )
+    {
+        Range of_type = elems.subset_by_type( t );
+        if( of_type.empty() ) continue;
+        EntityHandle block_handle;
+        int block_id = (int)blocks.size() + 1;
+        mdb->create_meshset( MESHSET_SET, block_handle );
+        mdb->tag_set_data( materialTag, &block_handle, 1, &block_id );
+        mdb->add_entities( block_handle, of_type );
+        blocks.push_back( block_handle );
+    }
+}
+
 ErrorCode WriteNCDF::write_file( const char* exodus_file_name,
                                  const bool overwrite,
                                  const FileOptions& opts,
@@ -202,33 +224,43 @@ ErrorCode WriteNCDF::write_file( const char* exodus_file_name,
         mdbImpl->get_entities_by_type_and_tag( 0, MBENTITYSET, &mNeumannSetTag, NULL, 1, this_range );
         std::copy( this_range.begin(), this_range.end(), std::back_inserter( sidesets ) );
 
-        // If there is nothing to write, write everything as one block.
+        // If there is nothing to write, write everything, one block per element type.
         if( blocks.empty() && nodesets.empty() && sidesets.empty() )
         {
-            this_range.clear();
-            for( int d = user_dimension; d > 0 && this_range.empty(); --d )
-                mdbImpl->get_entities_by_dimension( 0, d, this_range, false );
-            if( this_range.empty() ) return MB_FILE_WRITE_ERROR;
-
-            EntityHandle block_handle;
-            int block_id = 1;
-            mdbImpl->create_meshset( MESHSET_SET, block_handle );
-            mdbImpl->tag_set_data( mMaterialSetTag, &block_handle, 1, &block_id );
-            mdbImpl->add_entities( block_handle, this_range );
-            blocks.push_back( block_handle );
+            make_blocks_by_type( mdbImpl, mMaterialSetTag, 0, user_dimension, blocks );
+            if( blocks.empty() ) return MB_FILE_WRITE_ERROR;
         }
     }
     else
     {
-        int dummy;
+        // Classify one set as a block, node set or side set; false if it is none of them.
+        auto classify = [&]( EntityHandle s ) {
+            int dummy;
+            if( MB_SUCCESS == mdbImpl->tag_get_data( mMaterialSetTag, &s, 1, &dummy ) && -1 != dummy )
+                blocks.push_back( s );
+            else if( MB_SUCCESS == mdbImpl->tag_get_data( mDirichletSetTag, &s, 1, &dummy ) && -1 != dummy )
+                nodesets.push_back( s );
+            else if( MB_SUCCESS == mdbImpl->tag_get_data( mNeumannSetTag, &s, 1, &dummy ) && -1 != dummy )
+                sidesets.push_back( s );
+            else
+                return false;
+            return true;
+        };
         for( const EntityHandle* iter = ent_handles; iter < ent_handles + num_sets; ++iter )
         {
-            if( MB_SUCCESS == mdbImpl->tag_get_data( mMaterialSetTag, &( *iter ), 1, &dummy ) && -1 != dummy )
-                blocks.push_back( *iter );
-            else if( MB_SUCCESS == mdbImpl->tag_get_data( mDirichletSetTag, &( *iter ), 1, &dummy ) && -1 != dummy )
-                nodesets.push_back( *iter );
-            else if( MB_SUCCESS == mdbImpl->tag_get_data( mNeumannSetTag, &( *iter ), 1, &dummy ) && -1 != dummy )
-                sidesets.push_back( *iter );
+            if( classify( *iter ) ) continue;
+            // A plain container (e.g. the file set a reader loaded into, which is what
+            // mbconvert passes): write the Exodus sets it contains, and if it contains none,
+            // its elements as blocks, one per type -- the rule the no-set branch above applies
+            // to the whole mesh. Rejecting it instead made write_file fall back to the default (HDF5)
+            // writer, which then wrote HDF5 under a .exo/.g name and reported success.
+            Range contained;
+            mdbImpl->get_entities_by_type( *iter, MBENTITYSET, contained, true );
+            bool found = false;
+            for( EntityHandle s : contained )
+                if( classify( s ) ) found = true;
+            if( found ) continue;
+            make_blocks_by_type( mdbImpl, mMaterialSetTag, *iter, user_dimension, blocks );
         }
     }
 
