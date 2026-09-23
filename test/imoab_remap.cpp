@@ -171,7 +171,7 @@ int main( int argc, char* argv[] )
     // const char* disc_methods[2] = {"fv", "fv"};
     // const char* dof_tag_names[2] = {"GLOBAL_ID", "GLOBAL_ID"};
     int disc_orders[3] = { 4, 1, 1 };
-    int filter_weights = 0, fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 0, fNoConserve = 0, fNoBubble = 1,
+    int filter_weights = 0, fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 0, fNoConserve = 0, fNoBubble = 0,
         fInverseDistanceMap = 0;
 
     const std::string disc_methods[3]        = { "cgll", "fv", "pcloud" };
@@ -352,7 +352,8 @@ int main( int argc, char* argv[] )
         CHECKIERR( ierr, "failed to get temperature field" );
         int err_code = 1;
         check_baseline_file( baseline, gidElems, tempElems, 1.e-9, err_code );
-        if( 0 == err_code ) std::cout << " passed baseline test 1\n";
+        CHECKIERR( err_code, "baseline test 1 failed\n" )
+        std::cout << " passed baseline test 1\n";
     }
 #ifdef ENABLE_ATMLND_COUPLING
     /* We have the remapping weights now. Let us apply the weights onto the tag we defined
