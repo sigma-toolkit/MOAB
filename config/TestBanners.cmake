@@ -9,8 +9,8 @@
 #   core         the mesh itself: data model, topology, adjacency, tags, sets, geometry,
 #                search trees, mesh quality, intersection, parallel mesh infrastructure
 #   performance  timing and memory-scaling tests
-#   general      everything that is none of the above: API drivers (iMOAB), coupling and
-#                remapping drivers, utility classes
+#   iMOAB        the iMOAB interface and the coupler/remapping workflows driven through it
+#   general      everything that is none of the above: other drivers and utility classes
 #
 # A test that already belongs to a meaningful family of its own keeps that family's label
 # instead (the mbtempest regression suite is labelled `mbtempest` and is not given a banner).
@@ -22,11 +22,11 @@
 # Usage, at the END of a directory's CMakeLists.txt (after its tests are registered):
 #
 #   moab_banner_tests( io h5file_test h5legacy )   # by name
-#   moab_banner_matching( general "^imoab_" )      # by regex, this directory only
+#   moab_banner_matching( iMOAB "^imoab_" )        # by regex, this directory only
 #   moab_banner_remaining( core )                  # everything here without a banner yet
 #
 
-set( MOAB_TEST_BANNERS io core performance general )
+set( MOAB_TEST_BANNERS io core performance iMOAB general )
 
 # Does this test already carry one of the banners?
 function( _moab_test_has_banner tname outvar )
