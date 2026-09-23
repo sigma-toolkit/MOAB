@@ -633,6 +633,12 @@ EXPORT_LDFLAGS="$NETCDF_LDFLAGS $EXPORT_LDFLAGS"
 AC_SUBST(NETCDF_LIBS)
 AC_SUBST(enablenetcdf)
 
+# True if either a full NetCDF or a PnetCDF-only build is configured; use
+# this for tests/code that go through MOAB's NC dispatch layer and work
+# with either backend, as opposed to HAVE_NETCDF alone for code that needs
+# the real NetCDF API (e.g. netcdf.h) directly.
+AM_CONDITIONAL(HAVE_NETCDF_OR_PNETCDF, [test "xyes" = "x$enablenetcdf" || test "xyes" = "x$enablepnetcdf"])
+
 
 ################################################################################
 #                             CGNS OPTIONS
