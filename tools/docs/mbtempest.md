@@ -189,6 +189,7 @@ and never change the computed map.
 | `MBTEMPEST_DUMP_STENCIL` | the reconstruction stencil of each source cell: `<src GID> <n> <adj GID>:<ring> ...` | high-order FV (`-o 2` and above) differs — a differing stencil set means the coverage is truncating a ring, so the fix is more ghost layers |
 | `MBTEMPEST_DUMP_GLL_ASSEMBLY` | each continuous-GLL degree of freedom's nodal-area terms in summation order: `<GLOBAL_DOFS> <n> <elem GID>:<J_e> ... = <sum>` | `area_a` differs for a CGLL source — a differing term *set* means the sum is partial and needs cross-rank assembly; the same set in a different *order* needs only a sort |
 | `MBTEMPEST_DUMP_INCIRCLE` | near-degenerate in-circle tests in the native Delaunay kernel | a Delaunay map differs by a flipped diagonal, to confirm the quad is co-circular within tolerance and the `GLOBAL_ID` tie-break decided it |
+| `MBTEMPEST_DUMP_APPLY` | the vectors of every forward apply, one file per rank per apply: `C <source gdof> <value>` per source column, `R <target gdof> <owned> <result>` per target row | a projected field differs between rank counts — a differing *column* means the coverage did not receive that source value, a differing *row* with equal columns means the row itself differs; compare with `cmp_apply_dump.py` |
 
 One further variable is not a dump but a switch, read by the iMOAB library rather than by
 `mbtempest` (whose equivalent is `--gll_assembly`):

@@ -1153,6 +1153,15 @@ static void print_diagnostic_variables( std::ostream& os )
        << "    four points are co-circular to within the tolerance, where the diagonal is\n"
        << "    chosen by the GLOBAL_ID tie-break rather than by geometry.\n\n"
 
+       << "MBTEMPEST_DUMP_APPLY=<prefix>\n"
+       << "    The vectors of every forward apply (--verify, or an iMOAB projection), one file\n"
+       << "    per rank per apply, <prefix>.<apply>.<rank>:\n"
+       << "        C <source gdof> <value>          each source column that had a value\n"
+       << "        R <target gdof> <owned> <result> each target row (owned = 1 on the DoF owner)\n"
+       << "    Use it when a projected field differs between rank counts: a differing column\n"
+       << "    means the coverage did not receive that source value; equal columns with a\n"
+       << "    differing row mean the row itself differs. Compare with cmp_apply_dump.py.\n\n"
+
        << "MBTEMPEST_DUMP_GLL2_INPUTS=<file>\n"
        << "    Everything the GLL->GLL kernel is handed, at full precision: corrected source,\n"
        << "    target and overlap face areas (SA/TA/OA), the per-element GLL Jacobians (JI/JO),\n"

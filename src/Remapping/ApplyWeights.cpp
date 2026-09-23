@@ -16,6 +16,10 @@
 #include "moab/Remapping/TempestOnlineMap.hpp"
 
 #include <algorithm>
+#include <climits>
+#include <cstdlib>
+#include <fstream>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -329,6 +333,24 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
         // deterministicSparseMatVecMul( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulNative( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulKahan( m_weightMatrix, m_colVector, m_rowVector );
+
+        // BfB diagnostics: the vectors this apply saw, keyed by global DoF id so files from
+        // different rank counts can be compared -- "C <source gdof> <value>" for every column
+        // with a value, "R <target gdof> <owned> <result>" for every row. One file per rank.
+        if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_APPLY" ) )
+        {
+            static int applyId = 0;
+            std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( applyId++ ) + "." +
+                               std::to_string( rank ) );
+            ofs.precision( 17 );
+            for( int c = 0; c < m_colVector.size(); ++c )
+                if( (size_t)c < col_gdofmap.size() && col_gdofmap[c] != UINT_MAX )
+                    ofs << "C " << col_gdofmap[c] << " " << m_colVector( c ) << "\n";
+            for( int r = 0; r < m_rowVector.size(); ++r )
+                if( (size_t)r < row_gdofmap.size() && row_gdofmap[r] != UINT_MAX )
+                    ofs << "R " << row_gdofmap[r] << " " << ( this->IsRowEmitted( r ) ? 1 : 0 ) << " "
+                        << m_rowVector( r ) << "\n";
+        }
 
         // Permute the resulting target data back
 #ifdef VERBOSE
