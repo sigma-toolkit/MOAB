@@ -256,6 +256,37 @@ void test_directory_and_assembly()
     MPI_Allreduce( &loc, &totalOwned, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
 #endif
     CHECK_EQUAL( ndofs_total(), totalOwned );
+
+    // Delivery to all sharers: every local DoF gets a row (owned or not), and it is the same
+    // bitwise-reference row the owner gets -- this is what lets each rank apply its own copy
+    // without a reduction afterwards.
+    std::map< int, std::vector< std::pair< int, double > > > rowsAll;
+#ifdef MOAB_HAVE_MPI
+    CHECK_ERR( asm1.assemble_rows( dir, &pcomm, rowsAll, GllRowAssembler::Delivery::AllSharers ) );
+#else
+    CHECK_ERR( asm1.assemble_rows( dir, rowsAll, GllRowAssembler::Delivery::AllSharers ) );
+#endif
+    CHECK_EQUAL( (int)dir.num_unique(), (int)rowsAll.size() );
+    for( size_t iu = 0; iu < dir.num_unique(); ++iu )
+    {
+        const int g = dir.unique_gdofs()[iu];
+        auto it     = rowsAll.find( g );
+        CHECK( it != rowsAll.end() );
+        const std::vector< std::pair< int, double > >& exp = refRows[g];
+        CHECK_EQUAL( (int)exp.size(), (int)it->second.size() );
+        for( size_t k = 0; k < exp.size(); ++k )
+        {
+            CHECK_EQUAL( exp[k].first, it->second[k].first );
+            CHECK( exp[k].second == it->second[k].second );
+        }
+        // and the owner's copy from the owner-only delivery is that same row
+        if( dir.is_owned( iu ) )
+        {
+            auto it1 = rows1.find( g );
+            CHECK( it1 != rows1.end() );
+            for( size_t k = 0; k < exp.size(); ++k ) CHECK( it1->second[k].second == it->second[k].second );
+        }
+    }
 }
 
 /// A replicated element -- what the ghost provider produces, where a boundary element is

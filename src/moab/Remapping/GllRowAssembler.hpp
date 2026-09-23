@@ -134,23 +134,38 @@ class GllRowAssembler
                               Reduction red = Reduction::Sum ) const;
 #endif
 
+    /// Who receives the assembled row of a shared DoF.
+    enum class Delivery
+    {
+        Owner,      ///< the minimum sharing rank only (offline emission)
+        AllSharers  ///< every rank holding the DoF (online apply: each sharer applies its own copy)
+    };
+
     /**
-     * @brief Sum the row terms of each OWNED DoF.
+     * @brief Sum the row terms of each DoF over the elements meeting at it.
      *
-     * Non-owners ship their terms to the owner; the owner merges them with its own and sums
-     * each entry in ascending (source GLOBAL_ID, target GLOBAL_ID, piece) order.
+     * The terms of a shared DoF are shipped to the receiving rank(s) -- the owner alone, or
+     * every sharer -- which merge them with their own and sum each entry in ascending
+     * (source GLOBAL_ID, target GLOBAL_ID, piece) order. The same multiset summed in the same
+     * order gives the same bits, so with Delivery::AllSharers every sharer holds an identical
+     * row and no reduction is needed afterwards. Nothing here depends on the discretization:
+     * the directory is keyed by DoF id alone, so the same sync serves any DoF type that can be
+     * shared between ranks. In serial, or when no DoF is shared, nothing is sent.
      *
      * @param dir           directory built over the same row global DoF ids
-     * @param[out] rows     assembled rows of the DoFs this rank owns, keyed by global DoF id;
-     *                      each row is a column-ascending list of (column gdof, value).
+     * @param[out] rows     assembled rows, keyed by global DoF id: the owned DoFs for
+     *                      Delivery::Owner, every local DoF for Delivery::AllSharers; each row
+     *                      is a column-ascending list of (column gdof, value).
      */
 #ifdef MOAB_HAVE_MPI
     ErrorCode assemble_rows( const SharedDofDirectory& dir,
                              ParallelComm* pcomm,
-                             std::map< int, std::vector< std::pair< int, double > > >& rows ) const;
+                             std::map< int, std::vector< std::pair< int, double > > >& rows,
+                             Delivery delivery = Delivery::Owner ) const;
 #else
     ErrorCode assemble_rows( const SharedDofDirectory& dir,
-                             std::map< int, std::vector< std::pair< int, double > > >& rows ) const;
+                             std::map< int, std::vector< std::pair< int, double > > >& rows,
+                             Delivery delivery = Delivery::Owner ) const;
 #endif
 
     size_t num_nodal_terms() const
