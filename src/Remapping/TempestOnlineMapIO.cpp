@@ -1530,9 +1530,16 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             // tl_re shows to what proc do we need to send the tuple (row, col, val)
             moab::TupleList* tl_back = new moab::TupleList;
             unsigned numr            = 1;  //
-            // localSize is a good guess, but maybe it should be bigger ?
-            // this could be bigger for repeated dofs
-            tl_back->initialize( 3, 0, 0, numr, tl->get_n() );  // to proc, row, col, value
+            // One copy of every entry per rank that asked for its DoF. A finite-volume row has
+            // one requester; a continuous-GLL node on a partition boundary is requested by every
+            // rank sharing it, and TupleList::inc_n() does not check the bound.
+            size_t nBack = 0;
+            for( unsigned k = 0; k < tl->get_n(); k++ )
+            {
+                auto sit = startDofIndex.find( tl->vi_rd[3 * k + 1] );
+                if( sit != startDofIndex.end() ) nBack += endDofIndex[sit->first] - sit->second + 1;
+            }
+            tl_back->initialize( 3, 0, 0, numr, std::max< size_t >( 1, nBack ) );  // to proc, row, col, value
             tl_back->enableWriteAccess();
             // now loop over tl and tl_re to see where to send
             // form the new tuple, which will contain the desired dofs per task, per row or column distribution
