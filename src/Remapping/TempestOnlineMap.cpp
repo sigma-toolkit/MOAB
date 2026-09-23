@@ -245,12 +245,41 @@ moab::ErrorCode moab::TempestOnlineMap::DumpGLLNodalAssembly( const DataArray3D<
 
 moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas( const std::vector< char >& corrected )
 {
-    // Nothing to do when the coverage mesh *is* the owned source mesh (serial), or when there
-    // is nobody to exchange with.
+    // Nothing to do when the coverage mesh *is* the owned source mesh (mbtempest in serial).
     if( m_meshInput == nullptr || m_meshInputCov == nullptr || m_meshInput == m_meshInputCov )
         return moab::MB_SUCCESS;
+    // One rank, two Mesh objects (iMOAB keeps the coverage separate from the source even in
+    // serial): copy each corrected coverage area onto the source face with the same GLOBAL_ID.
+    // With the GLL bubble the Jacobians depend on the face area, and the source-side and
+    // coverage-side Jacobians of one element must be the same bits for the nodal-area assembly
+    // to accept them.
 #ifdef MOAB_HAVE_MPI
-    if( m_pcomm == nullptr || m_pcomm->size() <= 1 ) return moab::MB_SUCCESS;
+    const bool oneRank = ( m_pcomm == nullptr || m_pcomm->size() <= 1 );
+#else
+    const bool oneRank = true;
+#endif
+    if( oneRank )
+    {
+        Tag gidTag                              = m_interface->globalId_tag();
+        const std::vector< EntityHandle >& srcH = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+        const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+        const size_t nsrc                       = std::min( srcH.size(), (size_t)m_meshInput->faces.size() );
+        const size_t ncov                       = std::min( covH.size(), (size_t)m_meshInputCov->faces.size() );
+        std::vector< int > srcGID( nsrc, -1 ), covGID( ncov, -1 );
+        if( nsrc ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, srcH.data(), nsrc, srcGID.data() ) );
+        if( ncov ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, covH.data(), ncov, covGID.data() ) );
+        std::map< int, double > areaOfGid;
+        for( size_t i = 0; i < ncov; ++i )
+            if( i < corrected.size() && corrected[i] && covGID[i] >= 0 )
+                areaOfGid.emplace( covGID[i], m_meshInputCov->vecFaceArea[i] );
+        for( size_t i = 0; i < nsrc; ++i )
+        {
+            auto it = areaOfGid.find( srcGID[i] );
+            if( it != areaOfGid.end() ) m_meshInput->vecFaceArea[i] = it->second;
+        }
+        return moab::MB_SUCCESS;
+    }
+#ifdef MOAB_HAVE_MPI
     const int nprocs = m_pcomm->size();
     const int myrank = m_pcomm->rank();
     Tag gidTag       = m_interface->globalId_tag();
