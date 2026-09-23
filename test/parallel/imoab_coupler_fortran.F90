@@ -211,8 +211,8 @@ program imoab_coupler_fortran
    disc_orders2 = 1
    dof_tag_names1 = 'GLOBAL_DOFS'//C_NULL_CHAR
    dof_tag_names2 = 'GLOBAL_ID'//C_NULL_CHAR
-   ! fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 1, fNoConserve = 0, fNoBubble = 1
-   fNoBubble = 1
+   ! fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 1, fNoConserve = 0, fNoBubble = 0
+   fNoBubble = 0   ! bubble on: the GLL nodal areas then sum to the face areas
    fMonotoneTypeID = 0
    fVolumetric = 0
    fNoConserve = 0
