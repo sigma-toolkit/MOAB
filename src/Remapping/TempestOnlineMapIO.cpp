@@ -1542,7 +1542,10 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
                 auto sit = startDofIndex.find( tl->vi_rd[3 * k + 1] );
                 if( sit != startDofIndex.end() ) nBack += endDofIndex[sit->first] - sit->second + 1;
             }
-            tl_back->initialize( 3, 0, 0, numr, std::max< size_t >( 1, nBack ) );  // to proc, row, col, value
+            // to proc, row, col, owned, value. A row several ranks requested (a continuous-GLL
+            // target node shared between them) goes to each of them; the lowest requesting rank
+            // owns it, so a later write or global check counts it once.
+            tl_back->initialize( 4, 0, 0, numr, std::max< size_t >( 1, nBack ) );
             tl_back->enableWriteAccess();
             // now loop over tl and tl_re to see where to send
             // form the new tuple, which will contain the desired dofs per task, per row or column distribution
@@ -1551,13 +1554,17 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             {
                 int valDof = tl->vi_rd[3 * k + 1];  // 1 for row, 2 for column // first value, it should be
                 if( startDofIndex.find( valDof ) == startDofIndex.end() ) continue;
+                int minProc = size;
+                for( int ire = startDofIndex[valDof]; ire <= endDofIndex[valDof]; ire++ )
+                    minProc = std::min( minProc, tl_re.vi_rd[2 * ire] );
                 for( int ire = startDofIndex[valDof]; ire <= endDofIndex[valDof]; ire++ )
                 {
                     int to_proc               = tl_re.vi_rd[2 * ire];
                     int n                     = tl_back->get_n();
-                    tl_back->vi_wr[3 * n]     = to_proc;
-                    tl_back->vi_wr[3 * n + 1] = tl->vi_rd[3 * k + 1];  // row
-                    tl_back->vi_wr[3 * n + 2] = tl->vi_rd[3 * k + 2];  // col
+                    tl_back->vi_wr[4 * n]     = to_proc;
+                    tl_back->vi_wr[4 * n + 1] = tl->vi_rd[3 * k + 1];  // row
+                    tl_back->vi_wr[4 * n + 2] = tl->vi_rd[3 * k + 2];  // col
+                    tl_back->vi_wr[4 * n + 3] = ( to_proc == minProc ? 1 : 0 );
                     tl_back->vr_wr[n]         = tl->vr_rd[k];
                     tl_back->inc_n();
                 }
@@ -1575,13 +1582,18 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         std::set< int > rowSet;
         std::set< int > colSet;
         // populate the sparsematrix, using rowMap and colMap
+        // tl has 3 ints per tuple when no redistribution happened, 4 (with the owned flag) after it
+        unsigned tw, tl_ml, tl_mul, tl_mr;
+        tl->getTupleSize( tw, tl_ml, tl_mul, tl_mr );
+        std::map< int, char > rowOwnedOfGid;
         int n = tl->get_n();
         for( int i = 0; i < n; i++ )
         {
-            const int vecRowValue = tl->vi_wr[3 * i + 1];
-            const int vecColValue = tl->vi_wr[3 * i + 2];
+            const int vecRowValue = tl->vi_wr[tw * i + 1];
+            const int vecColValue = tl->vi_wr[tw * i + 2];
             rowSet.insert( vecRowValue );
             colSet.insert( vecColValue );
+            if( tw > 3 ) rowOwnedOfGid[vecRowValue] = (char)tl->vi_wr[tw * i + 3];
         }
         int index = 0;
         row_gdofmap.resize( rowSet.size() );
@@ -1603,12 +1615,22 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         tripletList.reserve( n );
         for( int i = 0; i < n; i++ )
         {
-            const int vecRowValue = tl->vi_wr[3 * i + 1];
-            const int vecColValue = tl->vi_wr[3 * i + 2];
+            const int vecRowValue = tl->vi_wr[tw * i + 1];
+            const int vecColValue = tl->vi_wr[tw * i + 2];
             double value          = tl->vr_wr[i];
             tripletList.emplace_back( rowMap[vecRowValue], colMap[vecColValue], value );
         }
         tl->reset();
+        // The ownership mask is set only when some row here belongs to another rank; an FV
+        // target never shares a row and leaves the mask empty, as before.
+        m_rowOwned.clear();
+        bool anyForeign = false;
+        for( const auto& kv : rowOwnedOfGid ) anyForeign = anyForeign || !kv.second;
+        if( anyForeign )
+        {
+            m_rowOwned.assign( m_nTotDofs_Dest, 1 );
+            for( const auto& kv : rowOwnedOfGid ) m_rowOwned[rowMap[kv.first]] = kv.second;
+        }
     }
     else
 #endif
