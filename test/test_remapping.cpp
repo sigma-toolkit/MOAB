@@ -277,8 +277,11 @@ void test_pnetcdf_map_roundtrip()
     //     so heap-allocate and do not delete here.
     Mesh* srcMesh = new Mesh();
     Mesh* tgtMesh = new Mesh();
-    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "" ) );          // CS5   source
-    CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "" ) );   // ICOD5 target (dual)
+    // strOutputFile is empty (in-memory only, no write), but TempestRemap validates
+    // strOutputFormat unconditionally even when no file is written, so it still needs
+    // to be a recognized value.
+    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "NetCDF4" ) );          // CS5   source
+    CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "NetCDF4" ) );   // ICOD5 target (dual)
 
     // (2) Remapper on MPI_COMM_SELF (independent per-rank serial round-trip)
     moab::Interface* mb = new( std::nothrow ) moab::Core;
@@ -411,8 +414,8 @@ void test_pnetcdf_parallel_read()
     {
         Mesh* srcMesh = new Mesh();
         Mesh* tgtMesh = new Mesh();
-        CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "" ) );
-        CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "" ) );
+        CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "NetCDF4" ) );
+        CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "NetCDF4" ) );
 
         moab::Interface* mb = new( std::nothrow ) moab::Core;
         CHECK( NULL != mb );
