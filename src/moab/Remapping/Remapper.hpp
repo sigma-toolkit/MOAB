@@ -17,6 +17,7 @@
 #ifndef MB_REMAPPER_HPP
 #define MB_REMAPPER_HPP
 
+#include <iostream>
 #include <string>
 
 #include "moab/Interface.hpp"
