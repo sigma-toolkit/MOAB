@@ -17,19 +17,12 @@
 #ifndef MB_REMAPPER_HPP
 #define MB_REMAPPER_HPP
 
+#include <iostream>
 #include <string>
 
 #include "moab/Interface.hpp"
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"
-#endif
-
-// Tempest includes
-#ifdef MOAB_HAVE_TEMPESTREMAP
-#include "netcdfcpp.h"
-#include "TempestRemapAPI.h"
-#else
-#error "This tool depends on TempestRemap library. Reconfigure using --with-tempestremap"
 #endif
 
 namespace moab

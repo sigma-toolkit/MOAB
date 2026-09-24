@@ -72,7 +72,7 @@ commgraph_test_LDADD = $(LDADD) $(FCLIBS)
 endif
 
 if HAVE_TEMPESTREMAP
-  HDF5_TESTS += imoab_coupler imoab_coupler_twohop imoab_phatm_ocn_coupler test_mapweights_bcast imoab_scrip imoab_dualmap_caas imoab_spmv_bfb
+  HDF5_TESTS += imoab_coupler imoab_coupler_twohop imoab_phatm_ocn_coupler imoab_scrip imoab_dualmap_caas imoab_spmv_bfb
   imoab_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_coupler_twohop_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_phatm_ocn_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
@@ -82,10 +82,12 @@ if HAVE_TEMPESTREMAP
   imoab_dualmap_caas_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_spmv_bfb_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
-  HDF5_TESTS += imoab_map_target imoab_coupler_bilin imoab_domain_culling imoab_read_compute_map
+  HDF5_TESTS += test_mapweights_bcast
+  test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)
 endif
 
-if HAVE_PNETCDF
+if HAVE_NETCDF_OR_PNETCDF
+  HDF5_TESTS += imoab_map_target imoab_coupler_bilin imoab_domain_culling imoab_read_compute_map
   NETCDF_TESTS += imoab_map_r2l
   imoab_map_r2l_SOURCES = imoab_map_r2l.cpp
 endif
@@ -96,7 +98,6 @@ if HAVE_EXTMESHES
   imoab_apg2_ol_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 endif
 
-  test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)
 endif # tempestremap
 
 endif # HAVE_HDF5_PARALLEL
