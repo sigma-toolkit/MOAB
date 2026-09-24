@@ -183,6 +183,7 @@ int main( int argc, char* argv[] )
     std::string srcDofTag = "GLOBAL_ID", tgtDofTag = "GLOBAL_DOFS";
     std::string digestPrefix = "gll_target_digest";
     std::string writeMapPrefix;
+    std::string loadMapFile;
     bool legacy   = false;
     bool noBubble = false;
     bool graphBeforeWeights = false;
@@ -203,6 +204,10 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "tgt_dof_tag", "target DoF tag (GLOBAL_ID for FV, GLOBAL_DOFS for GLL)", &tgtDofTag );
     opts.addOpt< std::string >( "digest_prefix,o", "digest filename prefix", &digestPrefix );
     opts.addOpt< std::string >( "write_map,w", "write the computed map to <prefix>.nc", &writeMapPrefix );
+    opts.addOpt< std::string >( "load_map,l",
+                                "load the map from this file instead of computing it (iMOAB_LoadMapFile + "
+                                "iMOAB_MigrateMapMesh); digests are then named 'reload'",
+                                &loadMapFile );
     opts.addOpt< void >( "legacy", "use the legacy per-rank GLL row assembly (MOAB_GLL_ASSEMBLY=legacy)", &legacy );
     opts.addOpt< void >( "nobubble",
                          "generate the GLL metadata without the bubble correction; the nodal areas then do not sum "
@@ -308,7 +313,25 @@ int main( int argc, char* argv[] )
     const std::string srcFields = std::string( srcField ) + ":" + srcOne;
     const std::string tgtFields = std::string( tgtField ) + ":" + tgtOne;
 
-    if( couComm != MPI_COMM_NULL )
+    if( couComm != MPI_COMM_NULL && !loadMapFile.empty() )
+    {
+        // Reload: the rows of every local target DoF come from the file (a node shared between
+        // ranks is requested by each of them and each receives the full row), the source cells
+        // behind the map's columns are migrated into a coverage set, and the same coverage
+        // graph as below feeds it. The result must be bitwise the online one.
+        int srcType = ( srcDisc == "fv" ? 3 : 1 ), tgtType = ( tgtDisc == "fv" ? 3 : 1 ), arearead = 0;
+        PUSH_TIMER( "Load map from file" )
+        CHECKIERR( iMOAB_LoadMapFile( cplSrcPID, cplTgtPID, cplIntxPID, &srcType, &tgtType, &arearead, "scalar",
+                                      loadMapFile.c_str() ),
+                   "Cannot load map file" )
+        POP_TIMER( couComm, rankInCouComm )
+        PUSH_TIMER( "Migrate map coverage" )
+        CHECKIERR( iMOAB_MigrateMapMesh( cplSrcPID, cplIntxPID, &couComm, &couPEGroup, &couPEGroup, &srcType, &cplsrc,
+                                         &intxid ),
+                   "Cannot migrate map mesh" )
+        POP_TIMER( couComm, rankInCouComm )
+    }
+    else if( couComm != MPI_COMM_NULL )
     {
         PUSH_TIMER( "Compute mesh intersection" )
         CHECKIERR( iMOAB_ComputeMeshIntersectionOnSphere( cplSrcPID, cplTgtPID, cplIntxPID ),
@@ -344,7 +367,9 @@ int main( int argc, char* argv[] )
             CHECKIERR( iMOAB_WriteMapFile( cplIntxPID, "scalar", out.c_str() ), "Cannot write map file" )
             if( !rankInCouComm ) std::cout << " Wrote weight map to " << out << "\n";
         }
-
+    }
+    if( couComm != MPI_COMM_NULL )
+    {
         int tagType = DENSE_DOUBLE, tagIndex = -1;
         int nSrc = srcNDofsPerEl, nTgt = tgtNDofsPerEl;
         CHECKIERR( iMOAB_DefineTagStorage( cplIntxPID, srcFields.c_str(), &tagType, &nSrc, &tagIndex ),
@@ -444,7 +469,8 @@ int main( int argc, char* argv[] )
             }
         }
         std::ostringstream name;
-        name << digestPrefix << "_" << ( legacy ? "legacy" : "online" ) << "_" << numProcesses << ".txt";
+        name << digestPrefix << "_" << ( !loadMapFile.empty() ? "reload" : ( legacy ? "legacy" : "online" ) ) << "_"
+             << numProcesses << ".txt";
         rc = std::max( rc, digest_shared_dofs( couComm, rankInCouComm, dofs, vals, name.str(), tgtShared && !legacy ) );
         MPI_Allreduce( MPI_IN_PLACE, &rc, 1, MPI_INT, MPI_MAX, couComm );  // the constant check is per rank
         if( !rankInCouComm && !rc ) std::cout << " Digest written: " << name.str() << "\n";
