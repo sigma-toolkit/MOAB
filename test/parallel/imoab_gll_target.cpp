@@ -287,6 +287,13 @@ int main( int argc, char* argv[] )
 
     const iMOAB_String srcField = "GllTargetSrc";
     const iMOAB_String tgtField = "GllTargetTgt";
+    // A constant field rides along: a consistent map returns exactly one at every target slot,
+    // so any coverage element whose value never arrived (or arrived in the wrong slot) shows up
+    // even where copies of a node cannot disagree, as on one rank.
+    const iMOAB_String srcOne  = "GllTargetSrcOne";
+    const iMOAB_String tgtOne  = "GllTargetTgtOne";
+    const std::string srcFields = std::string( srcField ) + ":" + srcOne;
+    const std::string tgtFields = std::string( tgtField ) + ":" + tgtOne;
 
     if( couComm != MPI_COMM_NULL )
     {
@@ -322,20 +329,20 @@ int main( int argc, char* argv[] )
 
         int tagType = DENSE_DOUBLE, tagIndex = -1;
         int nSrc = srcNDofsPerEl, nTgt = tgtNDofsPerEl;
-        CHECKIERR( iMOAB_DefineTagStorage( cplIntxPID, srcField, &tagType, &nSrc, &tagIndex ),
-                   "Cannot define source tag on intersection app" )
-        CHECKIERR( iMOAB_DefineTagStorage( cplSrcPID, srcField, &tagType, &nSrc, &tagIndex ),
-                   "Cannot define source tag on coupler source" )
-        CHECKIERR( iMOAB_DefineTagStorage( cplTgtPID, tgtField, &tagType, &nTgt, &tagIndex ),
-                   "Cannot define target tag on coupler target" )
+        CHECKIERR( iMOAB_DefineTagStorage( cplIntxPID, srcFields.c_str(), &tagType, &nSrc, &tagIndex ),
+                   "Cannot define source tags on intersection app" )
+        CHECKIERR( iMOAB_DefineTagStorage( cplSrcPID, srcFields.c_str(), &tagType, &nSrc, &tagIndex ),
+                   "Cannot define source tags on coupler source" )
+        CHECKIERR( iMOAB_DefineTagStorage( cplTgtPID, tgtFields.c_str(), &tagType, &nTgt, &tagIndex ),
+                   "Cannot define target tags on coupler target" )
     }
 
     // Seed the source field on the component mesh from its DoF ids, then carry it to the coverage.
     if( srcComm != MPI_COMM_NULL )
     {
         int tagType = DENSE_DOUBLE, tagIndex = -1, nSrc = srcNDofsPerEl;
-        CHECKIERR( iMOAB_DefineTagStorage( cmpSrcPID, srcField, &tagType, &nSrc, &tagIndex ),
-                   "Cannot define source tag on component" )
+        CHECKIERR( iMOAB_DefineTagStorage( cmpSrcPID, srcFields.c_str(), &tagType, &nSrc, &tagIndex ),
+                   "Cannot define source tags on component" )
         int intType = DENSE_INTEGER;
         CHECKIERR( iMOAB_DefineTagStorage( cmpSrcPID, srcDofTag.c_str(), &intType, &nSrc, &tagIndex ),
                    "Cannot access source DoF tag on component" )
@@ -354,25 +361,31 @@ int main( int argc, char* argv[] )
             for( int i = 0; i < len; ++i ) vals[i] = source_from_dof( dofs[i] );
             CHECKIERR( iMOAB_SetDoubleTagStorage( cmpSrcPID, srcField, &len, &entType, vals.data() ),
                        "Cannot set source field" )
+            std::fill( vals.begin(), vals.end(), 1.0 );
+            CHECKIERR( iMOAB_SetDoubleTagStorage( cmpSrcPID, srcOne, &len, &entType, vals.data() ),
+                       "Cannot set constant source field" )
         }
-        CHECKIERR( iMOAB_SendElementTag( cmpSrcPID, srcField, &srcCouComm, &cplsrc ), "Cannot send source field" )
+        CHECKIERR( iMOAB_SendElementTag( cmpSrcPID, srcFields.c_str(), &srcCouComm, &cplsrc ),
+                   "Cannot send source fields" )
     }
     if( couComm != MPI_COMM_NULL )
-        CHECKIERR( iMOAB_ReceiveElementTag( cplSrcPID, srcField, &srcCouComm, &cmpsrc ),
-                   "Cannot receive source field on coupler" )
+        CHECKIERR( iMOAB_ReceiveElementTag( cplSrcPID, srcFields.c_str(), &srcCouComm, &cmpsrc ),
+                   "Cannot receive source fields on coupler" )
     if( srcComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_FreeSenderBuffers( cmpSrcPID, &cplsrc ), "Cannot free buffers" )
 
     int rc = 0;
     if( couComm != MPI_COMM_NULL )
     {
-        CHECKIERR( iMOAB_SendElementTag( cplSrcPID, srcField, &couComm, &intxid ), "Cannot send field to coverage" )
-        CHECKIERR( iMOAB_ReceiveElementTag( cplIntxPID, srcField, &couComm, &cplsrc ),
-                   "Cannot receive field on coverage" )
+        CHECKIERR( iMOAB_SendElementTag( cplSrcPID, srcFields.c_str(), &couComm, &intxid ),
+                   "Cannot send fields to coverage" )
+        CHECKIERR( iMOAB_ReceiveElementTag( cplIntxPID, srcFields.c_str(), &couComm, &cplsrc ),
+                   "Cannot receive fields on coverage" )
         CHECKIERR( iMOAB_FreeSenderBuffers( cplSrcPID, &intxid ), "Cannot free buffers" )
 
         int filter_type = 0;
         PUSH_TIMER( "Apply projection" )
-        CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplIntxPID, &filter_type, "scalar", srcField, tgtField ),
+        CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplIntxPID, &filter_type, "scalar", srcFields.c_str(),
+                                                       tgtFields.c_str() ),
                    "Cannot apply weights" )
         POP_TIMER( couComm, rankInCouComm )
 
@@ -393,10 +406,29 @@ int main( int argc, char* argv[] )
                        "Cannot read target DoF ids" )
             CHECKIERR( iMOAB_GetDoubleTagStorage( cplTgtPID, tgtField, &len, &entType, vals.data() ),
                        "Cannot read projected field" )
+            std::vector< double > ones( len, 0.0 );
+            CHECKIERR( iMOAB_GetDoubleTagStorage( cplTgtPID, tgtOne, &len, &entType, ones.data() ),
+                       "Cannot read projected constant field" )
+            int nNotOne = 0;
+            for( int i = 0; i < len; ++i )
+                if( std::fabs( ones[i] - 1.0 ) > 1.0e-12 )
+                {
+                    if( nNotOne < 5 )
+                        std::cerr << "  rank " << rankInCouComm << " target DoF " << dofs[i]
+                                  << ": constant source projects to " << std::setprecision( 17 ) << ones[i] << "\n";
+                    nNotOne++;
+                }
+            if( nNotOne )
+            {
+                std::cerr << "ERROR: " << nNotOne << " target slots do not reproduce a constant source field; a "
+                             "coverage element's values did not arrive\n";
+                rc = 1;
+            }
         }
         std::ostringstream name;
         name << digestPrefix << "_" << ( legacy ? "legacy" : "online" ) << "_" << numProcesses << ".txt";
-        rc = digest_shared_dofs( couComm, rankInCouComm, dofs, vals, name.str(), tgtShared && !legacy );
+        rc = std::max( rc, digest_shared_dofs( couComm, rankInCouComm, dofs, vals, name.str(), tgtShared && !legacy ) );
+        MPI_Allreduce( MPI_IN_PLACE, &rc, 1, MPI_INT, MPI_MAX, couComm );  // the constant check is per rank
         if( !rankInCouComm && !rc ) std::cout << " Digest written: " << name.str() << "\n";
     }
     MPI_Bcast( &rc, 1, MPI_INT, 0, MPI_COMM_WORLD );
