@@ -321,7 +321,7 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
         else
             requests.emplace_back( gid, who );
     }
-    int missing = 0;
+    int missing = 0, unfed = 0;  // unfed: requests served by a cell the coverage graph cannot feed
     TupleList tlB;  // to provider: (cell gid, requester)
     tlB.initialize( 3, 0, 0, 0, (unsigned)std::max< size_t >( 1, requests.size() ) );
     tlB.enableWriteAccess();
@@ -333,16 +333,33 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
             missing++;
             continue;
         }
+        if( std::get< 0 >( it->second ) ) unfed++;
         const unsigned n     = tlB.get_n();
         tlB.vi_wr[3 * n]     = std::get< 1 >( it->second );
         tlB.vi_wr[3 * n + 1] = std::get< 2 >( it->second );
         tlB.vi_wr[3 * n + 2] = rq.second;
         tlB.inc_n();
     }
-    int missingAll = 0;
-    MPI_Allreduce( &missing, &missingAll, 1, MPI_INT, MPI_SUM, m_pcomm->comm() );
-    if( missingAll )
-        MB_SET_ERR( MB_FAILURE, missingAll << " appended source columns are in no rank's coverage" );
+    // Which copies the coupler can feed is a property of the coverage as a whole: a migrated
+    // source carries orig_sending_processor >= 0 on every cell, a source loaded on these ranks
+    // carries -1 on every cell (and only an id-based graph, iMOAB_ComputeCommGraph, feeds it --
+    // the appended cells included). Only a mix -- some cells fed by iMOAB_CoverageGraph, an
+    // appended one that it would skip -- leaves a column at zero, and iMOAB does not produce
+    // such a coverage today; it is reported here in case a future workflow does.
+    int counts[3] = { missing, unfed, 0 }, all[3] = { 0, 0, 0 };
+    for( size_t j = 0; j < nCovOrig && !counts[2]; ++j )
+    {
+        int origProc = -1;
+        if( origProcTag ) MB_CHK_ERR( m_interface->tag_get_data( origProcTag, &covOrdered[j], 1, &origProc ) );
+        if( origProc >= 0 ) counts[2] = 1;
+    }
+    MPI_Allreduce( counts, all, 3, MPI_INT, MPI_SUM, m_pcomm->comm() );
+    if( all[0] ) MB_SET_ERR( MB_FAILURE, all[0] << " appended source columns are in no rank's coverage" );
+    if( all[1] && all[2] && is_root )
+        std::cout << "[ExtendCoverageForAssembledRows] WARNING: " << all[1]
+                  << " appended source cells exist only as copies iMOAB_CoverageGraph does not feed "
+                     "(orig_sending_processor < 0) while other coverage cells are fed; their columns stay at "
+                     "zero unless the coverage is fed by an id-based graph (iMOAB_ComputeCommGraph)\n";
     ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlB, 0 );
 
     // Step 2 -- the provider ships each requested cell once per requester: GLOBAL_ID, the DoF
