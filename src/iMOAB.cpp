@@ -155,6 +155,18 @@ struct appData
     // constructor for this ParCommGraph takes the joint comm and the MPI groups for each
     // application
     std::map< int, ParCommGraph* > pgraph;  // map from context () to the parcommgraph*
+    // How iMOAB_ComputeCommGraph built pgraph[context] when this app was its second argument,
+    // so the graph can be rebuilt when the coverage grows after it (see the rebuild in
+    // iMOAB_ComputeScalarProjectionWeights). The handles are kept as they were passed -- for a
+    // Fortran app they are Fortran handles -- and comm_c is the C communicator they resolve to.
+    struct CommGraphRecipe
+    {
+        int pid1, pid2, type1, type2, comp1, comp2;
+        MPI_Comm comm_raw;
+        MPI_Group group1_raw, group2_raw;
+        MPI_Comm comm_c;
+    };
+    std::map< int, CommGraphRecipe > graph_recipes;  // keyed like pgraph, by the other side's id
 #endif
 
 #ifdef MOAB_HAVE_TEMPESTREMAP
@@ -3803,7 +3815,11 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Create communication graph for component 1 -> component 2
         appData& data = context.appDatas[*pid1];
         auto mt       = data.pgraph.find( *comp2 );
-        if( mt != data.pgraph.end() ) data.pgraph.erase( mt );  // Remove existing graph if present
+        if( mt != data.pgraph.end() )  // Remove (and free) the existing graph if present
+        {
+            delete mt->second;
+            data.pgraph.erase( mt );
+        }
         cgraph                                 = new ParCommGraph( global, srcGroup, tgtGroup, *comp1, *comp2 );
         context.appDatas[*pid1].pgraph[*comp2] = cgraph;  // Store with target component ID as key
     }
@@ -3813,9 +3829,25 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Create reverse communication graph for component 2 -> component 1
         appData& data = context.appDatas[*pid2];
         auto mt       = data.pgraph.find( *comp1 );
-        if( mt != data.pgraph.end() ) data.pgraph.erase( mt );  // Remove existing graph if present
+        if( mt != data.pgraph.end() )  // Remove (and free) the existing graph if present
+        {
+            delete mt->second;
+            data.pgraph.erase( mt );
+        }
         cgraph_rev                             = new ParCommGraph( global, tgtGroup, srcGroup, *comp2, *comp1 );
         context.appDatas[*pid2].pgraph[*comp1] = cgraph_rev;  // Store with source component ID as key
+        // Remember the call, so the graph can be rebuilt if the coverage of pid2 grows later
+        appData::CommGraphRecipe& r = data.graph_recipes[*comp1];
+        r.pid1                      = *pid1;
+        r.pid2                      = *pid2;
+        r.type1                     = *type1;
+        r.type2                     = *type2;
+        r.comp1                     = *comp1;
+        r.comp2                     = *comp2;
+        r.comm_raw                  = *joint_communicator;
+        r.group1_raw                = *group1;
+        r.group2_raw                = *group2;
+        r.comm_c                    = global;
     }
 
     // Initialize TupleLists for rendezvous algorithm
@@ -6281,6 +6313,52 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
 
     // print some map statistics
     weightMap->PrintMapStatistics();
+
+#ifdef MOAB_HAVE_MPI
+    // The row assembly of a continuous-GLL target may have added source cells to the coverage
+    // (the generation is advanced on every rank when it did). A communication graph built onto
+    // this coverage before that knows nothing of the new cells. When the graph came from
+    // iMOAB_ComputeCommGraph over this app's own communicator -- both sides live on these
+    // ranks, as the E3SM coupler's do -- it is rebuilt here, a collective over exactly the
+    // ranks that built it. A graph over a joint component-coupler communicator cannot be
+    // rebuilt from here; iMOAB_ReceiveElementTag refuses it and names the fix.
+    if( data_intx.pcomm && data_intx.pcomm->size() > 1 )
+    {
+        const int gen = tdata.remapper->GetCoverageGeneration();
+        std::vector< int > staleKeys;
+        for( auto& kv : data_intx.pgraph )
+            if( kv.second->get_coverage_generation() >= 0 && kv.second->get_coverage_generation() != gen )
+                staleKeys.push_back( kv.first );
+        for( int key : staleKeys )
+        {
+            auto rit = data_intx.graph_recipes.find( key );
+            int ok   = ( rit != data_intx.graph_recipes.end() ) ? 1 : 0;
+            if( ok )
+            {
+                int cmp = MPI_UNEQUAL;
+                MPI_Comm_compare( rit->second.comm_c, data_intx.pcomm->comm(), &cmp );
+                ok = ( cmp == MPI_IDENT || cmp == MPI_CONGRUENT ) ? 1 : 0;
+            }
+            MPI_Allreduce( MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, data_intx.pcomm->comm() );
+            if( !ok )
+            {
+                if( !rank )
+                    std::cout << "[iMOAB_ComputeScalarProjectionWeights]: the communication graph for context "
+                              << key << " predates the coverage extension and was not built over this "
+                                        "communicator; rebuild it (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) "
+                                        "before receiving onto the coverage\n";
+                continue;
+            }
+            appData::CommGraphRecipe r = rit->second;  // the rebuild overwrites the stored recipe
+            if( !rank )
+                std::cout << "[iMOAB_ComputeScalarProjectionWeights]: rebuilding the communication graph for "
+                             "context "
+                          << key << " over the extended coverage\n";
+            MB_CHK_ERR( iMOAB_ComputeCommGraph( &r.pid1, &r.pid2, &r.comm_raw, &r.group1_raw, &r.group2_raw,
+                                                &r.type1, &r.type2, &r.comp1, &r.comp2 ) );
+        }
+    }
+#endif
 
     if( validate )
     {

@@ -461,6 +461,8 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
         newAreas.insert( newAreas.end(), vr + 3 * maxVerts, vr + 3 * maxVerts + srcTagSize );
     }
     MB_CHK_ERR( m_remapper->AppendCoverageEntities( newCells, newVerts ) );
+    // Every rank is here (the early return above is collective), so the generation is uniform.
+    m_remapper->MarkCoverageChanged();
 
     // Step 4 -- the new cells' tag slots feed the appended columns (or a coverage column of a
     // continuous source when the cell shares that node with the coverage); slots carrying a DoF

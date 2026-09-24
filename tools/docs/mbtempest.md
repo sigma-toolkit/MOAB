@@ -198,10 +198,12 @@ One further variable is not a dump but a switch, read by the iMOAB library rathe
 |---|---|---|
 | `MOAB_GLL_ASSEMBLY` | `exchange` (default): the rows of a continuous-GLL target are assembled across ranks and every sharer of a node holds the same complete row; `legacy`: each rank keeps its partial rows normalised by its partial nodal area | A/B comparison of an online coupled run against the pre-assembly behaviour; with `legacy` the element copies of a shared target node differ between ranks |
 
-With the default, an online coupler must build the coverage communication graph
-(`iMOAB_CoverageGraph`, or `iMOAB_ComputeCommGraph` onto the intersection application) *after*
-`iMOAB_ComputeScalarProjectionWeights` for a continuous-GLL target, because the assembly may add
-source cells to the coverage; iMOAB refuses a receive through an older graph.
+With the default, the assembly may add source cells to the coverage of a continuous-GLL
+target, so a coverage communication graph (`iMOAB_CoverageGraph`, or `iMOAB_ComputeCommGraph`
+onto the intersection application) built *before* `iMOAB_ComputeScalarProjectionWeights` does
+not know them. A graph from `iMOAB_ComputeCommGraph` over the intersection application's own
+communicator (the E3SM coupler's case) is rebuilt by that call; any other is refused at the
+receive with a message saying to build it after the weights.
 
 The vertices in the overlap dump are written at 17 significant digits deliberately: a mesh
 export (`mbconvert` to VTK) writes about 10, which is not enough to compare intersection
