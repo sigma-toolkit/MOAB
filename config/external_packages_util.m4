@@ -1873,6 +1873,11 @@ AC_DEFUN([AUSCM_AUTOMATED_CONFIGURE_TEMPESTREMAP],
       configure_command="$configure_command --disable-hdf5"
       #AC_MSG_ERROR([TempestRemap requires HDF5 to be enabled.])
     fi
+    if (test "$enablepnetcdf" != "no"); then
+      TRLDFLAGS="$PNETCDF_LDFLAGS $TRLDFLAGS"
+      TRDEPLIBS="$PNETCDF_LIBS $TRDEPLIBS"
+    fi
+
     TRCPPFLAGS="$TRCPPFLAGS $CPPFLAGS"
     TRDEPLIBS="$TRDEPLIBS $LIBS"
     configure_command="$configure_command LDFLAGS=\"$TRLDFLAGS\" CPPFLAGS=\"$TRCPPFLAGS\" LIBS=\"$TRDEPLIBS\""
