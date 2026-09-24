@@ -305,6 +305,12 @@ class ParCommGraph
     std::map< int, std::vector< int > >
         map_index;  // from index in involved[] to index in values[] of tag, for each corr task
     std::map< int, std::vector< int > > map_ptr;  //  lmap[ie], lmap[ie+1], pointer into map_index[corrTask]
+    // Number of ids this side of a DOF_BASED graph was settled with (valuesComp.size() in
+    // settle_comm_by_ids): one per element for a cell graph, nP*nP per element for a GLL one. A
+    // tag carries (its doubles per entity) * (entities / ids) doubles per id -- a 16-component
+    // tag moves 16 doubles per cell id but one double per GLL node id -- and the transfers size
+    // and index the buffers with that, so a multi-component tag survives a cell-id graph.
+    int n_ids_settled = -1;
 };
 
 }  // namespace moab
