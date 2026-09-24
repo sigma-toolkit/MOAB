@@ -5080,11 +5080,17 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
                         " fail to set aream on target " );
 
     //tdata.remapper->SetMeshSet( Remapper::CoveringMesh, covering_set, &src_ents_of_interest );
-    weightMap->SetSourceNDofsPerElement( src_elem_dof_length );
+    // The map keeps np (DoFs per element edge); the tag carries np*np values per element
+    const int srcNp = ( *srctype == 1 ? (int)std::lround( std::sqrt( (double)src_elem_dof_length ) ) : 1 );
+    const int tgtNp = ( *tgttype == 1 ? (int)std::lround( std::sqrt( (double)tgt_elem_dof_length ) ) : 1 );
+    if( srcNp * srcNp != src_elem_dof_length || tgtNp * tgtNp != tgt_elem_dof_length )
+        MB_SET_ERR( moab::MB_FAILURE, "GLOBAL_DOFS length is not a square: " << src_elem_dof_length << " / "
+                                                                             << tgt_elem_dof_length );
+    weightMap->SetSourceNDofsPerElement( srcNp );
     //weightMap->set_col_dc_dofs( srcDofValues );  // will set col_dtoc_dofmap
 
     tdata.remapper->SetMeshSet( Remapper::TargetMesh, target_set, &tgt_ents_of_interest );
-    weightMap->SetDestinationNDofsPerElement( tgt_elem_dof_length );
+    weightMap->SetDestinationNDofsPerElement( tgtNp );
     // row_dtoc_dofmap indexes target DoFs in the order the remapper reports the target entities
     // (GetMeshEntitiesOrdered), which is what ApplyWeights reads and writes tags in; re-read the
     // DoF values in that order rather than the Range order they were first gathered in.
@@ -5100,7 +5106,15 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
     weightMap->set_row_dc_dofs( tgtDofValues );  // will set row_dtoc_dofmap
 
     /// @todo Ideally, we should get this metadata from remap_weights_filename and propagate it
-    std::string metadataStr = std::string( remap_weights_filename ) + ";FV:1:GLOBAL_ID;FV:1:GLOBAL_ID";
+    // Same layout as the online path: method;disc:order:doftag;disc:order:doftag. The file does
+    // not say whether a spectral side is continuous or discontinuous; a spectral target read
+    // here is continuous (rows are shared between ranks), which is what the writer needs to know.
+    auto discOf = []( int type, int np ) {
+        return std::string( type == 1 ? "cgll" : ( type == 2 ? "pcloud" : "fv" ) ) + ":" + std::to_string( np ) + ":" +
+               std::string( type == 1 ? "GLOBAL_DOFS" : "GLOBAL_ID" );
+    };
+    std::string metadataStr = std::string( remap_weights_filename ) + ";" + discOf( *srctype, srcNp ) + ";" +
+                              discOf( *tgttype, tgtNp );
 
     data_intx.metadataMap[std::string( solution_weights_identifier )] = metadataStr;
 
