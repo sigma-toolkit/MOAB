@@ -710,7 +710,6 @@ moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab
     m_covering_source_vertices.merge( vertices );
     m_covering_source_ordered.handles.insert( m_covering_source_ordered.handles.end(), cells.begin(), cells.end() );
     m_covering_source_ordered.build_lookup();
-    m_coverage_generation++;
     return MB_SUCCESS;
 }
 
