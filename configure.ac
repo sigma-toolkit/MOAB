@@ -873,7 +873,7 @@ if (test "x$WITH_TEMPEST" != "xno" && test "x$WITH_TEMPEST" != "x"); then
     AC_LANG_PUSH([C++])
     old_CPPFLAGS="$CPPFLAGS"
     CPPFLAGS="$CPPFLAGS -I$WITH_TEMPEST/include"
-    AC_CHECK_HEADER([TempestConfig.h],[TEMPESTREMAP_INCLUDE="-I$WITH_TEMPEST/include"],
+    AC_CHECK_HEADER([TempestConfig.h],[TEMPESTREMAP_INCLUDE="-I$WITH_TEMPEST/include -DHAVE_TEMPEST_CONFIG_H"],
                     [WITH_TEMPEST=no
                     AC_MSG_WARN([TempestConfig.h: header not found in $WITH_TEMPEST/include.])],
                     [#include <stdlib.h>])
