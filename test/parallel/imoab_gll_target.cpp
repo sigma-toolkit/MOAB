@@ -185,6 +185,7 @@ int main( int argc, char* argv[] )
     std::string writeMapPrefix;
     bool legacy   = false;
     bool noBubble = false;
+    bool graphBeforeWeights = false;
 
     int nghlay  = 0;
     int startG1 = 0, endG1 = numProcesses - 1;
@@ -207,6 +208,10 @@ int main( int argc, char* argv[] )
                          "generate the GLL metadata without the bubble correction; the nodal areas then do not sum "
                          "to the face areas and an FV->GLL map is conservative only to the quadrature error",
                          &noBubble );
+    opts.addOpt< void >( "graph_before_weights",
+                         "build the coverage communication graph before the weights, as E3SM's ice->atm and "
+                         "lnd->atm do; iMOAB must then rebuild it when the row assembly extends the coverage",
+                         &graphBeforeWeights );
     opts.addOpt< int >( "startSrc,a", "start task for source layout", &startG1 );
     opts.addOpt< int >( "endSrc,b", "end task for source layout", &endG1 );
     opts.addOpt< int >( "startTgt,c", "start task for target layout", &startG2 );
@@ -310,6 +315,17 @@ int main( int argc, char* argv[] )
                    "Cannot compute intersection" )
         POP_TIMER( couComm, rankInCouComm )
 
+        // The coverage graph normally comes after the weights: the assembled rows of a CGLL
+        // target may add source cells to the coverage, and the graph must know them. Built
+        // before them (--graph_before_weights, the E3SM ice->atm order), iMOAB rebuilds it
+        // inside iMOAB_ComputeScalarProjectionWeights because both apps live on couComm.
+        int meshtype = 3;  // match coverage cells to the coupler source copy by cell GLOBAL_ID
+        auto buildCoverageGraph = [&]() -> int {
+            return iMOAB_ComputeCommGraph( cplSrcPID, cplIntxPID, &couComm, &couPEGroup, &couPEGroup, &meshtype,
+                                           &meshtype, &cplsrc, &intxid );
+        };
+        if( graphBeforeWeights ) CHECKIERR( buildCoverageGraph(), "Cannot compute coverage comm graph" )
+
         int fNoBubble = ( noBubble ? 1 : 0 ), fMonotone = 0, fVolumetric = 0, fInvDist = 0, fNoConserve = 0,
             fValidate = 1;
         PUSH_TIMER( "Compute projection weights" )
@@ -320,12 +336,7 @@ int main( int argc, char* argv[] )
                    "Cannot compute weights" )
         POP_TIMER( couComm, rankInCouComm )
 
-        // The coverage graph comes after the weights: the assembled rows of a CGLL target may
-        // have added source cells to the coverage, and the graph must know them.
-        int meshtype = 3;  // match coverage cells to the coupler source copy by cell GLOBAL_ID
-        CHECKIERR( iMOAB_ComputeCommGraph( cplSrcPID, cplIntxPID, &couComm, &couPEGroup, &couPEGroup, &meshtype,
-                                           &meshtype, &cplsrc, &intxid ),
-                   "Cannot compute coverage comm graph" )
+        if( !graphBeforeWeights ) CHECKIERR( buildCoverageGraph(), "Cannot compute coverage comm graph" )
 
         if( !writeMapPrefix.empty() )
         {
