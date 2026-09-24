@@ -379,6 +379,14 @@ class TempestRemapper : public Remapper
         return m_coverage_generation;
     }
 
+    /// Advance the coverage generation. Called on EVERY rank of the communicator when any rank
+    /// extended its coverage (the extension is collective), so the generation is uniform and a
+    /// stale communication graph is detected -- or rebuilt -- on all ranks alike.
+    void MarkCoverageChanged()
+    {
+        m_coverage_generation++;
+    }
+
     /**
      * @brief Get the mesh vertices corresponding to the intersection context. Useful for point-cloud
      *        meshes.

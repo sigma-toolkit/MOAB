@@ -1281,8 +1281,11 @@ ErrCode iMOAB_WriteMapFile(
  * its own copy without a reduction. The assembled row may reference source degrees of freedom that a neighbour's
  * element brought in; the source cells carrying them are migrated into this rank's coverage set once, here. A
  * coverage communication graph (iMOAB_CoverageGraph, iMOAB_ComputeCommGraph onto the intersection application)
- * must therefore be built AFTER this call for such a target; a receive through a graph built before it fails with
- * a message naming this requirement. Setting the environment variable MOAB_GLL_ASSEMBLY=legacy restores the
+ * built BEFORE this call knows nothing of those cells. When it came from iMOAB_ComputeCommGraph over this
+ * application's own communicator (both sides on the coupler ranks, as in the E3SM driver), this call rebuilds it
+ * with the same arguments; a graph over a joint component-coupler communicator cannot be rebuilt from here, and a
+ * receive through it fails with a message naming the fix (build it after this call). Setting the environment
+ * variable MOAB_GLL_ASSEMBLY=legacy restores the
  * previous behaviour (each rank normalises its partial rows by its own partial nodal area; copies of a shared node
  * then differ between ranks) for A/B comparison only.
  *
