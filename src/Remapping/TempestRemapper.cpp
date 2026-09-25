@@ -230,14 +230,23 @@ ErrorCode TempestRemapper::ConvertTempestMesh( Remapper::IntersectionContext ctx
     if( ctx == Remapper::SourceMesh )
     {
         if( outputEnabled ) std::cout << "Converting (source) TempestRemap Mesh object to MOAB representation ...\n";
-        return convert_tempest_mesh_private( m_source_type, m_source, m_source_set, m_source_entities,
-                                             &m_source_vertices );
+        MB_CHK_ERR( convert_tempest_mesh_private( m_source_type, m_source, m_source_set, m_source_entities,
+                                                  &m_source_vertices ) );
+        // SetMeshSet is the other populator of the ordered lists (a MOAB mesh loaded from file,
+        // then converted TO Tempest); this is the reverse direction -- a Tempest Mesh built
+        // natively and converted here TO MOAB -- and every reader of GetMeshEntitiesOrdered
+        // (GetIMasks, SetDOFmapAssociation's tag_get_data on the ordered handle array, ...)
+        // needs the same invariant regardless of which direction populated m_source_entities.
+        set_ordered_from_range( m_source_entities, m_source_ordered );
+        return moab::MB_SUCCESS;
     }
     else if( ctx == Remapper::TargetMesh )
     {
         if( outputEnabled ) std::cout << "Converting (target) TempestRemap Mesh object to MOAB representation ...\n";
-        return convert_tempest_mesh_private( m_target_type, m_target, m_target_set, m_target_entities,
-                                             &m_target_vertices );
+        MB_CHK_ERR( convert_tempest_mesh_private( m_target_type, m_target, m_target_set, m_target_entities,
+                                                  &m_target_vertices ) );
+        set_ordered_from_range( m_target_entities, m_target_ordered );
+        return moab::MB_SUCCESS;
     }
     else if( ctx != Remapper::DEFAULT )
     {
