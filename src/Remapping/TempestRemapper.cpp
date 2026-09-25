@@ -2434,6 +2434,21 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
                                                  &def_val ),
                     "Trouble creating GRID_IMASK tag" );
 
+    // m_source_ordered/m_target_ordered are normally built by SetMeshSet (the "load from a MOAB
+    // file, then convert to Tempest" path); a caller that instead builds the mesh in Tempest and
+    // calls ConvertTempestMesh (native Mesh -> MOAB) populates m_source_entities/m_target_entities
+    // but never that ordered wrapper. tag_get_data on an empty handle array plus a 0 count is
+    // MOAB's "whole-mesh tag" convention (Core.cpp CHECK_MESH_NULL): it substitutes one root
+    // entity and writes through &masks[0] on an empty (unallocated, nullptr-backed) vector --
+    // a null-pointer write. Build the ordered list lazily from the Range that IS populated
+    // rather than pass through an accidentally-empty one.
+    if( ctx == Remapper::SourceMesh && !point_cloud_source && m_source_ordered.handles.empty() &&
+        m_source_entities.size() )
+        set_ordered_from_range( m_source_entities, m_source_ordered );
+    if( ctx == Remapper::TargetMesh && !point_cloud_target && m_target_ordered.handles.empty() &&
+        m_target_entities.size() )
+        set_ordered_from_range( m_target_entities, m_target_ordered );
+
     switch( ctx )
     {
         case Remapper::SourceMesh: {
@@ -2442,6 +2457,10 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
                 masks.resize( m_source_vertices.size() );
                 MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_source_vertices, &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
+            }
+            else if( m_source_ordered.handles.empty() )
+            {
+                masks.clear();
             }
             else
             {
@@ -2458,6 +2477,10 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
                 masks.resize( m_target_vertices.size() );
                 MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_target_vertices, &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
+            }
+            else if( m_target_ordered.handles.empty() )
+            {
+                masks.clear();
             }
             else
             {
