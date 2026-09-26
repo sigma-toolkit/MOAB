@@ -3465,6 +3465,7 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
     MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities.data(), entities.size(), &projSolution[0] ) );
 
     const auto& ovents = m_remapper->m_overlap_entities;
+    const int nodesPerFace = discOrder * discOrder;
 
     std::vector< double > errnorms( 4, 0.0 ), globerrnorms( 4, 0.0 );  //  L1Err, L2Err, LinfErr
     double sumarea = 0.0;
@@ -3475,7 +3476,24 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
         const int tgtidx = m_remapper->m_overlap->vecTargetFaceIx[i];
         if( tgtidx < 0 ) continue;  // skip ghost target faces
         const double ovarea = m_remapper->m_overlap->vecFaceArea[i];
-        const double error  = fabs( exactSolution[tgtidx] - projSolution[tgtidx] );
+
+        // exactSolution/projSolution are flattened (entity, node) arrays -- nodesPerFace
+        // (discOrder*discOrder) doubles per face -- not one value per face. vecSourceFaceIx /
+        // vecTargetFaceIx are plain face indices, so the lookup has to expand into the right
+        // block instead of indexing the flattened array directly (which, for discOrder>1,
+        // silently read an unrelated face's node value). Average over every node of the face:
+        // an overlap piece is a sub-region of the whole spectral element, not a single GLL
+        // node, and no piece-to-node correspondence exists to pick just one. The averaged
+        // per-face error is the same value on every piece touching that face regardless of how
+        // many pieces it was split into or which rank computed them, so the area-weighted
+        // total below reduces to a pure per-target-face sum -- decomposition-invariant, since
+        // target faces are uniquely owned (never replicated) across ranks.
+        const int faceidx = ( ctx == Remapper::SourceMesh ? srcidx : tgtidx );
+        double error       = 0.0;
+        for( int k = 0; k < nodesPerFace; ++k )
+            error += fabs( exactSolution[faceidx * nodesPerFace + k] - projSolution[faceidx * nodesPerFace + k] );
+        error /= nodesPerFace;
+
         errnorms[0] += ovarea * error;
         errnorms[1] += ovarea * error * error;
         errnorms[3] = ( error > errnorms[3] ? error : errnorms[3] );
