@@ -1145,7 +1145,13 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
     // for bilinear mesh, we need an extra layer, which we will get by increasing the epsilon to catch the extra layer
     // it will depend on the size of the source mesh
     // so we will compute the max diagonal length for each cell, on the sphere, so we will modify box_error
-    if( nb_ghost_layers > 0 )
+    //
+    // This widening is a geometric safety margin, not the literal ghost-element fetch: even with
+    // nb_ghost_layers == 0 (e.g. a CGLL/DGLL source, which needs no neighbour elements at all),
+    // the coarse bounding-box test used to decide covering-set membership still needs slack, or
+    // it silently drops source cells that truly overlap a target cell near a partition boundary.
+    // Always thicken by at least one cell diagonal; nb_ghost_layers only adds further margin on
+    // top for methods (bilinear/delaunay/invdist) that also need literal neighbour layers.
     {
         double diagonal;
         MB_CHK_SET_ERR( IntxUtils::max_diagonal( mb, meshCells, max_edges_1, diagonal ), "can't get max diagonal" );
@@ -1153,7 +1159,8 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         double global_diag = 0;
         mpi_err = MPI_Allreduce( &diagonal, &global_diag, 1, MPI_DOUBLE, MPI_MAX, parcomm->proc_config().proc_comm() );
         if( MPI_SUCCESS != mpi_err ) return MB_FAILURE;
-        double extra_thickness = global_diag * nb_ghost_layers;
+        const int effective_layers = std::max( nb_ghost_layers, 1 );
+        double extra_thickness     = global_diag * effective_layers;
         if( gnomonic ) extra_thickness *= sqrt( 3. );
         box_error += extra_thickness;  //
         if( !my_rank )
