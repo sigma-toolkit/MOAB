@@ -28,6 +28,7 @@
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/Remapping/GllRowAssembler.hpp"
+#include "moab/Remapping/SharedDofDirectory.hpp"
 #include <string>
 #include <map>
 #include "moab/TupleList.hpp"
@@ -345,24 +346,49 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 
 void moab::TempestOnlineMap::PrintMapStatistics()
 {
-    int nrows = m_weightMatrix.rows();      // Number of rows
-    int ncols = m_weightMatrix.cols();      // Number of columns
-    int NNZ   = m_weightMatrix.nonZeros();  // Number of non zero values
+    int nrows = m_weightMatrix.rows();  // Number of rows
+    int ncols = m_weightMatrix.cols();  // Number of columns
 #ifdef MOAB_HAVE_MPI
+    // A CGLL/DGLL row-assembly step (EmitAssembledGllRows) delivers each shared target row, in
+    // full, to every rank that shares that row's global DoF, and the covering source set
+    // replicates columns near partition boundaries. The raw local matrix size (nrows/ncols/NNZ)
+    // therefore counts a replicated row (and its entries) once per rank that holds it, and the
+    // naive sum below would grow with the amount of sharing -- i.e. with rank count -- even
+    // though the underlying map (the one written to file and checked bit-for-bit by mbcmpmaps)
+    // does not change. Deduplicate the same way the file writer does: NNZ and Rows use the
+    // single-writer-per-row rule (IsRowEmitted / NumEmittedNonZeros); Cols is deduplicated by
+    // global DoF id so it reports the true source DoF count instead of the local coverage size.
+    int nEmittedRows = 0;
+    for( int r = 0; r < nrows; ++r )
+        if( IsRowEmitted( r ) ) ++nEmittedRows;
+    const int nEmittedNNZ = this->NumEmittedNonZeros();
+
+    int nOwnedCols = ncols;
+    if( m_pcomm && m_pcomm->size() > 1 )
+    {
+        std::vector< int > colGid;
+        colGid.reserve( ncols );
+        for( int c = 0; c < ncols; ++c )
+            if( col_gdofmap[c] != UINT_MAX ) colGid.push_back( (int)col_gdofmap[c] );
+        SharedDofDirectory colDir;
+        MB_CHK_ERR_CONT( colDir.build( colGid, m_pcomm ) );
+        nOwnedCols = (int)colDir.num_owned();
+    }
+
     // find out min/max for NNZ, ncols, nrows
     // should work on std c++ 11
-    int arr3[6] = { NNZ, nrows, ncols, -NNZ, -nrows, -ncols };
-    int rarr3[6] = {0, 0, 0, 0, 0, 0};
+    int arr3[6]  = { nEmittedNNZ, nEmittedRows, nOwnedCols, -nEmittedNNZ, -nEmittedRows, -nOwnedCols };
+    int rarr3[6] = { 0, 0, 0, 0, 0, 0 };
     MPI_Reduce( arr3, rarr3, 6, MPI_INT, MPI_MIN, 0, m_pcomm->comm() );
 
-    int total[3] = {0, 0, 0};
+    int total[3] = { 0, 0, 0 };
     MPI_Reduce( arr3, total, 3, MPI_INT, MPI_SUM, 0, m_pcomm->comm() );
     if( !rank )
         std::cout << "-> Rows (min/max/sum): (" << rarr3[1] << " / " << -rarr3[4] << " / " << total[1] << "), "
                   << " Cols (min/max/sum): (" << rarr3[2] << " / " << -rarr3[5] << " / " << total[2] << "), "
                   << " NNZ (min/max/sum): (" << rarr3[0] << " / " << -rarr3[3] << " / " << total[0] << ")\n";
 #else
-    std::cout << "-> Rows: " << nrows << ", Cols: " << ncols << ", NNZ: " << NNZ << "\n";
+    std::cout << "-> Rows: " << nrows << ", Cols: " << ncols << ", NNZ: " << m_weightMatrix.nonZeros() << "\n";
 #endif
 }
 
