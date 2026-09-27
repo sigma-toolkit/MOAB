@@ -1603,8 +1603,8 @@ ErrorCode test_reduce_tag_failures( const char* )
 
     Tag test_tag;
     Range dum_range;
-    int def_int;
-    double def_dbl;
+    int def_int = 0;
+    double def_dbl = 0.0;
 
     // explicit destination tag of different type
     Tag test_dest;
