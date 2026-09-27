@@ -716,7 +716,17 @@ ErrorCode ZoltanPartitioner::partition_mesh_and_geometry( const double part_geom
     if( part_geom_mesh_size < 0. )
     {
         // if (!part_geom) {
-        result = write_partition( nparts, elems, assign_parts, write_as_sets, write_as_tags );
+        // Zoltan's RETURN_LISTS="PARTITION ASSIGNMENTS" gives back (assign_gid[k], assign_parts[k])
+        // pairs in whatever order Zoltan chooses internally (observed non-monotonic in gid for at
+        // least one RCB mesh), not necessarily in the order objects were submitted (elems/pts/ids
+        // order). assign_lid[k] carries back that original submission position (mbGetObjectList
+        // sets lids[i] = i), so scatter through it to build a per-element assignment array that
+        // lines up with elems' iteration order, the way write_partition expects, instead of
+        // indexing assign_parts directly by k and assuming it already matches that order.
+        std::vector< int > assignment( elems.size() );
+        for( int k = 0; k < num_assign; ++k )
+            assignment[assign_lid[k * numLidEntries]] = assign_parts[k];
+        result = write_partition( nparts, elems, &assignment[0], write_as_sets, write_as_tags );
     }
     else
     {
