@@ -24,6 +24,7 @@ if HAVE_NETCDF
                      NCHelper.cpp NCHelper.hpp \
                      NCHelperEuler.cpp NCHelperEuler.hpp \
                      NCHelperFV.cpp NCHelperFV.hpp \
+                     NCHelperROMS.cpp NCHelperROMS.hpp \
                      NCHelperDomain.cpp NCHelperDomain.hpp \
                      NCHelperESMF.cpp NCHelperESMF.hpp \
                      NCHelperScrip.hpp    NCHelperScrip.cpp \
@@ -51,6 +52,7 @@ if !HAVE_NETCDF
                      NCHelper.cpp NCHelper.hpp \
                      NCHelperEuler.cpp NCHelperEuler.hpp \
                      NCHelperFV.cpp NCHelperFV.hpp \
+                     NCHelperROMS.cpp NCHelperROMS.hpp \
                      NCHelperDomain.cpp NCHelperDomain.hpp \
                      NCHelperESMF.cpp NCHelperESMF.hpp \
                      NCHelperScrip.hpp NCHelperScrip.cpp \

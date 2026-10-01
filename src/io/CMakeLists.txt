@@ -51,6 +51,7 @@ if( MOAB_HAVE_NETCDF )
           NCHelperEuler.hpp NCHelperEuler.cpp
           NCWriteEuler.hpp  NCWriteEuler.cpp
           NCHelperFV.hpp    NCHelperFV.cpp
+          NCHelperROMS.hpp    NCHelperROMS.cpp
           NCHelperDomain.hpp    NCHelperDomain.cpp
           NCHelperScrip.hpp    NCHelperScrip.cpp
           NCHelperESMF.hpp NCHelperESMF.cpp

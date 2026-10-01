@@ -20,7 +20,7 @@ ReadNC::ReadNC( Interface* impl )
       myPcomm( NULL ),
 #endif
       noMesh( false ), noVars( false ), spectralMesh( false ), noMixedElements( false ), noEdges( false ),
-      culling( true ), repartition( false ), gatherSetRank( -1 ), tStepBase( -1 ), trivialPartitionShift( 0 ),
+      culling( true ), repartition( false ), cartesian( false ), romsRing( false ), gatherSetRank( -1 ), tStepBase( -1 ), trivialPartitionShift( 0 ),
       myHelper( NULL )
 {
     assert( impl != NULL );
@@ -277,6 +277,12 @@ ErrorCode ReadNC::parse_options( const FileOptions& opts,
 
     rval = opts.get_null_option( "NO_CULLING" );  // used now only for domain nc convention
     if( MB_SUCCESS == rval ) culling = false;
+
+    rval = opts.get_null_option( "ROMS_RING" );  // ROMS reader only
+    if( MB_SUCCESS == rval ) romsRing = true;
+
+    rval = opts.get_null_option( "CARTESIAN" );  // ROMS reader only
+    if( MB_SUCCESS == rval ) cartesian = true;
 
     rval = opts.get_null_option( "REPARTITION" );  // used now only for domain nc, to repartition with zoltan
     if( MB_SUCCESS == rval ) repartition = true;

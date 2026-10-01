@@ -79,6 +79,7 @@ class ReadNC : public ReaderIface
     friend class UcdNCHelper;
     friend class NCHelperEuler;
     friend class NCHelperFV;
+    friend class NCHelperROMS;
     friend class NCHelperDomain;
     friend class NCHelperScrip;
     friend class NCHelperHOMME;
@@ -99,7 +100,8 @@ class ReadNC : public ReaderIface
         NC_FORMAT_HOMME        = 5,
         NC_FORMAT_GCRM         = 6,
         NC_FORMAT_EULER        = 7,
-        NC_FORMAT_FV           = 8
+        NC_FORMAT_FV           = 8,
+        NC_FORMAT_ROMS         = 9
     };
 
     //! Load an NC file
@@ -248,6 +250,8 @@ class ReadNC : public ReaderIface
     bool noEdges;
     bool culling;
     bool repartition;  // with zoltan rcb
+    bool romsRing;     // ROMS reader: one cell per rho point (ring included), corners from xi_vert/eta_vert
+    bool cartesian;    // ROMS reader: read x/y (Cartesian) coordinates instead of lon/lat
     int gatherSetRank;
     int tStepBase;
     int trivialPartitionShift;
