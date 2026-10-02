@@ -337,7 +337,7 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
         {
             // int node = tgtTri.v[j];
             double d2 = IntxUtils::dist2( pp, &tgtCoords2D[2 * j] );
-            if( d2 < epsilon_1 / 1000 )  // two orders of magnitude smaller than it should, to avoid concave polygons
+            if( d2 < epsilon_1 )  // snap to an existing node within the merge tolerance
             {
 
                 foundIds[i] = tgtConn[j];  // no new node
@@ -358,7 +358,7 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
         {
             // int node = srcTri.v[j];
             double d2 = IntxUtils::dist2( pp, &srcCoords2D[2 * j] );
-            if( d2 < epsilon_1 / 1000 )
+            if( d2 < epsilon_1 )
             {
                 // suspect is srcConn[j] corresponding in mbOut
 
@@ -492,6 +492,50 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
                     // CID 181168; avoid leak storage error
                     MB_CHK_ERR( mb->add_entities( outSet, &outNode, 1 ) );
                     foundIds[i] = outNode;
+                    found       = 1;
+                }
+            }
+        }
+        if( !found )
+        {
+            // Last resort before giving up: when a target edge and a source edge are nearly collinear
+            // (consecutive edges of a shared grid line, say), their computed intersection can slide
+            // along the line by ~ roundoff / sin(angle) -- far more than epsilon_1 -- and ends up
+            // just beyond the shared vertex, matching no vertex and no edge span. Such a point is
+            // geometrically that vertex: snap to the nearest target (preferred) or source vertex if
+            // it is within a small fraction of the shortest target edge.
+            {
+                double minEdge = 1.e+38;
+                for( int j1 = 0; j1 < nsTgt; j1++ )
+                {
+                    int j2 = ( j1 + 1 ) % nsTgt;
+                    minEdge =
+                        std::min( minEdge, IntxUtils::dist2( &tgtCoords2D[2 * j1], &tgtCoords2D[2 * j2] ) );
+                }
+                const double snapTol = 1.e-4 * minEdge;
+                double bestDist      = snapTol;
+                EntityHandle bestId  = (EntityHandle)0;
+                for( int j1 = 0; j1 < nsTgt; j1++ )
+                {
+                    double d = IntxUtils::dist2( pp, &tgtCoords2D[2 * j1] );
+                    if( d < bestDist )
+                    {
+                        bestDist = d;
+                        bestId   = tgtConn[j1];
+                    }
+                }
+                for( int j1 = 0; j1 < nsBlue; j1++ )
+                {
+                    double d = IntxUtils::dist2( pp, &srcCoords2D[2 * j1] );
+                    if( d < bestDist )
+                    {
+                        bestDist = d;
+                        bestId   = srcConn[j1];
+                    }
+                }
+                if( bestId != (EntityHandle)0 )
+                {
+                    foundIds[i] = bestId;  // correct_polygon() below collapses the repeated node
                     found       = 1;
                 }
             }
