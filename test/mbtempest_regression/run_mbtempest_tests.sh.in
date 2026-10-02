@@ -73,7 +73,18 @@ fi
 # mpiexec cannot run anything in parallel, but the serial half of the matrix is still worth
 # running -- and the serial maps are what the parallel ones are compared against.
 have_mpi=1
-[ -n "$MPIEXEC" ] && [ -x "$MPIEXEC" ] || have_mpi=0
+# configure records MPIEXEC as a bare program name (or NOTFOUND), so look it up on PATH.
+mpiexec_path=""
+[ -n "$MPIEXEC" ] && mpiexec_path=$(command -v "$MPIEXEC" 2>/dev/null)
+if [ -n "$mpiexec_path" ] && [ -x "$mpiexec_path" ]; then MPIEXEC="$mpiexec_path"; else have_mpi=0; fi
+# CI containers have fewer cores than the matrix has ranks; OpenMPI refuses that ("not enough
+# slots") unless told to oversubscribe. Other launchers ignore these.
+OMPI_MCA_rmaps_base_oversubscribe=1; export OMPI_MCA_rmaps_base_oversubscribe
+PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe; export PRTE_MCA_rmaps_default_mapping_policy
+# Same limits as the CMake tests (300 s serial, 600 s parallel). Without one a hung step
+# blocks the whole run, and automake shows nothing until the script exits.
+have_timeout=1
+command -v timeout >/dev/null 2>&1 || have_timeout=0
 [ "$serial_only" = 1 ] && have_mpi=0
 have_part=1
 [ -x "$MBPART" ] || have_part=0
@@ -108,13 +119,21 @@ report() {  # report <status> <name> [detail]
 }
 
 # Run a command, keeping its output in a per-step log that is shown only on failure.
+STEP_TIMEOUT=300
 run_step() {  # run_step <name> <command...>
     name="$1"; shift
     log="$WORKDIR/$name.log"
-    if ( cd "$WORKDIR" && "$@" ) > "$log" 2>&1; then
+    [ "$have_timeout" = 1 ] && set -- timeout "$STEP_TIMEOUT" "$@"
+    ( cd "$WORKDIR" && "$@" ) > "$log" 2>&1
+    rc=$?
+    if [ "$rc" = 0 ]; then
         report PASS "$name"
     else
-        report FAIL "$name" "see $log"
+        if [ "$rc" = 124 ] && [ "$have_timeout" = 1 ]; then
+            report FAIL "$name" "timed out after ${STEP_TIMEOUT}s; see $log"
+        else
+            report FAIL "$name" "exit $rc; see $log"
+        fi
         tail -15 "$log" | sed 's/^/        /'
     fi
 }
@@ -173,7 +192,9 @@ while IFS= read -r line; do
         nprocs=${rest%%|*}; args=${rest#*|}
         if [ "$have_mpi" = 0 ]; then report SKIP "$name" "no MPI"; continue; fi
         # shellcheck disable=SC2086
-        run_step "$name" "$MPIEXEC" "$MPIEXEC_NP" "$nprocs" "$MBTEMPEST" $args ;;
+        STEP_TIMEOUT=600
+        run_step "$name" "$MPIEXEC" "$MPIEXEC_NP" "$nprocs" "$MBTEMPEST" $args
+        STEP_TIMEOUT=300 ;;
     PART)
         nprocs=${rest%%|*}; rest=${rest#*|}
         tgt=${rest%%|*};    rest=${rest#*|}
