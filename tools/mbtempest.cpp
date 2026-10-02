@@ -152,7 +152,7 @@ class ToolContext
     bool print_diagnostics{ false };          ///< Print detailed diagnostic information
     bool skip_intersection{ false };          ///< Skip intersection computation (for debugging)
     double boxeps{ 1e-7 };                    ///< Epsilon for bounding box checks
-    double epsrel{ ReferenceTolerance };      ///< Relative tolerance for convergence
+    double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
     moab::IntxAreaUtils::AreaMethod areaMethod{ moab::IntxAreaUtils::DEFAULT_AREA_METHOD };
 
@@ -424,6 +424,10 @@ class ToolContext
                             &nlayer_input );
 
         opts.addOpt< double >( "boxeps", "The tolerance for boxes (default=1e-7)", &boxeps );
+        opts.addOpt< double >( "tolerance",
+                               "Tolerance for matching/merging intersection points to existing mesh nodes and edges "
+                               "(default=1e-12, TempestRemap's ReferenceTolerance)",
+                               &epsrel );
 
         opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
 
@@ -1224,7 +1228,14 @@ int main( int argc, char* argv[] )
     moab::TempestRemapper remapper( mbCore );
 #endif
     remapper.meshValidate     = true;
-    remapper.constructEdgeMap = true;
+    // The Tempest edge map is only consumed by the continuous/discontinuous GLL machinery; for an
+    // FV-FV overlap computation it costs minutes on very large meshes and is never read.
+    {
+        bool allFV = true;
+        for( const auto& m : runCtx->disc_methods )
+            allFV = allFV && ( m == "fv" );
+        remapper.constructEdgeMap = !( allFV && runCtx->meshType == moab::TempestRemapper::OVERLAP_MOAB );
+    }
     remapper.initialize();
     // The command-line choice supersedes the remapper default, so that intersection,
     // coverage construction and orientation fixups all use one formula.
