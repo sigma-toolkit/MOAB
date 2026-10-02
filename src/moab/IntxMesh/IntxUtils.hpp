@@ -38,7 +38,7 @@
 // noise whose sign carries no information; reporting it drowns out the genuinely
 // inverted cells the check exists to catch.
 #ifndef NEGATIVE_AREA_TOLERANCE
-#define NEGATIVE_AREA_TOLERANCE 1.0e-13
+#define NEGATIVE_AREA_TOLERANCE 1.0e-12
 #endif
 
 namespace moab

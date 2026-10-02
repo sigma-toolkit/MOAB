@@ -739,24 +739,83 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
     // resize the number of elements in Tempest mesh
     faces.resize( nelems );
 
-    // let us now get the vertices from all the elements
+    // Collect the unique vertices of all the elements, and a vertex handle -> local index lookup.
+    // Range::index() is O(#pairs) per call and std::map is O(log n) with poor locality, and
+    // Core::get_connectivity( Range, Range ) sorts and merges blockwise; for tens of millions of
+    // cells all three dominate the conversion. Vertex handles of one mesh are normally dense in
+    // [hmin, hmax], so a flat array indexed by (handle - hmin) gives an O(1) lookup and the
+    // sorted unique vertex Range falls out of a single scan of that array.
     Range verts;
-    MB_CHK_ERR( m_interface->get_connectivity( elems, verts ) );
+    std::vector< int > flatIndex;        // (handle - hmin) -> local vertex index, -1 if unused
+    EntityHandle hmin = 0;
+    std::vector< EntityHandle > sortedVerts;  // fallback: sorted unique vertex handles
+    bool useFlat = false;
+    if( nelems > 0 )
+    {
+        EntityHandle hmax = 0;
+        hmin              = ~(EntityHandle)0;
+        size_t nconn      = 0;
+        for( Range::const_iterator it = elems.begin(); it != elems.end(); ++it )
+        {
+            const EntityHandle* conn;
+            int nn;
+            MB_CHK_ERR( m_interface->get_connectivity( *it, conn, nn ) );
+            nconn += nn;
+            for( int k = 0; k < nn; ++k )
+            {
+                if( conn[k] < hmin ) hmin = conn[k];
+                if( conn[k] > hmax ) hmax = conn[k];
+            }
+        }
+        const size_t span = ( nconn > 0 ) ? (size_t)( hmax - hmin ) + 1 : 0;
+        // dense enough (handles of one entity type are contiguous in practice): use the flat array
+        useFlat = ( span > 0 && span <= 8 * nconn + 1024 );
+        if( useFlat )
+        {
+            flatIndex.assign( span, -1 );
+            for( Range::const_iterator it = elems.begin(); it != elems.end(); ++it )
+            {
+                const EntityHandle* conn;
+                int nn;
+                MB_CHK_ERR( m_interface->get_connectivity( *it, conn, nn ) );
+                for( int k = 0; k < nn; ++k )
+                    flatIndex[conn[k] - hmin] = 0;
+            }
+            int count = 0;
+            size_t runStart = 0;
+            bool inRun      = false;
+            for( size_t h = 0; h <= span; ++h )
+            {
+                const bool used = ( h < span && flatIndex[h] >= 0 );
+                if( used )
+                {
+                    flatIndex[h] = count++;
+                    if( !inRun ) runStart = h;
+                    inRun = true;
+                }
+                else if( inRun )
+                {
+                    verts.insert( verts.end(), hmin + runStart, hmin + h - 1 );
+                    inRun = false;
+                }
+            }
+        }
+        else
+        {
+            MB_CHK_ERR( m_interface->get_connectivity( elems, verts ) );
+            sortedVerts.assign( verts.begin(), verts.end() );
+        }
+    }
     if( verts.size() == 0 )
     {
         MB_CHK_ERR( m_interface->get_entities_by_dimension( mesh_set, 0, verts ) );
     }
     // assert(verts.size() > 0); // If not, this may be an invalid mesh ! possible for unbalanced loads
-
-    std::map< EntityHandle, int > indxMap;
-    bool useRange = true;
-    if( verts.compactness() > 0.01 )
-    {
-        int j = 0;
-        for( Range::iterator it = verts.begin(); it != verts.end(); ++it )
-            indxMap[*it] = j++;
-        useRange = false;
-    }
+    auto vertexIndex = [&]( EntityHandle h ) -> int {
+        if( useFlat ) return flatIndex[h - hmin];
+        auto it = std::lower_bound( sortedVerts.begin(), sortedVerts.end(), h );
+        return ( it != sortedVerts.end() && *it == h ) ? (int)( it - sortedVerts.begin() ) : -1;
+    };
 
     // Tempest face order is ascending GLOBAL_ID, ties (e.g. GLOBAL_ID unset) broken by handle.
     // Handle order is an accident of file layout and, in parallel, of migration arrival order;
@@ -790,7 +849,7 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
         face.edges.resize( nnodesf );
         for( int iverts = 0; iverts < nnodesf; ++iverts )
         {
-            int indx = ( useRange ? verts.index( connectface[iverts] ) : indxMap[connectface[iverts]] );
+            int indx = vertexIndex( connectface[iverts] );
             assert( indx >= 0 );
             face.SetNode( iverts, indx );
         }
