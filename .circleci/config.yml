@@ -13,7 +13,7 @@ jobs:
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
-    - image: cimg/base:2024.12
+    - image: cimg/base:2026.09
     steps:
     # Machine Setup
     #   If you break your build into multiple jobs with workflows, you will probably want to do the parts of this that are relevant in each
@@ -29,7 +29,10 @@ jobs:
     - run: |
         ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
         make all -j4
-        make check -j4
+    # The mbtempest regression suite is silent under automake until it finishes
+    - run:
+        no_output_timeout: 60m
+        command: make check -j4
   cmakebuild:
     working_directory: ~/fathomteam/moab-cmake
     parallelism: 1
@@ -37,7 +40,7 @@ jobs:
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
-    - image: cimg/base:2024.12
+    - image: cimg/base:2026.09
     steps:
     # Machine Setup
     #   If you break your build into multiple jobs with workflows, you will probably want to do the parts of this that are relevant in each
@@ -62,7 +65,7 @@ jobs:
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
-    - image: cimg/base:2024.12
+    - image: cimg/base:2026.09
     steps:
     # Machine Setup
     #   If you break your build into multiple jobs with workflows, you will probably want to do the parts of this that are relevant in each
@@ -79,7 +82,12 @@ jobs:
     - run: |
         ./configure --enable-debug --disable-optimize --with-eigen3=/usr/include/eigen3 --download-tempestremap=master --with-pnetcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 CFLAGS="-O0 -fprofile-arcs -ftest-coverage" FCFLAGS="-O0 -fprofile-arcs -ftest-coverage" FFLAGS="-O0 -fprofile-arcs -ftest-coverage" CXXFLAGS="-O0 -fprofile-arcs -ftest-coverage" LDFLAGS="-lgcov" LIBS="--coverage" FLIBS="--coverage"
         make all -j4
-        make check -j4 -k
+    # The mbtempest regression suite is silent under automake until it finishes, and
+    # the instrumented (-O0 --coverage) build is slow
+    - run:
+        no_output_timeout: 60m
+        command: make check -j4 -k
+    - run: |
         lcov -c -d . -o coverage.info --no-external
         lcov -r coverage.info "`pwd`/test/*.*" -o coverage_sk.info
         curl -fLso codecov https://codecov.io/bash
@@ -89,7 +97,7 @@ jobs:
   dockerbuild:
     docker:
       # replace with your preferred image
-      - image: cimg/base:2021.07
+      - image: cimg/base:2026.09
     steps:
       - docker/build:
           image: vijaysm/moab-root
