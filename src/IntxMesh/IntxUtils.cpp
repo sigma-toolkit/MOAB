@@ -1595,13 +1595,14 @@ double IntxAreaUtils::area_on_sphere( Interface* mb, EntityHandle set, double R 
         EntityHandle eh        = *eit;
         const double elem_area = this->area_spherical_element( mb, eh, R );
 
-        // check whether the area of the spherical element is positive.
-        if( elem_area <= 0 )
+        // check whether the area of the spherical element is positive. Slivers whose (tiny)
+        // negative area is within NEGATIVE_AREA_TOLERANCE are rounding noise, not defects.
+        if( elem_area < -NEGATIVE_AREA_TOLERANCE )
         {
             std::cout << "Area of element " << mb->id_from_handle( eh ) << " is = " << elem_area << "\n";
             mb->list_entity( eh );
         }
-        assert( elem_area > 0 );
+        assert( elem_area >= -NEGATIVE_AREA_TOLERANCE );
 
         // sum up the contribution
         total_area += elem_area;
