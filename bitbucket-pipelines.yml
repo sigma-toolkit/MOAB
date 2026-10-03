@@ -10,7 +10,10 @@ pipelines:
     - step:
         name: Autotools, CMake, and PyMOAB
         script:
-          - PYTHON_MM="$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')" && apt-get update && apt-get install -y "python${PYTHON_MM}-dev" "python${PYTHON_MM}-venv" libpnetcdf-dev libtrilinos-zoltan-dev
+          - cd "$BITBUCKET_CLONE_DIR"
+          - PYTHON_MM="$(/usr/bin/python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
+          - apt-get update
+          - apt-get install -y "python${PYTHON_MM}-dev" "python${PYTHON_MM}-venv" libpnetcdf-dev libtrilinos-zoltan-dev
           - /usr/bin/python3 -m venv /tmp/moab-ci-python
           - export PATH="/tmp/moab-ci-python/bin:$PATH"
           - python -m pip install numpy cython mpi4py pytest scikit-build-core

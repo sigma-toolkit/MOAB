@@ -5,13 +5,21 @@ image:
   - Ubuntu2204
   - macos-sonoma
 
+# The full debug build plus both suites exceeds the moab-osx project's
+# 30-minute job limit. Keep all tests, with remapping in a separate Linux job.
+matrix:
+  exclude:
+    - image: macos-sonoma
+      CI_TEST_SUITE: remap
+
 build_script:
   - sh: |
       set -eu
       if [ "$(uname -s)" = Darwin ]; then
+        NETCDF_PREFIX="$("$(brew --prefix netcdf)/bin/nc-config" --prefix)"
         cmake -S . -B build_cmake -DCMAKE_BUILD_TYPE=Release \
           -DENABLE_HDF5=ON -DHDF5_ROOT="$(brew --prefix hdf5)" \
-          -DENABLE_NETCDF=ON -DNETCDF_DIR="$(brew --prefix netcdf)" \
+          -DENABLE_NETCDF=ON -DNETCDF_DIR="$NETCDF_PREFIX" \
           -DENABLE_FORTRAN=OFF
         cmake --build build_cmake --parallel 2
       else
@@ -29,6 +37,9 @@ build_script:
       fi
 
 environment:
+  matrix:
+    - CI_TEST_SUITE: core
+    - CI_TEST_SUITE: remap
   HOMEBREW_NO_AUTO_UPDATE: "1"
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
   OMPI_MCA_rmaps_base_oversubscribe: "1"
@@ -57,9 +68,19 @@ test_script:
       if [ "$(uname -s)" = Darwin ]; then
         cd build_cmake
         ctest --output-on-failure
+      elif [ "$CI_TEST_SUITE" = remap ]; then
+        make -C build_atools/test/mbtempest_regression check -j4 -k VERBOSE=1
       else
+        # Only alter this job's generated Makefile. The remap job runs the
+        # excluded directory; all other recursive checks still run here.
+        printf '\nSUBDIRS := $(filter-out mbtempest_regression,$(SUBDIRS))\n' >> build_atools/test/Makefile
         make -C build_atools check -j4 -k VERBOSE=1
       fi
+
+after_test:
+  - sh: |
+      cd "$(git rev-parse --show-toplevel)"
+      bash config/ci/collect-logs.sh build_atools build_cmake
 
 on_finish:
   - sh: |
