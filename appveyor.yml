@@ -1,0 +1,66 @@
+version: 1.0.{build}
+
+# Keep both AppVeyor platforms reproducible in the repository.
+image:
+  - Ubuntu2204
+  - macos-sonoma
+
+build: off
+build_script:
+  - sh: |
+      set -eu
+      if [ "$(uname -s)" = Darwin ]; then
+        cmake -S . -B build_cmake -DCMAKE_BUILD_TYPE=Release \
+          -DENABLE_HDF5=ON -DHDF5_ROOT="$(brew --prefix hdf5)" \
+          -DENABLE_NETCDF=ON -DNETCDF_DIR="$(brew --prefix netcdf)" \
+          -DENABLE_FORTRAN=OFF
+        cmake --build build_cmake --parallel 2
+      else
+        autoreconf -fi
+        mkdir -p build_atools
+        cd build_atools
+        ../configure --enable-debug --disable-optimize --disable-mbcoupler \
+          --with-eigen3=/usr/include/eigen3 --download-tempestremap=master \
+          --with-pnetcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi \
+          --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr \
+          --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi \
+          CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 \
+          LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi -L/usr/lib/x86_64-linux-gnu/openblas-serial"
+        make -j4
+      fi
+
+environment:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  OMPI_MCA_rmaps_base_oversubscribe: "1"
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+
+install:
+  - sh: |
+      set -eu
+      if [ "$(uname -s)" = Darwin ]; then
+        brew install cmake hdf5 netcdf
+      else
+        sudo apt-get update
+        sudo apt-get install -y autoconf automake libtool gfortran cmake \
+          libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libmetis-dev \
+          libopenblas-dev libeigen3-dev
+      fi
+
+test_script:
+  - sh: |
+      set -eu
+      if [ "$(uname -s)" = Darwin ]; then
+        cd build_cmake
+        ctest --output-on-failure
+      else
+        make -C build_atools check -j4 -k VERBOSE=1
+      fi
+
+on_finish:
+  - sh: bash config/ci/collect-logs.sh build_atools build_cmake
+
+artifacts:
+  - path: ci-logs
+    name: test-diagnostics

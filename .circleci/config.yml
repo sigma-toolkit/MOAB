@@ -3,13 +3,17 @@ version: 2.1
 
 orbs:
   docker: circleci/docker@2.1.2
-  codecov: codecov/codecov@3.0.0
+  codecov: codecov/codecov@5.4.3
 
 jobs:
   build:
     working_directory: ~/fathomteam/moab
     parallelism: 1
-    shell: /bin/bash --login
+    shell: /bin/bash -eo pipefail
+    environment:
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
@@ -23,17 +27,30 @@ jobs:
     #   This would typically go in either a build or a build-and-test job when using workflows
     # Run the setup and install any pre-dependencies for building MOAB 
     - run: |
-        sudo apt -yy update && sudo apt -yy install gfortran cmake libhdf5-mpi-dev libnetcdf-mpi-dev libmetis-dev libopenblas-dev libeigen3-dev
+        sudo apt -yy update && sudo apt -yy install gfortran cmake libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libmetis-dev libopenblas-dev libeigen3-dev
         autoreconf -fi
     # Run the actual configuration command
     - run: |
-        ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
+        ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-pnetcdf=/usr --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
         make all -j4
-        make check -j4
+    - run:
+        name: Autotools tests
+        no_output_timeout: 60m
+        command: make check -j4 VERBOSE=1
+    - run:
+        name: Collect test diagnostics
+        when: always
+        command: bash config/ci/collect-logs.sh test config.log
+    - store_artifacts:
+        path: ci-logs
   cmakebuild:
     working_directory: ~/fathomteam/moab-cmake
     parallelism: 1
-    shell: /bin/bash --login
+    shell: /bin/bash -eo pipefail
+    environment:
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
@@ -47,18 +64,28 @@ jobs:
     #   This would typically go in either a build or a build-and-test job when using workflows
     # Run the setup and install any pre-dependencies for building MOAB 
     - run: |
-        sudo apt -yy update && sudo apt -yy install gfortran cmake ninja-build libhdf5-mpi-dev libnetcdf-mpi-dev libmetis-dev libopenblas-dev libeigen3-dev
+        sudo apt -yy update && sudo apt -yy install gfortran cmake ninja-build libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libmetis-dev libopenblas-dev libeigen3-dev
         # autoreconf -fi
     # Run the actual configuration command
     - run: |
-        # ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
-        cmake . -DENABLE_MPI=ON -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_Fortran_COMPILER=mpif90 -DENABLE_HDF5=ON -DHDF5_DIR=/usr/lib/x86_64-linux-gnu/hdf5/openmpi -DENABLE_NETCDF=ON -DNETCDF_DIR=/usr/lib/x86_64-linux-gnu/netcdf/mpi -DENABLE_EIGEN3=ON #  -G Ninja
+        # ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-pnetcdf=/usr --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
+        cmake . -DENABLE_MPI=ON -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_Fortran_COMPILER=mpif90 -DENABLE_HDF5=ON -DHDF5_DIR=/usr/lib/x86_64-linux-gnu/hdf5/openmpi -DENABLE_NETCDF=ON -DNETCDF_DIR=/usr/lib/x86_64-linux-gnu/netcdf/mpi -DENABLE_EIGEN3=ON -DENABLE_PNETCDF=ON -DPNETCDF_DIR=/usr
         make all -j4
-        make check -j4
+        ctest --output-on-failure
+    - run:
+        name: Collect test diagnostics
+        when: always
+        command: bash config/ci/collect-logs.sh Testing CMakeFiles
+    - store_artifacts:
+        path: ci-logs
   coverage-job:
     working_directory: ~/fathomteam/moab-cov
     parallelism: 1
-    shell: /bin/bash --login
+    shell: /bin/bash -eo pipefail
+    environment:
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
@@ -77,15 +104,26 @@ jobs:
         autoreconf -fi
     # Run the actual configuration command
     - run: |
-        ./configure --enable-debug --disable-optimize --with-eigen3=/usr/include/eigen3 --download-tempestremap=master --with-pnetcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 CFLAGS="-O0 -fprofile-arcs -ftest-coverage" FCFLAGS="-O0 -fprofile-arcs -ftest-coverage" FFLAGS="-O0 -fprofile-arcs -ftest-coverage" CXXFLAGS="-O0 -fprofile-arcs -ftest-coverage" LDFLAGS="-lgcov" LIBS="--coverage" FLIBS="--coverage"
+        ./configure --enable-debug --disable-optimize --with-eigen3=/usr/include/eigen3 --download-tempestremap=master --with-pnetcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-pnetcdf=/usr --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 CFLAGS="-O0 -fprofile-arcs -ftest-coverage" FCFLAGS="-O0 -fprofile-arcs -ftest-coverage" FFLAGS="-O0 -fprofile-arcs -ftest-coverage" CXXFLAGS="-O0 -fprofile-arcs -ftest-coverage" LIBS="--coverage" FLIBS="--coverage"
         make all -j4
-        make check -j4 -k
+    - run:
+        name: Coverage tests
+        no_output_timeout: 60m
+        command: make check -j4 -k VERBOSE=1
+    - run:
+        name: Collect test diagnostics
+        when: always
+        command: bash config/ci/collect-logs.sh test
+    - store_artifacts:
+        path: ci-logs
+    - run: |
         lcov -c -d . -o coverage.info --no-external
         lcov -r coverage.info "`pwd`/test/*.*" -o coverage_sk.info
-        curl -fLso codecov https://codecov.io/bash
-        chmod +x codecov
-        ./codecov -t "f9031728-4456-4464-b9e6-e240ab823fec"
-        # ./codecov -t CODECOV_TOKEN
+    - codecov/upload:
+        files: coverage_sk.info
+        disable_search: true
+        fail_on_error: true
+
   dockerbuild:
     docker:
       # replace with your preferred image
@@ -111,6 +149,7 @@ workflows:
               only:
                 - master
                 - develop
+                - /vijaysm\/codex\/ci-.*/
   docker_build:
     jobs:
       # - dockerbuild
