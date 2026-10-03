@@ -39,7 +39,10 @@ install:
   - sh: |
       set -eu
       if [ "$(uname -s)" = Darwin ]; then
-        brew install cmake hdf5 netcdf
+        # AppVeyor's macOS image already provides CMake via CMake.app.  Installing
+        # the Homebrew formula as well makes brew link fail on its existing
+        # /usr/local/bin/cmake symlinks.
+        brew install hdf5 netcdf
       else
         sudo apt-get update
         sudo apt-get install -y autoconf automake libtool gfortran cmake \
@@ -50,6 +53,7 @@ install:
 test_script:
   - sh: |
       set -eu
+      cd "$(git rev-parse --show-toplevel)"
       if [ "$(uname -s)" = Darwin ]; then
         cd build_cmake
         ctest --output-on-failure
@@ -58,7 +62,9 @@ test_script:
       fi
 
 on_finish:
-  - sh: bash config/ci/collect-logs.sh build_atools build_cmake
+  - sh: |
+      cd "$(git rev-parse --show-toplevel)"
+      bash config/ci/collect-logs.sh build_atools build_cmake
 
 artifacts:
   - path: ci-logs
