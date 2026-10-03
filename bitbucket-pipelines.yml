@@ -1,4 +1,8 @@
-image: vijaysm/scientific:latest
+image:
+  name: vijaysm/scientific:latest
+  # The image defaults to its unprivileged sigma user.  CI installs the
+  # interpreter development and venv packages before configuring PyMOAB.
+  run-as-user: 0
 
 # The default pipeline also covers master and develop; keep their dependencies identical.
 pipelines:
