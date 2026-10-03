@@ -33,7 +33,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib_common.sh"
 run_bfb_harness() {
     local src="$1" tgt="$2"; shift 2
     local ranks=("$@")
-    [ ${#ranks[@]} -gt 0 ] || ranks=( $DEFAULT_RANKS )
+    if [ ${#ranks[@]} -eq 0 ]; then
+        read -r -a ranks <<< "$DEFAULT_RANKS"
+    fi
 
     setup_workdir
     cd "$RUN_WORKDIR" || die "cannot cd $RUN_WORKDIR"
@@ -126,10 +128,14 @@ run_bfb_harness() {
 
     if [ -n "${ONLINE_DIGEST_FLAGS:-}" ]; then
         section "Phase O: online compute + digests at every rank count"
+        local -a mpi_command online_flags extra_args
+        read -r -a mpi_command <<< "$MPIRUN"
+        read -r -a online_flags <<< "$ONLINE_DIGEST_FLAGS"
+        read -r -a extra_args <<< "${EXTRA_ARGS:-}"
         for n in "${ranks[@]}"; do
-            run_logged "step_O_n${n}.log" $MPIRUN -n "$n" "$EXE" \
-                $SRC_FLAG "$src" $TGT_FLAG "$tgt" \
-                $ONLINE_DIGEST_FLAGS ${EXTRA_ARGS:-} \
+            run_logged "step_O_n${n}.log" "${mpi_command[@]}" -n "$n" "$EXE" \
+                "$SRC_FLAG" "$src" "$TGT_FLAG" "$tgt" \
+                "${online_flags[@]}" "${extra_args[@]}" \
                 || die "online run at n=$n exited non-zero"
             for k in $ONLINE_DIGEST_KERNELS; do
                 local f="${DIGEST_PREFIX}_${k}_${n}.txt"

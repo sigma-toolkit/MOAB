@@ -31,6 +31,10 @@
 #        5. Update SHA256 in test/mbtempest_regression/CMakeLists.txt
 # ==============================================================================
 
+add_test(NAME mbtempest_manifest_runner
+  COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_manifest_runner.sh)
+set_tests_properties(mbtempest_manifest_runner PROPERTIES TIMEOUT 30 LABELS "mbtempest")
+
 # Guard: only build if TempestRemap is available
 if(NOT MOAB_HAVE_TEMPESTREMAP)
   return()

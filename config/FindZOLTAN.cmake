@@ -11,10 +11,11 @@ set (ZOLTAN_FOUND NO CACHE INTERNAL "Found Zoltan components successfully." )
 find_path( ZOLTAN_INCLUDE_DIR zoltan.h
   ${ZOLTAN_DIR}
   ${ZOLTAN_DIR}/include
+  ${ZOLTAN_DIR}/include/trilinos
 )
 
 find_library( ZOLTAN_LIBRARY
-  NAMES zoltan
+  NAMES zoltan trilinos_zoltan
   HINTS ${ZOLTAN_DIR}
   ${ZOLTAN_DIR}/lib
   ${ZOLTAN_DIR}/lib64

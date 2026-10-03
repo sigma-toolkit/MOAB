@@ -1,4 +1,5 @@
-"""Compare MBTEMPEST_DUMP_STENCIL dumps from a serial and a parallel run.
+"""
+Compare MBTEMPEST_DUMP_STENCIL dumps from a serial and a parallel run.
 
 Line format: "<source GID> <n> <adj GID>:<distance> ...", one line per source cell that
 contributes overlap pieces, in the order the least-squares fit consumes them.
@@ -17,7 +18,6 @@ usage: python cmp_stencil_dump.py serial.0 par.0 par.1 [...]
                             stencil rule that does not depend on local availability, is needed
 """
 import sys
-from collections import defaultdict
 
 
 def read(path):

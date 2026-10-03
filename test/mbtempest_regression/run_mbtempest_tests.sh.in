@@ -86,8 +86,10 @@ PRTE_MCA_rmaps_default_mapping_policy=:oversubscribe; export PRTE_MCA_rmaps_defa
 have_timeout=1
 command -v timeout >/dev/null 2>&1 || have_timeout=0
 [ "$serial_only" = 1 ] && have_mpi=0
-have_part=1
-[ -x "$MBPART" ] || have_part=0
+have_part=0
+if [ -x "$MBPART" ]; then
+    "$MBPART" --help 2>&1 | grep -q -- --zoltan && have_part=1
+fi
 have_cmpmaps=1
 [ -x "$MBCMPMAPS" ] || have_cmpmaps=0
 have_cmpfiles=1
@@ -124,7 +126,8 @@ run_step() {  # run_step <name> <command...>
     name="$1"; shift
     log="$WORKDIR/$name.log"
     [ "$have_timeout" = 1 ] && set -- timeout "$STEP_TIMEOUT" "$@"
-    ( cd "$WORKDIR" && "$@" ) > "$log" 2>&1
+    # MPI launchers must not read ahead in the manifest on this loop's stdin.
+    ( cd "$WORKDIR" && "$@" ) < /dev/null > "$log" 2>&1
     rc=$?
     if [ "$rc" = 0 ]; then
         report PASS "$name"
@@ -160,7 +163,7 @@ output_of() { printf '%s\n' "$*" | sed -n 's/.*-f \([^ ][^ ]*\).*/\1/p'; }
 
 echo "mbtempest regression suite (autotools): $MANIFEST"
 [ "$have_mpi" = 1 ]  || echo "  note: no usable MPI launcher, parallel steps will be skipped"
-[ "$have_part" = 1 ] || echo "  note: mbpart not built, partition steps will be skipped"
+[ "$have_part" = 1 ] || echo "  note: mbpart lacks Zoltan, partition steps will be skipped"
 
 while IFS= read -r line; do
     case "$line" in ''|'#'*) continue ;; esac

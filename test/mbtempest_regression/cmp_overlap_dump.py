@@ -1,4 +1,5 @@
-"""Compare MBTEMPEST_DUMP_OVERLAP_ORDER dumps from a serial and a parallel run.
+"""
+Compare MBTEMPEST_DUMP_OVERLAP_ORDER dumps from a serial and a parallel run.
 
 Dump line format (v2): "<source GID> <target GID> <ghost flag> <piece area>", in the order the
 rank visits the pieces. The v1 format without the ghost flag is still accepted.
@@ -50,7 +51,7 @@ def per_rank_sums(serial_path, par_paths):
     """Compare each rank's own dSourceArea-style accumulation against the serial one."""
     ser = read_file(serial_path)
     ssum, sseq = defaultdict(float), defaultdict(list)
-    for s, t, gh, a in ser:
+    for s, t, _gh, a in ser:
         ssum[s] += a
         sseq[s].append((t, a))
     print("\nper-rank source-area accumulation (own pieces + received ghosts, in visiting order):")
@@ -107,7 +108,7 @@ def main(serial_path, par_paths):
     # per-source-cell sums, the quantity dSourceArea accumulates
     def sums(d):
         out = defaultdict(float)
-        for (s, t), vals in sorted(d.items()):
+        for (s, _t), vals in sorted(d.items()):
             for v in vals:
                 out[s] += v
         return out

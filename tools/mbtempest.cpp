@@ -1692,8 +1692,11 @@ int main( int argc, char* argv[] )
             // then compute a map on exactly this overlap, which is the only way to compare the
             // MOAB kernels against the native ones without the intersection algorithm in between.
             // Serial only: the Tempest mesh on a rank is that rank's slice.
-            if( !runCtx->skip_io && nprocs == 1 && runCtx->computeWeights &&
-                runCtx->intxFilename.substr( lastindex ) == ".g" )
+            if( !runCtx->skip_io &&
+#ifdef MOAB_HAVE_MPI
+                nprocs == 1 &&
+#endif
+                runCtx->computeWeights && runCtx->intxFilename.substr( lastindex ) == ".g" )
             {
                 Mesh* ovTempest = remapper.GetMesh( moab::Remapper::OverlapMesh );
                 if( ovTempest && ovTempest->faces.size() )
@@ -1742,7 +1745,11 @@ int main( int argc, char* argv[] )
             // appended by the cross-rank row assembly). The parallel checks -- IsConsistent over
             // owned rows, IsConservative by global column id, IsMonotone -- already ran inside
             // GenerateRemappingWeights and fail it on error.
-            if( runCtx->fCheck && nprocs == 1 )
+            if( runCtx->fCheck
+#ifdef MOAB_HAVE_MPI
+                && nprocs == 1
+#endif
+            )
             {
                 const double dNormalTolerance = 1.0E-8;
                 const double dStrictTolerance = 1.0E-12;

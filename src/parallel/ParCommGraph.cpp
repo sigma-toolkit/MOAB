@@ -3,6 +3,8 @@
  *
  */
 
+#include <cstring>
+
 #include "moab/ParCommGraph.hpp"
 
 #include <algorithm>
@@ -778,8 +780,9 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
                     // doubles are contiguous in the flat tag array
                     for( int c = 0; c < perId[i]; c++ )
                     {
-                        *( (double*)( buffer->buff_ptr ) ) = valuesTags[i][(size_t)index_in_v * perId[i] + c];
-                        buffer->buff_ptr += 8;  // we know we are working with doubles only !!!
+                        const double value = valuesTags[i][static_cast< size_t >( index_in_v ) * perId[i] + c];
+                        std::memcpy( buffer->buff_ptr, &value, sizeof( value ) );
+                        buffer->buff_ptr += sizeof( value );
                     }
                 }
             };

@@ -5,7 +5,6 @@ image:
   - Ubuntu2204
   - macos-sonoma
 
-build: off
 build_script:
   - sh: |
       set -eu
@@ -21,7 +20,7 @@ build_script:
         cd build_atools
         ../configure --enable-debug --disable-optimize --disable-mbcoupler \
           --with-eigen3=/usr/include/eigen3 --download-tempestremap=master \
-          --with-pnetcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi \
+          --with-pnetcdf=/usr --with-zoltan=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi \
           --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr \
           --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi \
           CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 \
@@ -44,7 +43,7 @@ install:
       else
         sudo apt-get update
         sudo apt-get install -y autoconf automake libtool gfortran cmake \
-          libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libmetis-dev \
+          libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libtrilinos-zoltan-dev libmetis-dev \
           libopenblas-dev libeigen3-dev
       fi
 

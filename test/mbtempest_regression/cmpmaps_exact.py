@@ -1,4 +1,5 @@
-"""Exact (bitwise) comparison of two SCRIP map files keyed by (row, col).
+"""
+Exact (bitwise) comparison of two SCRIP map files keyed by (row, col).
 
 usage: python cmpmaps_exact.py A.nc B.nc
 Reports: nnz counts, keys only in one file, number of (row,col) entries whose

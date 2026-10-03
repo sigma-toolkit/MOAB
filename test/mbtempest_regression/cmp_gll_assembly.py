@@ -1,4 +1,5 @@
-"""Compare MBTEMPEST_DUMP_GLL_ASSEMBLY dumps from a serial and a parallel run.
+"""
+Compare MBTEMPEST_DUMP_GLL_ASSEMBLY dumps from a serial and a parallel run.
 
 Line format: "<dof GLOBAL_DOFS> <n> <elem GID>:<jacobian> ... = <sum>", one line per degree of
 freedom a rank assembles, terms in the order GenerateUniqueJacobian adds them.
@@ -33,36 +34,48 @@ def load(path):
     return out
 
 
+def term_differences(serial, parallel):
+    """Classify a term-set, ordering, or sum difference for one DoF."""
+    s_terms, s_sum = serial
+    p_terms, p_sum = parallel
+    s_ids = [g for g, _ in s_terms]
+    p_ids = [g for g, _ in p_terms]
+    if set(s_ids) != set(p_ids):
+        return {"set": (s_terms, p_terms)}
+    differences = {}
+    if s_ids != p_ids:
+        differences["order"] = (s_terms, p_terms)
+    if s_sum != p_sum:
+        differences["sum"] = (s_sum, p_sum)
+    return differences
+
+
+def compare_dofs(ser, par):
+    """Count differences and retain at most three examples of each kind."""
+    n_common = n_dup = 0
+    counts = dict.fromkeys(("set", "order", "sum"), 0)
+    examples = defaultdict(list)
+    for dof, entries in sorted(par.items()):
+        if dof not in ser:
+            continue
+        n_dup += len(entries) > 1
+        for path, parallel in entries:
+            n_common += 1
+            for kind, values in term_differences(ser[dof], parallel).items():
+                counts[kind] += 1
+                if len(examples[kind]) < 3:
+                    examples[kind].append((dof, path, *values))
+    return n_common, n_dup, counts, examples
+
+
 def main(serial_path, parallel_paths):
     ser = load(serial_path)
     par = {}
     for p in parallel_paths:
         for dof, v in load(p).items():
             par.setdefault(dof, []).append((p, v))
-
-    n_common = n_setdiff = n_orderdiff = n_sumdiff = n_dup = 0
-    examples = defaultdict(list)
-    for dof, entries in sorted(par.items()):
-        if dof not in ser:
-            continue
-        if len(entries) > 1:
-            n_dup += 1
-        s_terms, s_sum = ser[dof]
-        for path, (p_terms, p_sum) in entries:
-            n_common += 1
-            if {g for g, _ in s_terms} != {g for g, _ in p_terms}:
-                n_setdiff += 1
-                if len(examples["set"]) < 3:
-                    examples["set"].append((dof, path, s_terms, p_terms))
-                continue
-            if [g for g, _ in s_terms] != [g for g, _ in p_terms]:
-                n_orderdiff += 1
-                if len(examples["order"]) < 3:
-                    examples["order"].append((dof, path, s_terms, p_terms))
-            if s_sum != p_sum:
-                n_sumdiff += 1
-                if len(examples["sum"]) < 3:
-                    examples["sum"].append((dof, path, s_sum, p_sum))
+    n_common, n_dup, counts, examples = compare_dofs(ser, par)
+    n_setdiff, n_orderdiff, n_sumdiff = (counts[k] for k in ("set", "order", "sum"))
 
     print(f"serial dofs {len(ser)}; parallel dof-instances compared {n_common} "
           f"({n_dup} dofs assembled on more than one rank)")

@@ -48,6 +48,8 @@ namespace moab
 class GllRowAssembler
 {
   public:
+    // These records are consumed in GllRowAssembler.cpp; header-only analysis misses those reads.
+    // cppcheck-suppress-begin unusedStructMember
     /// One element's contribution to one DoF.
     struct NodalTerm
     {
@@ -67,6 +69,8 @@ class GllRowAssembler
         int pidx;     ///< index of the piece among those of the (source, target) pair (order key 3)
         double val;
     };
+
+    // cppcheck-suppress-end unusedStructMember
 
     GllRowAssembler() = default;
 

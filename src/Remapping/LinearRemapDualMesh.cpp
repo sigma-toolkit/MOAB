@@ -197,7 +197,7 @@ class DualMeshLocator
             m_kdPayload[iv]   = iv;
             Node nodeCentroid = GetFaceCentroid( m_dualFaces[iv], m_dualNodes );
             nodeCentroid      = nodeCentroid.Normalized();
-            kd_insert3( m_kd, nodeCentroid.x, nodeCentroid.y, nodeCentroid.z, (void*)( &m_kdPayload[iv] ) );
+            kd_insert3( m_kd, nodeCentroid.x, nodeCentroid.y, nodeCentroid.z, static_cast< void* >( &m_kdPayload[iv] ) );
         }
         m_visited.assign( nVerts, 0 );
         return moab::MB_SUCCESS;
@@ -208,7 +208,7 @@ class DualMeshLocator
     int locate( const Node& q )
     {
         kdres* res   = kd_nearest3( m_kd, q.x, q.y, q.z );
-        const int i0 = *(int*)kd_res_item_data( res );
+        const int i0 = *static_cast< int* >( kd_res_item_data( res ) );
         kd_res_free( res );
 
         for( int t : m_touched )
@@ -654,8 +654,8 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
         std::memset( &out, 0, sizeof( out ) );
         std::memset( &vorout, 0, sizeof( vorout ) );
         in.numberofpoints = n;
-        in.pointlist      = (REAL*)malloc( n * 2 * sizeof( REAL ) );
-        in.segmentlist    = (int*)malloc( 0 );
+        in.pointlist      = static_cast< REAL* >( malloc( n * 2 * sizeof( REAL ) ) );
+        in.segmentlist    = static_cast< int* >( malloc( 0 ) );
         for( int j = 0; j < 2 * n; j++ )
             in.pointlist[j] = pt.xy[j];
         char options[] = "cjzenYQ";  // the reference's switches
@@ -665,11 +665,13 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
         pt.nbr.assign( out.neighborlist, out.neighborlist + 3 * out.numberoftriangles );
         free( in.pointlist );
         free( in.segmentlist );
-        for( void* q : { (void*)out.pointlist, (void*)out.pointattributelist, (void*)out.pointmarkerlist,
-                         (void*)out.trianglelist, (void*)out.triangleattributelist, (void*)out.neighborlist,
-                         (void*)out.segmentlist, (void*)out.segmentmarkerlist, (void*)out.edgelist,
-                         (void*)out.edgemarkerlist, (void*)vorout.pointlist, (void*)vorout.pointattributelist,
-                         (void*)vorout.edgelist, (void*)vorout.normlist } )
+        for( void* q : { static_cast< void* >( out.pointlist ), static_cast< void* >( out.pointattributelist ),
+                         static_cast< void* >( out.pointmarkerlist ), static_cast< void* >( out.trianglelist ),
+                         static_cast< void* >( out.triangleattributelist ), static_cast< void* >( out.neighborlist ),
+                         static_cast< void* >( out.segmentlist ), static_cast< void* >( out.segmentmarkerlist ),
+                         static_cast< void* >( out.edgelist ), static_cast< void* >( out.edgemarkerlist ),
+                         static_cast< void* >( vorout.pointlist ), static_cast< void* >( vorout.pointattributelist ),
+                         static_cast< void* >( vorout.edgelist ), static_cast< void* >( vorout.normlist ) } )
             if( q ) free( q );
 
         // Co-circular quads: Triangle resolves them by its internal point order, which depends
@@ -786,7 +788,7 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
                 cx += pt.xy[2 * pt.tri[3 * t + m]];
                 cy += pt.xy[2 * pt.tri[3 * t + m] + 1];
             }
-            kd_insert3( pt.kd, cx / 3.0, cy / 3.0, 0.0, (void*)&pt.kdPayload[t] );
+            kd_insert3( pt.kd, cx / 3.0, cy / 3.0, 0.0, static_cast< void* >( &pt.kdPayload[t] ) );
         }
     }
 
@@ -821,7 +823,7 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
         GnomonicProjection( P[ip].lonTan, P[ip].latTan, dLon, dLat, gx, gy );
 
         kdres* res = kd_nearest3( pt.kd, gx, gy, 0.0 );
-        int tStart = *(int*)kd_res_item_data( res );
+        int tStart = *static_cast< int* >( kd_res_item_data( res ) );
         kd_res_free( res );
 
         // Walk to the containing triangle. Frontier ordered by the sorted GID triple so a point

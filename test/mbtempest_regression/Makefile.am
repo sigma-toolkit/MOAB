@@ -17,7 +17,10 @@
 
 AUTOMAKE_OPTIONS = foreign
 
+TESTS = test_manifest_runner.sh
+
 EXTRA_DIST = CMakeLists.txt \
+             test_manifest_runner.sh \
              README.md \
              mbtempest_suite.manifest \
              run_mbtempest_tests.sh.in \
@@ -42,7 +45,7 @@ clean-local:
 
 if ENABLE_mbtempest
 if HAVE_TEMPESTREMAP
-  TESTS = run_mbtempest_tests.sh
+  TESTS += run_mbtempest_tests.sh
 endif
 endif
 

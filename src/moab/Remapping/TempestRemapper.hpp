@@ -666,6 +666,8 @@ class TempestRemapper : public Remapper
     std::vector< std::pair< int, int > > m_sorted_overlap_order;
 
     /* Element handles in TempestRemap face order, one list per context (see OrderedEntities). */
+    // Read and populated by TempestRemapper.cpp; not visible to header-only analysis.
+    // cppcheck-suppress unusedStructMember
     OrderedEntities m_source_ordered, m_target_ordered, m_covering_source_ordered, m_overlap_ordered;
     int m_coverage_generation = 0;  // see GetCoverageGeneration()
 

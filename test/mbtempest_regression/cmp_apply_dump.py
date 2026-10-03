@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Compare MBTEMPEST_DUMP_APPLY dumps from a serial and a parallel forward apply.
+"""
+Compare MBTEMPEST_DUMP_APPLY dumps from a serial and a parallel forward apply.
 
 Line format, one file per rank per apply (<prefix>.<apply id>.<rank>):
   C <source gdof> <value>            every source column that had a value on that rank

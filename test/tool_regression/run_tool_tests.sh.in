@@ -69,6 +69,10 @@ update=0
 # What this build can do, asked of the tools themselves rather than of configure.
 have_mbconvert=0; [ -x "$BINDIR/mbconvert" ] && have_mbconvert=1
 have_mbpart=0;    [ -x "$BINDIR/mbpart" ] && have_mbpart=1
+have_zoltan=0
+if [ "$have_mbpart" = 1 ]; then
+    "$BINDIR/mbpart" --help 2>&1 | grep -q -- --zoltan && have_zoltan=1
+fi
 have_netcdf=0
 have_tempestremap=0
 if [ "$have_mbconvert" = 1 ]; then
