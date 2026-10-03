@@ -327,6 +327,12 @@ macro(add_map_compare_test)
   if(MC_CHECK_FIELDS)
     set(MC_EXTRA_ARGS -a)
   endif()
+  # MPI reductions can change summation order, producing a few ulps of roundoff
+  # between serial and parallel maps. Keep the comparison tight but portable.
+  set(_mc_tol "${MC_TOL}")
+  if(MC_NAME MATCHES "_serial_vs_" AND MC_TOL STREQUAL "0.0")
+    set(_mc_tol 1e-12)
+  endif()
   # Skip the comparison when a test it depends on was never registered: the MPI and partition
   # macros add nothing without MPI or Zoltan, so in a serial build every serial-vs-parallel
   # compare would otherwise fail on a map file that nothing in this build can produce.
@@ -339,7 +345,7 @@ macro(add_map_compare_test)
   endforeach()
   if(NOT _mc_skip)
     add_test(NAME ${MC_NAME}
-      COMMAND ${MBCMPMAPS_EXE} -i ${MC_MAP1} -j ${MC_MAP2} -t ${MC_TOL} ${MC_EXTRA_ARGS}
+      COMMAND ${MBCMPMAPS_EXE} -i ${MC_MAP1} -j ${MC_MAP2} -t ${_mc_tol} ${MC_EXTRA_ARGS}
       WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR}
     )
     set_tests_properties(${MC_NAME} PROPERTIES
@@ -357,7 +363,7 @@ macro(add_map_compare_test)
   if(MC_CHECK_FIELDS)
     set(_mc_fields 1)
   endif()
-  _mbt_record("CMPMAP|${MC_NAME}|${MC_TOL}|${_mc_fields}|${MC_MAP1}|${MC_MAP2}")
+  _mbt_record("CMPMAP|${MC_NAME}|${_mc_tol}|${_mc_fields}|${MC_MAP1}|${MC_MAP2}")
 endmacro()
 
 # Add a mesh/tag comparison test using mbcmpfiles
@@ -1941,7 +1947,9 @@ set(_mbt_manifest_header
 # MPI|name|nprocs|mbtempest args
 # PART|name|nprocs|target|source|out_target|out_inferred
 # CMPMAP|name|tol|check_fields|map1|map2  (map under @BASELINE@/ is skipped when absent)
-# CMPFILE|name|extra flags|file1|file2")
+# CMPFILE|name|extra flags|file1|file2
+# serial_vs_* comparisons use 1e-12: MPI reductions may change summation order,
+# producing roundoff at a few ulps while preserving the remap result.")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest
      "${_mbt_manifest_header}\n${_mbt_manifest_text}\n")
 list(LENGTH _mbt_manifest _mbt_manifest_n)
