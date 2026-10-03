@@ -358,7 +358,8 @@ if ( ENABLE_EIGEN )
   endif ( DOWNLOAD_EIGEN AND ENABLE_CPM )
 
   # search for Eigen3Config.cmake provided by the installed Eigen3 package
-  find_package(Eigen3 3.4...5 REQUIRED NO_MODULE QUIET)
+  # Eigen's SameMajorVersion package rejects ranges spanning major versions.
+  find_package(Eigen3 3.4 REQUIRED NO_MODULE QUIET)
 
   # Bridge find_package(Eigen3) variables to the EIGEN3_ naming convention
   # used by SET_VARS_IF_FOUND (which sets MOAB_HAVE_EIGEN3) and all source

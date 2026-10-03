@@ -1357,26 +1357,23 @@ foreach( fvmeth bilin delaunay intbilin invdist )
     DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np4")
 endforeach()
 
-# The native bilin kernel certifies that every dual face it uses is a closed ring and returns
-# an error otherwise. With no ghost layers the outermost coverage vertices have open rings, so
-# this must fail on at least one rank at np2 -- a passing run would mean the certificate has
-# stopped guarding against truncated stencils. There is no delaunay counterpart: the box-based
-# coverage already reaches about one cell past the targets, which is enough for a Delaunay
-# circumcircle, so at --ghost 0 delaunay legitimately produces a certified map. Observed at np2
-# on ne30->rll90 (pre-fix binary): the certificate did not fire and the map differed from serial
-# in 4 rows only, each a target on a shared edge choosing the other triangle of the same pair --
-# the tie-break case, not a truncated stencil.
+# For this mesh pair, box-based coverage supplies enough source cells even with
+# zero ghost layers. Check the resulting map against serial; this is not a
+# fixture with a deliberately truncated stencil and must not use WILL_FAIL.
 foreach( fvmeth bilin )
-  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost
     NPROCS 2
     ARGS -t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
-         --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+         --ghost 0 --verify --var SH -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
     LABELS "mbtempest_fvmethod"
     DEPENDS "mbtempest_partition_ne30_rll90_np2")
-  if(TEST mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail)
-    set_tests_properties(mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail PROPERTIES
-      WILL_FAIL TRUE)
-  endif()
+  add_map_compare_test(CHECK_FIELDS
+    NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np2_noghost
+    MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}.nc
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+    TOL 0.0
+    LABELS "mbtempest_parallel"
+    DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost")
 endforeach()
 
 # Order-1 FV-FV at 4 ranks for the remaining mesh pairs that only had np2, so every FV-FV

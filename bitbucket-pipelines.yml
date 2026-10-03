@@ -21,6 +21,8 @@ pipelines:
           - export MPI4PY_INCLUDE_DIRS="$(python -c 'import mpi4py; print(mpi4py.get_include())')"
           - export CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 F90=mpif90
           - export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 OMPI_MCA_rmaps_base_oversubscribe=1
+          # Ubuntu's parallel HDF5 reads fail with this OpenMPI version's OMPIO backend.
+          - export OMPI_MCA_io=romio321
           - export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
           - autoreconf -fi
           - mkdir -p build_atools build_cmake

@@ -5,8 +5,8 @@ image:
   - Ubuntu2204
   - macos-sonoma
 
-# The full debug build plus both suites exceeds the moab-osx project's
-# 30-minute job limit. Keep all tests, with remapping in a separate Linux job.
+# Keep debug core tests and optimized remapping in separate Linux jobs to
+# fit the moab-osx project's 30-minute limit without dropping test cases.
 matrix:
   exclude:
     - image: macos-sonoma
@@ -26,7 +26,14 @@ build_script:
         autoreconf -fi
         mkdir -p build_atools
         cd build_atools
-        ../configure --enable-debug --disable-optimize --disable-mbcoupler \
+        # Keep debug coverage in core; the full remap matrix needs optimization
+        # to fit the project's 30-minute limit including dependency builds.
+        if [ "$CI_TEST_SUITE" = remap ]; then
+          set -- --disable-debug --enable-optimize
+        else
+          set -- --enable-debug --disable-optimize
+        fi
+        ../configure "$@" --disable-mbcoupler \
           --with-eigen3=/usr/include/eigen3 --download-tempestremap=master \
           --with-pnetcdf=/usr --with-zoltan=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi \
           --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr \
@@ -43,6 +50,8 @@ environment:
   HOMEBREW_NO_AUTO_UPDATE: "1"
   HOMEBREW_NO_INSTALL_CLEANUP: "1"
   OMPI_MCA_rmaps_base_oversubscribe: "1"
+  # Avoid OMPIO collective HDF5 read failures with Ubuntu's OpenMPI 4.1.
+  OMPI_MCA_io: romio321
   OPENBLAS_NUM_THREADS: "1"
   OMP_NUM_THREADS: "1"
 
@@ -69,7 +78,9 @@ test_script:
         cd build_cmake
         ctest --output-on-failure
       elif [ "$CI_TEST_SUITE" = remap ]; then
-        make -C build_atools/test/mbtempest_regression check -j4 -k VERBOSE=1
+        make -C build_atools/test/mbtempest_regression check TESTS=test_manifest_runner.sh VERBOSE=1
+        # Run the matrix in the foreground so each result reaches the CI log.
+        make -C build_atools/test/mbtempest_regression mbtempestcheck
       else
         # Only alter this job's generated Makefile. The remap job runs the
         # excluded directory; all other recursive checks still run here.

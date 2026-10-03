@@ -10,6 +10,12 @@ if HAVE_TEMPESTREMAP
   LDADD += $(TEMPESTREMAP_LIBS)
 endif
 
+if HAVE_NETCDF
+  # Several tools call the NetCDF API directly. A shared libMOAB does not
+  # supply those symbols to the tool's link command.
+  LDADD += $(NETCDF_LIBS)
+endif
+
 # For old (pre 1.10.x) versions of Automake
 docdir = @docdir@
 
