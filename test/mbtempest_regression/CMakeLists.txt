@@ -54,7 +54,7 @@ set(MBCMPFILES_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpfiles)
 # np7: every rank count reads byte-identical input, and no rank count can differ from another
 # because of its input. It also makes each rank's subdomain a union of RCB boxes rather than a
 # single box, which exercises the coverage logic harder than one box per rank.
-set(MBTEMPEST_MAX_PARTS 12 CACHE STRING "Parts in the shared partitioned meshes (>= largest rank count tested)")
+set(MBTEMPEST_MAX_PARTS 128 CACHE STRING "Parts in the shared partitioned meshes (>= largest rank count tested)")
 
 # Working directory for test outputs (per-build, not committed)
 set(MBTEMPEST_TEST_DIR ${CMAKE_CURRENT_BINARY_DIR}/work)
