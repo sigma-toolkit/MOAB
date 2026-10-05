@@ -30,6 +30,7 @@ EXTRA_DIST = CMakeLists.txt \
              cmp_overlap_dump.py \
              cmp_stencil_dump.py \
              cmp_gll_assembly.py \
+             cmp_apply_dump.py \
              cmpmaps_exact.py
 
 # run_mbtempest_tests.sh is written by config.status, so it goes with the build, not the dist.
