@@ -98,8 +98,8 @@ endforeach()
 set(MBTEMPEST_BASELINE_URL
   "https://web.cels.anl.gov/projects/sigma/downloads/regression_baseline"
   CACHE STRING "URL prefix for downloading mbtempest regression baselines")
-set(MBTEMPEST_BASELINE_TARBALL "gold_mbtempest_baselines_v1.tar.gz")
-set(MBTEMPEST_BASELINE_SHA256  "d479f3219248bb8ef2fbac07589154938bde712f4ad6504274710433897f1ce1")
+set(MBTEMPEST_BASELINE_TARBALL "gold_mbtempest_baselines_v2.tar.gz")
+set(MBTEMPEST_BASELINE_SHA256  "b067f3ad4dbbcd410ec3eab48b6ea01381eccca470fef275650e475057102aed")
 
 # Download and extract baselines at configure time if not generating and not already present
 if(NOT MOAB_MBTEMPEST_GENERATE_BASELINES)
