@@ -24,9 +24,7 @@
  * Options: -t/-m meshes; --src_disc/--tgt_disc (fv|cgll|dgll), --src_order/--tgt_order,
  * --src_dof_tag/--tgt_dof_tag; -w <prefix> writes the computed map to <prefix>.nc; -o digest
  * prefix; --legacy runs the legacy per-rank assembly instead (sets MOAB_GLL_ASSEMBLY=legacy),
- * whose shared-copy check is expected to fail at np > 1 and is reported, not enforced;
- * --nobubble drops the GLL bubble correction (the in-tree couplers' setting), which leaves an
- * FV->GLL map conservative only to the quadrature error of the nodal areas (~1e-8 at ne11 np4).
+ * whose shared-copy check is expected to fail at np > 1 and is reported, not enforced.
  */
 
 #include "moab/Core.hpp"
@@ -184,8 +182,7 @@ int main( int argc, char* argv[] )
     std::string digestPrefix = "gll_target_digest";
     std::string writeMapPrefix;
     std::string loadMapFile;
-    bool legacy   = false;
-    bool noBubble = false;
+    bool legacy = false;
     bool graphBeforeWeights = false;
 
     int nghlay  = 0;
@@ -209,10 +206,6 @@ int main( int argc, char* argv[] )
                                 "iMOAB_MigrateMapMesh); digests are then named 'reload'",
                                 &loadMapFile );
     opts.addOpt< void >( "legacy", "use the legacy per-rank GLL row assembly (MOAB_GLL_ASSEMBLY=legacy)", &legacy );
-    opts.addOpt< void >( "nobubble",
-                         "generate the GLL metadata without the bubble correction; the nodal areas then do not sum "
-                         "to the face areas and an FV->GLL map is conservative only to the quadrature error",
-                         &noBubble );
     opts.addOpt< void >( "graph_before_weights",
                          "build the coverage communication graph before the weights, as E3SM's ice->atm and "
                          "lnd->atm do; iMOAB must then rebuild it when the row assembly extends the coverage",
@@ -238,7 +231,6 @@ int main( int argc, char* argv[] )
                   << " source    : " << srcFilename << "  (" << srcDisc << " o" << srcOrder << ", " << srcDofTag << ")\n"
                   << " target    : " << tgtFilename << "  (" << tgtDisc << " o" << tgtOrder << ", " << tgtDofTag << ")\n"
                   << " assembly  : " << ( legacy ? "legacy" : "exchange" ) << "\n"
-                  << " bubble    : " << ( noBubble ? "off" : "on" ) << "\n"
                   << " digest    : " << digestPrefix << "\n"
                   << " processes : " << numProcesses << "\n";
     }
@@ -349,8 +341,9 @@ int main( int argc, char* argv[] )
         };
         if( graphBeforeWeights ) CHECKIERR( buildCoverageGraph(), "Cannot compute coverage comm graph" )
 
-        int fNoBubble = ( noBubble ? 1 : 0 ), fMonotone = 0, fVolumetric = 0, fInvDist = 0, fNoConserve = 0,
-            fValidate = 1;
+        // Bubble on (fNoBubble = 0), as everywhere in MOAB: the GLL nodal areas then sum to the
+        // face areas, which is what lets an FV->GLL map be consistent and conservative at once.
+        int fNoBubble = 0, fMonotone = 0, fVolumetric = 0, fInvDist = 0, fNoConserve = 0, fValidate = 1;
         PUSH_TIMER( "Compute projection weights" )
         CHECKIERR( iMOAB_ComputeScalarProjectionWeights( cplIntxPID, "scalar", srcDisc.c_str(), &srcOrder,
                                                          tgtDisc.c_str(), &tgtOrder, nullptr, &fNoBubble, &fMonotone,
