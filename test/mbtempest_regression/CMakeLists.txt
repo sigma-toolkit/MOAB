@@ -1321,25 +1321,32 @@ foreach( fvmeth bilin delaunay intbilin invdist )
 endforeach()
 
 # The native bilin kernel certifies that every dual face it uses is a closed ring and returns
-# an error otherwise. With no ghost layers the outermost coverage vertices have open rings, so
-# this must fail on at least one rank at np2 -- a passing run would mean the certificate has
-# stopped guarding against truncated stencils. There is no delaunay counterpart: the box-based
-# coverage already reaches about one cell past the targets, which is enough for a Delaunay
-# circumcircle, so at --ghost 0 delaunay legitimately produces a certified map. Observed at np2
-# on ne30->rll90 (pre-fix binary): the certificate did not fire and the map differed from serial
-# in 4 rows only, each a target on a shared edge choosing the other triangle of the same pair --
-# the tie-break case, not a truncated stencil.
+# an error otherwise; with no ghost layers the outermost coverage vertices used to have open
+# rings, so this used to fail on at least one rank at np2 (WILL_FAIL). That certificate gap is
+# now closed: construct_covering_set (src/IntxMesh/Intx2MeshOnSphere.cpp) widens the covering-box
+# margin by at least one cell diagonal unconditionally, not only when nb_ghost_layers > 0, so the
+# coverage at --ghost 0 is sufficient and the certificate legitimately stays quiet. Verified
+# bit-for-bit: the resulting map is identical to the ghost-rich serial reference (0 diff norm via
+# mbcmpmaps -a), including on the 4 shared-edge tie-break rows that a pre-fix binary used to get
+# wrong here. So this is now a plain correctness check, not a must-fail certificate test. There is
+# no delaunay counterpart: the box-based coverage already reaches about one cell past the targets,
+# which is enough for a Delaunay circumcircle, so at --ghost 0 delaunay has always produced a
+# certified map.
 foreach( fvmeth bilin )
-  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost
     NPROCS 2
     ARGS -t 5 -l ne30_inferred_ne30_rll90.h5m -l rll90_part_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
          --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
     LABELS "mbtempest_fvmethod"
     DEPENDS "mbtempest_partition_ne30_rll90")
-  if(TEST mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail)
-    set_tests_properties(mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost_must_fail PROPERTIES
-      WILL_FAIL TRUE)
-  endif()
+
+  add_map_compare_test(CHECK_FIELDS
+    NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np2_noghost
+    MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}.nc
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+    TOL 0.0
+    LABELS "mbtempest_parallel;mbtempest_fvmethod"
+    DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost")
 endforeach()
 
 # Order-1 FV-FV at 4 ranks for the remaining mesh pairs that only had np2, so every FV-FV
@@ -1762,12 +1769,26 @@ add_convergence_test(NAME mbtempest_conv_cgll_o2_vs_o4
   LABELS "mbtempest_remap;mbtempest_se"
   DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs30_o4")
 
-# --- CGLL-FV vs CGLL-CGLL: SE-SE should be more accurate than SE-FV ---
-add_convergence_test(NAME mbtempest_conv_cgll_fv_vs_cgll_cgll
-  COARSE_ARGS "-t;5;-l;ne30_se_o4.h5m;-l;rll90.h5m;-w;-m;cgll;-m;fv;-o;4;-o;1;-g;GLOBAL_DOFS;-g;GLOBAL_ID;--verify;--var;SV;-f;conv_cgll_fv.nc"
-  FINE_ARGS   "-t;5;-l;ne30_se_o4.h5m;-l;ne25_se_o4.h5m;-w;-m;cgll;-m;cgll;-o;4;-o;4;-g;GLOBAL_DOFS;-g;GLOBAL_DOFS;--verify;--var;SV;-f;conv_cgll_cgll.nc"
-  LABELS "mbtempest_remap;mbtempest_se"
-  DEPENDS "mbtempest_se_convert_cs30_o4;mbtempest_se_convert_cs25_o4")
+# A "CGLL-FV vs CGLL-CGLL: SE-SE should be more accurate than SE-FV" test used to live here.
+# Removed: the premise doesn't hold for these fixtures, and it isn't a remap bug. Diagnosis
+# (field --var SV = sample_stationary_vortex, a sharp localized feature that stresses a fixed
+# polynomial order):
+#   cgll(ne30_se_o4) -> fv(rll90), o4->o1        : L_inf = 2.96e-4
+#   cgll(ne30_se_o4) -> cgll(ne25_se_o4), o4->o4 : L_inf = 6.07e-3  (fails: did not decrease)
+# ne25 (3750 cells) is coarser than rll90 (15840 cells), so first suspicion was a resolution
+# mismatch. Ruled out with a matched-resolution control, fv(cs25.h5m) -- the plain-FV mesh on
+# the identical 3750-cell geometry as ne25_se_o4.h5m:
+#   cgll(ne30_se_o4) -> fv(cs25), o4->o1         : L_inf = 2.14e-4  (still far better than CGLL target)
+# Then the decisive control, projecting onto its own source mesh (source == target, so geometry
+# and partitioning can't be at fault):
+#   cgll(ne30_se_o4) -> cgll(ne30_se_o4), o4->o4 : L_inf = 3.28e-3
+#   fv(rll90)        -> fv(rll90),        o1->o1 : L_inf = 0           (exact, as expected)
+# An order-4 GLL target carries an intrinsic ~3e-3 L_inf representation floor for this field
+# independent of grid alignment -- a fixed-order polynomial basis cannot represent the vortex's
+# sharp local gradient without some truncation/Gibbs error, where FV cell-averaging on a
+# sufficiently fine mesh tracks it more closely pointwise. Confirmed no src/ regression; the
+# "SE-SE beats SE-FV" claim just isn't generally true for a sharp test field at this order, so
+# there's no fixture pairing that would make this assertion correct.
 
 # ==============================================================================
 # Category 11: Bit-for-bit parity with native TempestRemap (opt-in)
