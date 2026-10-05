@@ -189,6 +189,21 @@ and never change the computed map.
 | `MBTEMPEST_DUMP_STENCIL` | the reconstruction stencil of each source cell: `<src GID> <n> <adj GID>:<ring> ...` | high-order FV (`-o 2` and above) differs — a differing stencil set means the coverage is truncating a ring, so the fix is more ghost layers |
 | `MBTEMPEST_DUMP_GLL_ASSEMBLY` | each continuous-GLL degree of freedom's nodal-area terms in summation order: `<GLOBAL_DOFS> <n> <elem GID>:<J_e> ... = <sum>` | `area_a` differs for a CGLL source — a differing term *set* means the sum is partial and needs cross-rank assembly; the same set in a different *order* needs only a sort |
 | `MBTEMPEST_DUMP_INCIRCLE` | near-degenerate in-circle tests in the native Delaunay kernel | a Delaunay map differs by a flipped diagonal, to confirm the quad is co-circular within tolerance and the `GLOBAL_ID` tie-break decided it |
+| `MBTEMPEST_DUMP_APPLY` | the vectors of every forward apply, one file per rank per apply: `C <source gdof> <value>` per source column, `R <target gdof> <owned> <result>` per target row | a projected field differs between rank counts — a differing *column* means the coverage did not receive that source value, a differing *row* with equal columns means the row itself differs; compare with `cmp_apply_dump.py` |
+
+One further variable is not a dump but a switch, read by the iMOAB library rather than by
+`mbtempest` (whose equivalent is `--gll_assembly`):
+
+| Variable | Effect | Use it when |
+|---|---|---|
+| `MOAB_GLL_ASSEMBLY` | `exchange` (default): the rows of a continuous-GLL target are assembled across ranks and every sharer of a node holds the same complete row; `legacy`: each rank keeps its partial rows normalised by its partial nodal area | A/B comparison of an online coupled run against the pre-assembly behaviour; with `legacy` the element copies of a shared target node differ between ranks |
+
+With the default, the assembly may add source cells to the coverage of a continuous-GLL
+target, so a coverage communication graph (`iMOAB_CoverageGraph`, or `iMOAB_ComputeCommGraph`
+onto the intersection application) built *before* `iMOAB_ComputeScalarProjectionWeights` does
+not know them. A graph from `iMOAB_ComputeCommGraph` over the intersection application's own
+communicator (the E3SM coupler's case) is rebuilt by that call; any other is refused at the
+receive with a message saying to build it after the weights.
 
 The vertices in the overlap dump are written at 17 significant digits deliberately: a mesh
 export (`mbconvert` to VTK) writes about 10, which is not enough to compare intersection
