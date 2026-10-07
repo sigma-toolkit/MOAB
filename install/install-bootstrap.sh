@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 #
-# install-bootstrap.sh -- self-fetching wrapper for MOAB's install-moab.sh.
+# install-bootstrap.sh -- self-fetching wrapper for MOAB's install-moab.sh
+# (general-purpose / standalone MOAB users).
 #
 # Designed for the curl|bash handoff pattern, so a user can install MOAB
-# (and its three TPLs eigen3/zoltan/tempestremap) with a single invocation
-# and no manual file shuffling. The bootstrap fetches the rest of the
-# install/ directory from a configurable URL into a local cache dir, then
-# exec's install-moab.sh with whatever args were passed through.
+# (and its TPLs eigen3/zoltan/tempestremap) with a single invocation and no
+# manual file shuffling. Fetches only what general MOAB users need -- NOT
+# the E3SM-profile extras (scripts/e3sm_env.py, CONTRIBUTING-MACHINES.md).
+#
+# E3SM users: use install-bootstrap-e3sm.sh instead, which also fetches the
+# E3SM env-resolution helper, defaults to --profile=e3sm, and validates
+# --e3sm-root up front.
 #
 # Usage (one-liner):
 #
@@ -70,135 +74,52 @@
 
 set -euo pipefail
 
-log() { printf '[install-bootstrap] %s\n' "$*" >&2; }
-die() { printf '[install-bootstrap] ERROR: %s\n' "$*" >&2; exit 1; }
+BOOT_LABEL="install-bootstrap"
+BOOT_SELF="${BASH_SOURCE[0]:-$0}"
 
-# Defaults (env vars seed the value; CLI flags override below)
-BRANCH="${INSTALL_MOAB_BRANCH:-master}"
-REPO_RAW_URL="${INSTALL_MOAB_REPO_RAW_URL:-https://bitbucket.org/fathomteam/moab/raw}"
-INSTALL_DIR="${INSTALL_MOAB_DIR:-$PWD/install}"
-REFRESH="${INSTALL_MOAB_REFRESH:-no}"
-
-# Intercept --bootstrap-* flags; pass the rest to install-moab.sh via exec.
-FORWARDED_ARGS=()
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --bootstrap-branch=*)   BRANCH="${1#*=}" ;;
-        --bootstrap-repo=*)     REPO_RAW_URL="${1#*=}" ;;
-        --bootstrap-dir=*)      INSTALL_DIR="${1#*=}" ;;
-        --bootstrap-refresh)    REFRESH=yes ;;
-        --bootstrap-help)
-            sed -n '1,/^set -euo pipefail$/p' "${BASH_SOURCE[0]:-$0}" \
-                | sed 's/^# \?//; /^set -euo/d; /^#!/d'
-            exit 0
-            ;;
-        *) FORWARDED_ARGS+=("$1") ;;
-    esac
-    shift
-done
-
-URL_BASE="$REPO_RAW_URL/$BRANCH/install"
-
-# Print resolved config up-front so the user can spot "wrong branch" /
-# "wrong repo" mistakes before the fetch fails. Particularly useful when
-# the curl|bash pattern silently drops env vars (set before 'curl', not
-# 'bash') -- you'll see BRANCH=master here when you expected something
-# else, making it obvious to add --bootstrap-branch=NAME.
-log "Bootstrap config:"
-log "  branch     : $BRANCH"
-log "  repo (raw) : $REPO_RAW_URL"
-log "  cache dir  : $INSTALL_DIR"
-log "  refresh    : $REFRESH"
-log ""
-
-# Files that constitute the install/ directory. Keep in sync with the
-# install_moab_files variable in the top-level Makefile.am.
-FILES=(
+BOOT_FILES=(
     "install-moab.sh"
     "INSTALL-MOAB.md"
-    "CONTRIBUTING-MACHINES.md"
-    "scripts/e3sm_env.py"
+    "scripts/bootstrap-common.sh"
 )
-
-# Subset that should end up executable.
-EXEC_FILES=(
+BOOT_EXEC_FILES=(
     "install-moab.sh"
-    "scripts/e3sm_env.py"
 )
 
-# Pick a downloader. Prefer curl (more common on HPC); fall back to wget.
-# Each fetch appends a cache-bust query string (?cb=<unix_ts>) so bitbucket's
-# raw-URL CDN can't return a stale snapshot from a previous push. Without
-# this, a fresh push followed by a curl|bash one-liner can hit a cached
-# bootstrap that fetches files which no longer exist on the branch (404).
-# Bandwidth cost is negligible (~5 small files per invocation).
-_cb() { date +%s 2>/dev/null || echo $RANDOM; }
-if command -v curl >/dev/null 2>&1; then
-    fetch() { curl -fsSL --retry 3 --retry-delay 2 -o "$1" "${2}?cb=$(_cb)"; }
-elif command -v wget >/dev/null 2>&1; then
-    fetch() { wget -q --tries=3 --waitretry=2 -O "$1" "${2}?cb=$(_cb)"; }
+# Load the shared fetch/cache/exec helper. Use the local copy when run from
+# an already-checked-out install/ directory (the common case for MOAB
+# development); otherwise fetch it over the network first, since the
+# curl|bash one-liner has nothing on disk yet to source from.
+_common_local="$(dirname "$BOOT_SELF")/scripts/bootstrap-common.sh"
+if [[ -f "$_common_local" ]]; then
+    # shellcheck disable=SC1091
+    source "$_common_local"
 else
-    die "neither 'curl' nor 'wget' is on PATH; install one and retry"
-fi
-
-# Bash version sanity (install-moab.sh requires >= 3.2)
-if (( BASH_VERSINFO[0] < 3 )) || { (( BASH_VERSINFO[0] == 3 )) && (( BASH_VERSINFO[1] < 2 )); }; then
-    die "bash >= 3.2 required (you have $BASH_VERSION)"
-fi
-
-# Decide whether to reuse the cache. Reuse skips the download AND avoids
-# silently running stale scripts that were fetched from a different branch
-# / repo than the user is now requesting. The .bootstrap-source stamp is
-# written after each successful fetch and read here for source-of-truth
-# comparison.
-STAMP_FILE="$INSTALL_DIR/.bootstrap-source"
-SHOULD_REUSE="no"
-if [[ -x "$INSTALL_DIR/install-moab.sh" && "$REFRESH" != "yes" ]]; then
-    if [[ -f "$STAMP_FILE" ]]; then
-        cached_branch="$(awk -F= '/^BRANCH=/{print $2; exit}' "$STAMP_FILE" 2>/dev/null || true)"
-        cached_repo="$(awk -F= '/^REPO=/{print $2; exit}' "$STAMP_FILE" 2>/dev/null || true)"
-        if [[ "$cached_branch" == "$BRANCH" && "$cached_repo" == "$REPO_RAW_URL" ]]; then
-            SHOULD_REUSE="yes"
-        else
-            log "Cache mismatch detected:"
-            log "  cached:    branch=$cached_branch repo=$cached_repo"
-            log "  requested: branch=$BRANCH repo=$REPO_RAW_URL"
-            log "  -> re-downloading"
-        fi
+    _boot_branch="${INSTALL_MOAB_BRANCH:-master}"
+    _boot_repo="${INSTALL_MOAB_REPO_RAW_URL:-https://bitbucket.org/fathomteam/moab/raw}"
+    for _a in "$@"; do
+        case "$_a" in
+            --bootstrap-branch=*) _boot_branch="${_a#*=}" ;;
+            --bootstrap-repo=*)   _boot_repo="${_a#*=}" ;;
+        esac
+    done
+    _common_url="$_boot_repo/$_boot_branch/install/scripts/bootstrap-common.sh"
+    _common_tmp="$(mktemp -t bootstrap-common.XXXXXX.sh)"
+    trap 'rm -f "$_common_tmp"' EXIT
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$_common_tmp" "$_common_url" \
+            || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_url" >&2; exit 1; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$_common_tmp" "$_common_url" \
+            || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_url" >&2; exit 1; }
     else
-        # No stamp file = fetched by an older bootstrap version, OR the
-        # directory was populated by hand. Treat as untrusted and re-download
-        # once; the new fetch writes a stamp for next time.
-        log "Cache present at $INSTALL_DIR but has no source stamp"
-        log "  (probably from an older bootstrap version)"
-        log "  -> re-downloading once to write the stamp"
+        echo "[$BOOT_LABEL] ERROR: neither 'curl' nor 'wget' is on PATH; install one and retry" >&2
+        exit 1
     fi
+    # shellcheck disable=SC1090
+    source "$_common_tmp"
+    unset _boot_branch _boot_repo _a _common_url _common_tmp
 fi
+unset _common_local
 
-if [[ "$SHOULD_REUSE" == "yes" ]]; then
-    log "Reusing cached install scripts at $INSTALL_DIR"
-    log "  (pass --bootstrap-refresh to force re-download from $URL_BASE)"
-else
-    log "Fetching install scripts from $URL_BASE"
-    log "  -> $INSTALL_DIR"
-    mkdir -p "$INSTALL_DIR/scripts"
-    for f in "${FILES[@]}"; do
-        log "  $f"
-        fetch "$INSTALL_DIR/$f" "$URL_BASE/$f" \
-            || die "failed to fetch $f (check URL: $URL_BASE/$f)"
-    done
-    for f in "${EXEC_FILES[@]}"; do
-        chmod +x "$INSTALL_DIR/$f"
-    done
-    # Stamp the cache with the source so future invocations can detect
-    # mismatch (different branch, different fork, etc.).
-    {
-        echo "BRANCH=$BRANCH"
-        echo "REPO=$REPO_RAW_URL"
-        echo "FETCHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u)"
-    } > "$STAMP_FILE"
-    log "Bootstrap complete."
-fi
-
-log "Exec: $INSTALL_DIR/install-moab.sh ${FORWARDED_ARGS[*]:-}"
-exec "$INSTALL_DIR/install-moab.sh" ${FORWARDED_ARGS[@]+"${FORWARDED_ARGS[@]}"}
+bootstrap_run "$@"

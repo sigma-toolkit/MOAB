@@ -7,6 +7,12 @@ Used by install-moab.sh under --profile=e3sm to load the same modules and
 environment variables that an E3SM build on the target machine would use,
 without duplicating that knowledge inside install-moab.sh.
 
+install-moab.sh prefers the lazily-fetched vijaysm/e3sm-machine-env
+query_machine_env tool (calls CIME's actual EnvMachSpecific resolver) and
+only falls back to this script when that tool is unavailable (old Python,
+no git/network, or --skip-query-machine-env). Keep this file's behavior
+stable since it's the offline-safe fallback.
+
 Output goes to stdout. Diagnostics go to stderr. Exit codes:
     0  success
     2  argument / lookup failure (machine not in XML, --e3sm-root missing, ...)

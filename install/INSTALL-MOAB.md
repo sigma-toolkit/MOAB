@@ -122,24 +122,43 @@ this directory to a user — the script clones MOAB itself into the build dir
 on first run. Required on the user's side:
 
 - `bash` ≥ 3.2, `git`, `curl` (or `wget`), `tar`, `make`, `autoreconf`
-- `python3` — **only if `--profile=e3sm`** is used (for `e3sm_env.py`); not
-  needed for `--profile=standalone`
+- `python3` — **only if `--profile=e3sm`** is used. Any Python 3 works via
+  the bundled `scripts/e3sm_env.py` fallback; Python ≥ 3.9 additionally
+  unlocks the preferred `query_machine_env` tier (see
+  [E3SM env resolution](#e3sm-env-resolution)). Not needed for
+  `--profile=standalone`.
 - A working MPI + HDF5 + NetCDF + PNetCDF stack (the script doesn't build
   these; user must have them via modules / Spack / system packages)
 
 ### Four ways to hand off
 
-#### 1. One-liner via `install-bootstrap.sh` (recommended for end users)
+#### 1. One-liner via `install-bootstrap*.sh` (recommended for end users)
 
-`install/install-bootstrap.sh` is a 50-line self-fetching wrapper. It
-downloads the rest of `install/` from a configurable URL into a local cache
-directory, then exec's `install-moab.sh` with the args forwarded.
+Two thin, self-fetching wrapper scripts, so general MOAB users don't
+download E3SM-only extras they'll never use:
+
+- **`install/install-bootstrap.sh`** — general-purpose / standalone users.
+  Fetches `install-moab.sh` + `INSTALL-MOAB.md` only.
+- **`install/install-bootstrap-e3sm.sh`** — E3SM users. Also fetches
+  `scripts/e3sm_env.py` + `CONTRIBUTING-MACHINES.md`, defaults to
+  `--profile=e3sm` (an explicit `--profile=standalone` later in your args
+  still wins), and validates `--e3sm-root`/`$E3SM_ROOT` **before** touching
+  the network, so a missing checkout fails fast with a clear message.
+
+Both share one fetch/cache/retry implementation
+(`install/scripts/bootstrap-common.sh`, fetched automatically alongside
+the rest of `install/`), so they behave identically apart from the file
+list and the E3SM defaults/validation above.
 
 ```bash
-# The full one-liner (copy-pasteable):
+# General / standalone (the full one-liner, copy-pasteable):
 curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
+
+# E3SM users:
+curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap-e3sm.sh \
+    | bash -s -- --e3sm-root=$E3SM_ROOT --machine=pm-cpu
 ```
 
 The `bash -s --` is required to pass args after the pipe; everything after
@@ -261,6 +280,7 @@ mkdir -p install/scripts
 for f in install-moab.sh INSTALL-MOAB.md CONTRIBUTING-MACHINES.md; do
     curl -fsSLo install/$f $BASE/$f
 done
+# Only needed for --profile=e3sm (standalone users can skip this line):
 curl -fsSLo install/scripts/e3sm_env.py $BASE/scripts/e3sm_env.py
 chmod +x install/install-moab.sh install/scripts/e3sm_env.py
 ./install/install-moab.sh --machine=auto [...]
@@ -415,7 +435,9 @@ export E3SM_ROOT=$HOME/Code/E3SM
 
 The script will:
 1. Resolve `--machine=bebop` → `MACHINE_META_E3SM_NAME=bebop` (or whatever your entry maps to).
-2. Run `python3 install/scripts/e3sm_env.py --e3sm-root=... --machine=bebop --compiler=gnu` and `source` its output (this happens under `--dry-run` too — the script runs in its own process, so it doesn't pollute your parent shell). This loads modules and exports env vars.
+2. Resolve the E3SM environment and `source` its output (this happens under `--dry-run` too — the resolver runs in its own process, so it doesn't pollute your parent shell). This loads modules and exports env vars. Two tiers, tried in order (see [E3SM env resolution](#e3sm-env-resolution) for details):
+   - **Preferred:** a lazily-fetched copy of [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env)'s `query_machine_env`, which calls CIME's own `EnvMachSpecific` resolver. Requires Python ≥ 3.9, `git`, and network access to GitHub on first use (refreshed on every run after that).
+   - **Fallback:** the bundled `install/scripts/e3sm_env.py` (hand-walks `config_machines.xml`), used when the preferred tool is unavailable or `--skip-query-machine-env` is passed.
 3. Run two adapter shims:
    - If `NETCDF_C_PATH` is unset but `NETCDF_PATH` is set (anlgce-ub22, crux), alias.
    - If `HDF5_ROOT` is unset but `CRAY_HDF5_PARALLEL_PREFIX` is set (Cray PrgEnv), alias.
@@ -455,6 +477,40 @@ ASSUME_YES=yes ./install-moab.sh --profile=e3sm --machine=bebop ...
 If stdin isn't a tty (you piped the invocation, ran from a CI runner,
 etc.) AND you didn't pass `--yes`, the script errors with a clear hint
 rather than hanging on `read`.
+
+### E3SM env resolution
+
+Step 2 of the `--profile=e3sm` walk-through above tries two tiers, in order:
+
+1. **`query_machine_env`** (preferred) — a lazily-fetched copy of
+   [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env).
+   Instead of hand-walking `config_machines.xml`, it calls CIME's own
+   `EnvMachSpecific` resolver — the same class `case.setup` uses — so its
+   output is byte-identical to what a real E3SM case would produce. On
+   first use it's shallow-cloned into `$TPL_PREFIX/.query-machine-env`
+   (override with `QUERY_MACHINE_ENV_DIR`); every subsequent run
+   fast-forwards that checkout to `origin/main` first, so upstream fixes
+   and new machine entries land automatically without MOAB vendoring a
+   copy. Requires **Python ≥ 3.9**, `git`, and (for the fetch/refresh)
+   network access to GitHub.
+2. **`scripts/e3sm_env.py`** (fallback, bundled with `install/`) — used
+   automatically when tier 1 isn't usable: Python too old, no `git`, no
+   network, or the clone/refresh failed. Also used unconditionally when
+   `--skip-query-machine-env` is passed (handy offline, or at sites that
+   don't allow runtime `git` fetches of third-party repos).
+
+Both tiers are invoked identically from the orchestrator's point of view
+(same `--e3sm-root`/`--machine`/`--compiler` inputs, same sourced-snippet
+output contract), so switching tiers never changes which env vars end up
+set — only how robustly they're derived. A warning is printed naming which
+tier actually ran, e.g. `Loading E3SM env: bebop / gnu (via query_machine_env: ...)`.
+
+| Flag / env var | Default | Purpose |
+|---|---|---|
+| `--skip-query-machine-env` / `SKIP_QUERY_MACHINE_ENV=yes` | off | Force the `scripts/e3sm_env.py` fallback; never fetch `query_machine_env`. |
+| `QUERY_MACHINE_ENV_REPO` | `https://github.com/vijaysm/e3sm-machine-env` | Repo to clone (override for a fork). |
+| `QUERY_MACHINE_ENV_BRANCH` | `main` | Branch to clone/refresh. |
+| `QUERY_MACHINE_ENV_DIR` | `$TPL_PREFIX/.query-machine-env` | Where the lazily-fetched checkout lives. |
 
 ### `--print` mode
 
@@ -599,9 +655,9 @@ machine, no DB edit required:
 install-moab.sh --machine=anvil:intel --profile=e3sm --e3sm-root=$E3SM_ROOT --yes
 ```
 
-The build still uses the same e3sm_env.py helper to source modules and
-env vars — the only difference is install-moab.sh trusts CIME's `MACH=`
-list rather than its own curated list. If a machine is one you build
+The build still uses the same [tiered env resolution](#e3sm-env-resolution)
+to source modules and env vars — the only difference is install-moab.sh
+trusts CIME's `MACH=` list rather than its own curated list. If a machine is one you build
 on regularly, consider adding a curated entry per
 [CONTRIBUTING-MACHINES.md](CONTRIBUTING-MACHINES.md) so future runs get
 auto-detection, custom notes, and a tracked validation date.
@@ -1439,15 +1495,21 @@ The machine entry in `install-moab.sh` has an empty
 
 **`HDF5_ROOT is not set` after the e3sm env loaded**
 config_machines.xml deliberately doesn't export `HDF5_ROOT` for some
-machines (bebop, improv, pm-cpu, crux). The e3sm_env.py output prints a
-`# NOTE` explaining this. Pass `--hdf5-root=PATH` explicitly. For Cray
-PrgEnv, the script also auto-aliases `$CRAY_HDF5_PARALLEL_PREFIX` →
-`HDF5_ROOT` after sourcing.
+machines (bebop, improv, pm-cpu, crux). When the `scripts/e3sm_env.py`
+fallback tier runs, its output prints a `# NOTE` explaining this (the
+`query_machine_env` tier may not). Pass `--hdf5-root=PATH` explicitly.
+For Cray PrgEnv, the `e3sm_env.py` fallback also auto-aliases
+`$CRAY_HDF5_PARALLEL_PREFIX` → `HDF5_ROOT` after sourcing.
 
-**`e3sm_env.py exited non-zero`**
+**`<tool> exited non-zero`**
+Either tier can fail this way — the log line names which one ran, e.g.
+`query_machine_env exited non-zero` or `e3sm_env.py exited non-zero`
+(see [E3SM env resolution](#e3sm-env-resolution) for the tier order).
 Check `$BUILD_DIR/.../e3sm_env.*.sh` (the temp file path is logged). Most
-common cause: machine name not in `config_machines.xml`. Verify with
-`grep MACH= $E3SM_ROOT/cime_config/machines/config_machines.xml`.
+common cause: machine name not recognized by the tool that ran. Verify
+with `grep MACH= $E3SM_ROOT/cime_config/machines/config_machines.xml`,
+or pass `--skip-query-machine-env` to force the `e3sm_env.py` fallback
+and narrow down which tier is at fault.
 
 **Tier 1 (CIME API) failed; falling back to direct XML parse**
 Cosmetic warning. The direct XML parse handles all current schema features
