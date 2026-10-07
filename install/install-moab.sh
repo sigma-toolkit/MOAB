@@ -2606,6 +2606,21 @@ run_moab_configure() {
         log "    (use --reconfigure to force, or --clean to wipe BUILD_DIR)"
         return 0
     fi
+    if [[ -f "$MOAB_BUILD_DIR/Makefile" || -f "$MOAB_BUILD_DIR/CMakeCache.txt" ]]; then
+        # Reconfiguring in place is unsafe here: make's timestamp-based
+        # dependency tracking can't tell that a flag affecting compiled-object
+        # format changed (e.g. --enable-shared/--enable-debug/a different
+        # compiler), so it silently reuses objects built under the old
+        # flags. Seen in practice: libtool's .lo wrapper for a handful of
+        # files kept "pic_object=none" from an earlier non-shared configure,
+        # so libMOAB.dylib linked without those translation units while
+        # libMOAB.a had them -- producing undefined-symbol link failures in
+        # anything linked against the shared lib. Wipe and start clean
+        # instead of trying to patch up stale build state.
+        log "    Build args changed since last configure -- wiping stale build dir: $MOAB_BUILD_DIR"
+        rm -rf "$MOAB_BUILD_DIR"
+        mkdir -p "$MOAB_BUILD_DIR"
+    fi
     print_moab_command
     case "$BUILD_SYSTEM" in
         autotools)
