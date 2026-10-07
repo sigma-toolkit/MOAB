@@ -2189,8 +2189,16 @@ tempestremap_configure() {
 
     # NetCDF/HDF5 are optional (see require_var section above): when unset,
     # TempestRemap builds library-only (no I/O tools), still linkable from MOAB.
+    # configure.ac defaults enable_netcdf=yes and hard-errors via ACX_NETCDF
+    # if it isn't explicitly disabled -- omitting --with-netcdf= is NOT enough
+    # to get library-only mode, since configure still probes default system
+    # paths and dies if it finds a header it can't link against.
     local netcdf_args=()
-    [[ -n "${NETCDF_C_PATH:-}" ]] && netcdf_args=( "--with-netcdf=$NETCDF_C_PATH" "--with-hdf5=$HDF5_ROOT" )
+    if [[ -n "${NETCDF_C_PATH:-}" ]]; then
+        netcdf_args=( "--with-netcdf=$NETCDF_C_PATH" "--with-hdf5=$HDF5_ROOT" )
+    else
+        netcdf_args=( "--disable-netcdf" )
+    fi
 
     # BLAS/LAPACK: auto-resolve from --blaslapack-root via the same probing
     # helper the e3sm profile uses (_resolve_blas_lapack_spec, defined above),
