@@ -396,7 +396,7 @@ The script supports two audiences via a profile knob:
 | Profile | When to use | What changes |
 |---|---|---|
 | `standalone` (default) | MOAB downstream user; or you want manual control over modules/env. | Trusts your loaded environment as-is. No CIME interaction, no E3SM checkout needed. |
-| `e3sm` (opt-in) | You have an E3SM checkout and want the same environment E3SM uses for the target machine. | Sources modules + env vars from `$E3SM_ROOT/cime_config/machines/config_machines.xml`. Requires `--e3sm-root=PATH` or `$E3SM_ROOT`. Auto-fills `--with-blas=`/`--with-lapack=` from `$BLAS_ROOT`/`$LAPACK_ROOT` if E3SM exposes them. |
+| `e3sm` (opt-in) | You want the same environment E3SM uses for the target machine, with or without a local E3SM checkout. | Sources modules + env vars for the resolved (machine, compiler) pair (see [E3SM env resolution](#e3sm-env-resolution)). `--e3sm-root=PATH`/`$E3SM_ROOT` is optional — the preferred `query_machine_env` tier self-bootstraps E3SM's config from GitHub when it's omitted; it's required only if that tier falls back to the bundled `e3sm_env.py`. Auto-fills `--with-blas=`/`--with-lapack=` from `$BLAS_ROOT`/`$LAPACK_ROOT` if E3SM exposes them. |
 
 > **Default flipped in 2026-05.** Earlier revisions defaulted to `--profile=e3sm`,
 > which surprised MOAB downstream users by requiring `--e3sm-root=`. E3SM users
@@ -420,7 +420,9 @@ proceeds straight to compiler resolution, TPL builds, and MOAB build.
 ### `--profile=e3sm` walk-through (opt-in)
 
 ```bash
-# 1. Tell the script where your E3SM checkout is (or set $E3SM_ROOT)
+# 1. (Optional) point the script at a local E3SM checkout. If you skip this,
+#    the preferred query_machine_env tier self-bootstraps E3SM's config from
+#    GitHub on first use -- see step 2 below and "E3SM env resolution".
 export E3SM_ROOT=$HOME/Code/E3SM
 
 # 2. Load your minimum env (anything else needed beyond what config_machines.xml loads)
@@ -436,8 +438,8 @@ export E3SM_ROOT=$HOME/Code/E3SM
 The script will:
 1. Resolve `--machine=bebop` → `MACHINE_META_E3SM_NAME=bebop` (or whatever your entry maps to).
 2. Resolve the E3SM environment and `source` its output (this happens under `--dry-run` too — the resolver runs in its own process, so it doesn't pollute your parent shell). This loads modules and exports env vars. Two tiers, tried in order (see [E3SM env resolution](#e3sm-env-resolution) for details):
-   - **Preferred:** a lazily-fetched copy of [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env)'s `query_machine_env`, which calls CIME's own `EnvMachSpecific` resolver. Requires Python ≥ 3.9, `git`, and network access to GitHub on first use (refreshed on every run after that).
-   - **Fallback:** the bundled `install/scripts/e3sm_env.py` (hand-walks `config_machines.xml`), used when the preferred tool is unavailable or `--skip-query-machine-env` is passed.
+   - **Preferred:** a lazily-fetched copy of [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env)'s `query_machine_env`, which calls CIME's own `EnvMachSpecific` resolver. Requires Python ≥ 3.9, `git`, and network access to GitHub on first use (refreshed on every run after that). If `--e3sm-root` isn't given, this tier self-bootstraps `config_machines.xml` + CIME from GitHub instead of reading a local checkout.
+   - **Fallback:** the bundled `install/scripts/e3sm_env.py` (hand-walks `config_machines.xml`), used when the preferred tool is unavailable or `--skip-query-machine-env` is passed. Has no fetch capability, so it requires `--e3sm-root`/`$E3SM_ROOT` pointing at a real checkout.
 3. Run two adapter shims:
    - If `NETCDF_C_PATH` is unset but `NETCDF_PATH` is set (anlgce-ub22, crux), alias.
    - If `HDF5_ROOT` is unset but `CRAY_HDF5_PARALLEL_PREFIX` is set (Cray PrgEnv), alias.
@@ -614,12 +616,20 @@ entry can be promoted (or fixed).
 ### Beyond the curated list: any E3SM CIME machine works
 
 The 6 entries above are convenience entries — hand-tuned defaults,
-auto-detection predicates, validation dates. **Under `--profile=e3sm` with
-`--e3sm-root` set, `--machine=NAME` will accept *any* `MACH=` value from
-your E3SM checkout's `cime_config/machines/config_machines.xml`** (40+
-machines including frontier, anvil, chrysalis, polaris, aurora,
-alvarez-cpu/gpu, jlse, etc.). Install-moab.sh synthesizes a minimal
-entry on the fly:
+auto-detection predicates, validation dates. **Under `--profile=e3sm`,
+`--machine=NAME` will accept *any* `MACH=` value from E3SM's
+`cime_config/machines/config_machines.xml`** (40+ machines including
+frontier, anvil, chrysalis, polaris, aurora, alvarez-cpu/gpu, jlse, etc.):
+
+- **With `--e3sm-root` set:** `NAME` is checked against your local checkout's
+  XML before proceeding, so a typo is caught immediately with the hint below.
+- **Without `--e3sm-root`:** there's no local XML to check against, so `NAME`
+  is passed straight through to the `query_machine_env` tier, which
+  self-bootstraps its own copy of the XML and validates it there instead —
+  a bad name still fails, just one step later and with that tool's own
+  error message.
+
+Either way, install-moab.sh synthesizes a minimal entry on the fly:
 
 - `MACHINE_META_E3SM_NAME` = the requested name (assumed to match CIME's `MACH=`)
 - `MACHINE_META_DEFAULT_COMPILER` = first `<COMPILERS>` entry in the XML
@@ -662,13 +672,19 @@ on regularly, consider adding a curated entry per
 [CONTRIBUTING-MACHINES.md](CONTRIBUTING-MACHINES.md) so future runs get
 auto-detection, custom notes, and a tracked validation date.
 
-If `--machine=NAME` isn't curated AND not in CIME XML (or no
-`--e3sm-root` was passed), the script errors with a clear hint:
+If `--machine=NAME` isn't curated and `--e3sm-root` **is** set but `NAME`
+isn't in that checkout's XML, the script errors with a clear hint instead of
+passing it through:
 
 ```
 [install-moab] ERROR: unknown machine: foobar
   (try --list-machines --e3sm-root=PATH for the full CIME list)
 ```
+
+(Without `--e3sm-root`, there's nothing local to check `NAME` against, so
+install-moab.sh can't distinguish a typo from a valid-but-uncurated machine
+at this stage — it always passes `NAME` through, and `query_machine_env`
+reports the error if it turns out to be wrong.)
 
 #### `perlmutter` vs `pmgpu`
 
@@ -862,8 +878,8 @@ $HOME/install/MOAB/                              PREFIX_PATH
 
 | Flag | Default | Description |
 |---|---|---|
-| `--profile=NAME` | `standalone` | `standalone` (trust user env, default) or `e3sm` (load env from CIME; requires `--e3sm-root=`). |
-| `--e3sm-root=PATH` | `$E3SM_ROOT` env | Path to E3SM checkout; required for `--profile=e3sm`. Must contain `cime_config/machines/config_machines.xml`. |
+| `--profile=NAME` | `standalone` | `standalone` (trust user env, default) or `e3sm` (load env from CIME). |
+| `--e3sm-root=PATH` | `$E3SM_ROOT` env | Path to E3SM checkout. Optional for `--profile=e3sm` when the `query_machine_env` tier is usable (it self-bootstraps); required only if that tier falls back to `e3sm_env.py`. When given, must contain `cime_config/machines/config_machines.xml`. |
 | `--yes`, `-y` | — | Bypass the e3sm-profile env-confirmation prompt. Required when stdin is not a tty (CI). Equivalent to `ASSUME_YES=yes`. |
 | `--print` | — | Emit only the resolved MOAB configure/cmake command (copy-pasteable). Implies `--dry-run`. |
 | `--verbose`, `-v` | off | Show the full informational firehose: orchestration banner, per-file verification details, per-line TPL build log tail. Default is quiet — only phase milestones, success markers, warnings, and errors. |
@@ -1483,10 +1499,17 @@ cd /scratch/me/moab-src && git checkout 91b54bd8e
 
 ### `--profile=e3sm` errors
 
-**`--profile=e3sm requires --e3sm-root=PATH or $E3SM_ROOT`**
-Set the env var or pass the flag. The path must contain
-`cime_config/machines/config_machines.xml` — i.e., the root of an E3SM
-checkout, not the CIME submodule.
+**`--e3sm-root=PATH is not an E3SM checkout`**
+The path must contain `cime_config/machines/config_machines.xml` — i.e.,
+the root of an E3SM checkout, not the CIME submodule.
+
+**`--profile=e3sm with no --e3sm-root=PATH/$E3SM_ROOT requires the query_machine_env tier`**
+You omitted `--e3sm-root`/`$E3SM_ROOT`, and the `query_machine_env` tier
+(which can self-bootstrap E3SM's config without a local checkout) isn't
+usable here — check the warnings just above this error for the actual
+cause (no `git`, `python3` < 3.9, no network, or `--skip-query-machine-env`
+was passed). Either fix that, or pass `--e3sm-root=PATH` to use the
+`e3sm_env.py` fallback instead.
 
 **`machine 'X' has no E3SM config_machines.xml mapping`**
 The machine entry in `install-moab.sh` has an empty

@@ -5,10 +5,15 @@
 #
 # Same curl|bash handoff pattern as install-bootstrap.sh, but for the E3SM
 # audience: also fetches the E3SM env-resolution helper and
-# CONTRIBUTING-MACHINES.md, defaults to --profile=e3sm (a plain
-# --profile=standalone later in argv still wins), and validates
-# --e3sm-root/$E3SM_ROOT up front so a missing checkout fails fast instead
-# of after a network fetch.
+# CONTRIBUTING-MACHINES.md, and defaults to --profile=e3sm (a plain
+# --profile=standalone later in argv still wins).
+#
+# --e3sm-root=PATH/$E3SM_ROOT is optional -- install-moab.sh's preferred
+# query_machine_env tier self-bootstraps E3SM's config from GitHub when it's
+# omitted (requires git, python3 >= 3.9, network). It's required only if
+# that tier is unavailable and install-moab.sh falls back to the bundled
+# e3sm_env.py, which has no fetch capability. See INSTALL-MOAB.md's
+# "E3SM env resolution" section.
 #
 # General MOAB users without an E3SM checkout: use install-bootstrap.sh
 # instead, which skips these E3SM-only extras.
@@ -16,13 +21,15 @@
 # Usage (one-liner):
 #
 #     curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap-e3sm.sh \
-#         | bash -s -- --e3sm-root=$E3SM_ROOT --machine=auto --dry-run
+#         | bash -s -- --machine=pm-cpu --dry-run
 #
 # Or save and run:
 #
 #     curl -fsSLo install-bootstrap-e3sm.sh \
 #         https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap-e3sm.sh
 #
+#     bash install-bootstrap-e3sm.sh --machine=pm-cpu
+#     # Or with a local checkout:
 #     bash install-bootstrap-e3sm.sh --e3sm-root=$E3SM_ROOT --machine=pm-cpu
 #
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
@@ -46,23 +53,6 @@ set -euo pipefail
 
 BOOT_LABEL="install-bootstrap-e3sm"
 BOOT_SELF="${BASH_SOURCE[0]:-$0}"
-
-# Fail fast, before any network fetch, if the one thing this wrapper adds
-# over install-bootstrap.sh -- an E3SM checkout -- wasn't given. Skip this
-# check for --bootstrap-help, which bootstrap_run handles itself below.
-_e3sm_root_check="${E3SM_ROOT:-}"
-_e3sm_help_requested="no"
-for _a in "$@"; do
-    case "$_a" in
-        --e3sm-root=*)   _e3sm_root_check="${_a#*=}" ;;
-        --bootstrap-help) _e3sm_help_requested="yes" ;;
-    esac
-done
-if [[ -z "$_e3sm_root_check" && "$_e3sm_help_requested" != "yes" ]]; then
-    echo "[$BOOT_LABEL] ERROR: requires --e3sm-root=PATH or \$E3SM_ROOT (an E3SM checkout containing cime_config/machines/config_machines.xml)" >&2
-    exit 1
-fi
-unset _e3sm_root_check _e3sm_help_requested _a
 
 BOOT_FILES=(
     "install-moab.sh"

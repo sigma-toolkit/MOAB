@@ -121,7 +121,7 @@ COMPILER_FAMILY="${COMPILER_FAMILY:-}"
 # machinery, no E3SM_ROOT requirement. Most MOAB downstream users want this.
 # E3SM users opt in explicitly via --profile=e3sm.
 PROFILE="${PROFILE:-standalone}"     # standalone | e3sm
-E3SM_ROOT="${E3SM_ROOT:-}"           # Required for --profile=e3sm
+E3SM_ROOT="${E3SM_ROOT:-}"           # --profile=e3sm: optional if the query_machine_env tier self-bootstraps
 ASSUME_YES="${ASSUME_YES:-no}"       # Bypass the e3sm-profile env confirmation prompt
 
 # --profile=e3sm env resolution: prefer vijaysm/e3sm-machine-env's
@@ -485,15 +485,20 @@ Common options:
                         the script sources modules + env vars from
                         \$E3SM_ROOT/cime_config/machines/config_machines.xml
                         for the resolved (machine, compiler) pair.
-  --e3sm-root=PATH      Path to E3SM checkout (or set \$E3SM_ROOT). Required
-                        for --profile=e3sm. Must contain
+  --e3sm-root=PATH      Path to E3SM checkout (or set \$E3SM_ROOT). Optional
+                        for --profile=e3sm when the query_machine_env tier is
+                        usable (it self-bootstraps E3SM's config_machines.xml
+                        and CIME from GitHub); required when falling back to
+                        the bundled scripts/e3sm_env.py, which has no fetch
+                        capability. When given, must contain
                         cime_config/machines/config_machines.xml.
   --skip-query-machine-env
                         Under --profile=e3sm, skip the lazily-fetched
                         vijaysm/e3sm-machine-env query_machine_env tool and
                         go straight to the bundled scripts/e3sm_env.py
                         (useful offline, or where runtime git fetches of
-                        third-party repos aren't allowed).
+                        third-party repos aren't allowed). Requires
+                        --e3sm-root/\$E3SM_ROOT to be set.
   --yes, -y             Skip the e3sm-profile env confirmation prompt. Required
                         when stdin is not a tty (CI, piped input). Equivalent
                         to ASSUME_YES=yes.
@@ -844,6 +849,13 @@ apply_machine_defaults() {
         log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry,"
         log "  but found in $(_cime_xml_path) -- using as-is."
         synthesize_cime_machine_meta "$MACHINE_NAME"
+    elif [[ "$PROFILE" == "e3sm" && -z "${E3SM_ROOT:-}" ]]; then
+        log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry."
+        log "  No --e3sm-root given to check locally -- passing it through to"
+        log "  query_machine_env, which self-bootstraps E3SM's"
+        log "  config_machines.xml and will validate it (or fail clearly if"
+        log "  the name is wrong)."
+        synthesize_cime_machine_meta "$MACHINE_NAME"
     else
         local hint="try --list-machines"
         if [[ -n "${E3SM_ROOT:-}" ]]; then
@@ -1010,11 +1022,12 @@ resolve_query_machine_env_tool() {
 apply_e3sm_profile() {
     [[ "$PROFILE" == "e3sm" ]] || return 0
 
-    # Resolve E3SM checkout
-    if [[ -z "$E3SM_ROOT" ]]; then
-        die "--profile=e3sm requires --e3sm-root=PATH or \$E3SM_ROOT (must point at an E3SM checkout containing cime_config/machines/config_machines.xml)" 2
-    fi
-    if [[ ! -f "$E3SM_ROOT/cime_config/machines/config_machines.xml" ]]; then
+    # E3SM checkout is optional: the preferred query_machine_env tier can
+    # self-bootstrap config_machines.xml + CIME from GitHub when --e3sm-root
+    # isn't given. The bundled scripts/e3sm_env.py fallback has no fetch
+    # capability, though -- it still needs a real checkout, enforced below
+    # once we know which tier actually resolved.
+    if [[ -n "$E3SM_ROOT" && ! -f "$E3SM_ROOT/cime_config/machines/config_machines.xml" ]]; then
         die "--e3sm-root=$E3SM_ROOT is not an E3SM checkout (no cime_config/machines/config_machines.xml found)" 2
     fi
 
@@ -1032,6 +1045,9 @@ apply_e3sm_profile() {
     if helper="$(resolve_query_machine_env_tool)" && [[ -n "$helper" ]]; then
         helper_kind="query_machine_env"
     else
+        if [[ -z "$E3SM_ROOT" ]]; then
+            die "--profile=e3sm with no --e3sm-root=PATH/\$E3SM_ROOT requires the query_machine_env tier (it self-bootstraps E3SM's config); that tier is unavailable here (see warnings above -- needs git, python3 >= 3.9, and network, and must not be disabled via --skip-query-machine-env). Either pass --e3sm-root=PATH pointing at an E3SM checkout, or make the query_machine_env tier usable." 2
+        fi
         helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
         [[ -f "$helper" ]] || die "e3sm_env.py not found at $helper" 2
         helper_kind="e3sm_env.py"
@@ -1043,7 +1059,8 @@ apply_e3sm_profile() {
     # this machine + compiler), but only source the result for non-dry-run
     # invocations. Dry-run shouldn't pollute the calling shell's env, and
     # sourcing module loads on a host without the target's Lmod would fail.
-    local -a helper_args=(--e3sm-root="$E3SM_ROOT" --machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY")
+    local -a helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY")
+    [[ -n "$E3SM_ROOT" ]] && helper_args+=(--e3sm-root="$E3SM_ROOT")
     [[ "$helper_kind" == "query_machine_env" ]] && helper_args+=(--format=sh)
 
     local tmp_env
@@ -1095,7 +1112,11 @@ apply_e3sm_profile() {
             warn "      Use --profile=standalone for previewing on a dev box."
             warn "    * 'Unable to locate a modulefile' -- E3SM master may have"
             warn "      bumped a module version since your checkout. Try:"
-            warn "        cd $E3SM_ROOT && git log -5 -- cime_config/machines/config_machines.xml"
+            if [[ -n "$E3SM_ROOT" ]]; then
+                warn "        cd $E3SM_ROOT && git log -5 -- cime_config/machines/config_machines.xml"
+            else
+                warn "        (no --e3sm-root given; re-run with --e3sm-root=PATH to inspect history)"
+            fi
             warn "    * 'Lmod has detected the following error' -- inspect $tmp_env"
             warn "      and try the failing module load by hand."
             warn ""
