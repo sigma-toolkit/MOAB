@@ -101,13 +101,17 @@ done and only rebuilds what changed (see [Resume behavior](#resume-behavior)).
 
 | Variable | Required? | What for |
 |---|---|---|
-| `HDF5_ROOT` | yes | parallel HDF5 install root (passed to MOAB and TempestRemap) |
-| `NETCDF_C_PATH` | yes | NetCDF-C install root (passed to MOAB and TempestRemap) |
-| `PNETCDF_PATH` | yes | Parallel-NetCDF install root (passed to MOAB) |
-| `MPI_ROOT` | optional | MPI install root. If set, `$MPI_ROOT/bin/mpicc` etc. are preferred. If not set, the script falls back to PATH or, on Cray, `cc/CC/ftn`. |
+| `PNETCDF_PATH` | yes, unless `--serial-build` | Parallel-NetCDF install root (passed to MOAB) |
+| `HDF5_ROOT` | optional (paired) | HDF5 install root (passed to MOAB and TempestRemap). In the default (parallel) mode must be a parallel build; under `--serial-build` must be a serial build instead -- checked via `$HDF5_ROOT/lib/libhdf5.settings`. |
+| `NETCDF_C_PATH` | optional (paired) | NetCDF-C install root (passed to MOAB and TempestRemap). Requires `HDF5_ROOT` too. Checked via `nc-config --all` for NetCDF-4 support, and for parallel I/O support in the default mode (serial I/O under `--serial-build`), cross-checked against `HDF5_ROOT`. Aliases `NETCDF_PATH`/`NETCDF_DIR`/`NETCDF_ROOT`/`NETCDFROOT` are used as a fallback. |
+| `MPI_ROOT` | optional | MPI install root. If set, `$MPI_ROOT/bin/mpicc` etc. are preferred. If not set, the script falls back to PATH or, on Cray, `cc/CC/ftn`. Ignored (with a warning) under `--serial-build`. |
 
-The HDF5 / NetCDF / PNetCDF installs must already exist; this script does
-not build them.
+MOAB only strictly requires MPI + PNetCDF, unless `--serial-build` is given,
+in which case MPI/PNetCDF are skipped entirely and Zoltan (an MPI-based TPL)
+is not built -- only Eigen3 and TempestRemap are. If `HDF5_ROOT`/`NETCDF_C_PATH`
+are omitted, MOAB builds without HDF5/NetCDF-4 support and TempestRemap builds
+library-only (no I/O tools), still linkable from MOAB. The HDF5 / NetCDF /
+PNetCDF installs must already exist; this script does not build them.
 
 ---
 
@@ -341,6 +345,25 @@ module load PrgEnv-gnu cray-hdf5-parallel cray-netcdf-hdf5parallel cray-parallel
     --hdf5-root=$HDF5_ROOT \
     --netcdf-root=$NETCDF_C_PATH \
     --pnetcdf-root=$PNETCDF_PATH \
+    --prefix=$HOME/install/MOAB
+```
+
+### Serial build (no MPI, e.g. a laptop or a login node without MPI)
+
+```bash
+# No MPI wrappers, no PNetCDF, no MPI validation. Zoltan is skipped;
+# Eigen3 and TempestRemap still build (library-only TempestRemap if
+# --hdf5-root/--netcdf-root are also omitted).
+module load gcc/13.2.0
+
+/path/to/install-moab.sh --serial-build --prefix=$HOME/install/MOAB
+
+# HDF5/NetCDF-4 are still optional under --serial-build, but if given they
+# must be SERIAL builds (not parallel) -- the script validates this via
+# libhdf5.settings / nc-config --all and dies with a clear error otherwise.
+/path/to/install-moab.sh --serial-build \
+    --hdf5-root=$HDF5_ROOT_SERIAL \
+    --netcdf-root=$NETCDF_C_PATH_SERIAL \
     --prefix=$HOME/install/MOAB
 ```
 
@@ -754,10 +777,13 @@ $HOME/install/MOAB/                              PREFIX_PATH
 
 | Flag | Description |
 |---|---|
-| `--mpi-root=PATH` | MPI install root. If set, `$MPI_ROOT/bin/mpi*` is preferred, and `--with-mpi=$MPI_ROOT` is passed to MOAB. |
-| `--hdf5-root=PATH` | Required (or via `HDF5_ROOT`). |
-| `--netcdf-root=PATH` | Required (or via `NETCDF_C_PATH`). |
-| `--pnetcdf-root=PATH` | Required (or via `PNETCDF_PATH`). |
+| `--mpi-root=PATH` | MPI install root. If set, `$MPI_ROOT/bin/mpi*` is preferred, and `--with-mpi=$MPI_ROOT` is passed to MOAB. Ignored (with a warning) under `--serial-build`. |
+| `--pnetcdf-root=PATH` | Required (or via `PNETCDF_PATH`), unless `--serial-build`. Parallel-NetCDF install root. |
+| `--hdf5-root=PATH` | Optional, paired with `--netcdf-root` (or via `HDF5_ROOT`). Must be a parallel HDF5 build in the default mode, or a serial HDF5 build under `--serial-build`. |
+| `--netcdf-root=PATH` | Optional, requires `--hdf5-root` (or via `NETCDF_C_PATH`, with `NETCDF_PATH`/`NETCDF_DIR`/`NETCDF_ROOT`/`NETCDFROOT` as fallback aliases). Must support NetCDF-4 + parallel I/O in the default mode, or NetCDF-4 + serial I/O under `--serial-build`. If neither `--hdf5-root` nor `--netcdf-root` is given, MOAB builds without HDF5/NetCDF-4 and TempestRemap builds library-only. |
+| `--blaslapack-root=PATH` | BLAS/LAPACK install root for TempestRemap (or via `BLASLAPACK_ROOT`). Tries `PATH`, `PATH/lib`, `PATH/lib64`, `PATH/lib/intel64`, `PATH/lib/intel64_lin` for `libblas.a`/`liblapack.a` (or MKL / Cray-libsci equivalents). Use when the compiler doesn't supply BLAS/LAPACK automatically. Ignored if `--extra-tempestremap` already sets `--with-blas`/`--with-lapack`. |
+| `--cppflags=ARGS` | Extra `CPPFLAGS` appended to TempestRemap's configure (or via `TEMPESTREMAP_CPPFLAGS`), e.g. `-I` paths for a nonstandard BLAS/LAPACK header location. |
+| `--cxxflags=ARGS` | Extra `CXXFLAGS` appended to TempestRemap's configure (or via `TEMPESTREMAP_CXXFLAGS`). |
 
 ### Compiler overrides
 
@@ -801,6 +827,7 @@ $HOME/install/MOAB/                              PREFIX_PATH
 |---|---|---|
 | `--check` | off | Run `make check` (autotools) or `ctest` (CMake) after build |
 | `--skip-mpi-validation` | off | Skip the MPI compile-and-link sanity test (only if you can't compile on the host, e.g. a login node with no compiler license) |
+| `--serial-build` | off | Build without MPI: `PNETCDF_PATH`/`MPI_ROOT` are ignored (with a warning), Zoltan is skipped, and MPI validation is skipped. Eigen3 and TempestRemap still build. `HDF5_ROOT`/`NETCDF_C_PATH`, if given, must be serial builds instead of parallel ones. |
 | `--no-tail` | off | Suppress live tail of TPL build logs |
 | `--dry-run` | off | Print all planned commands and resume state, but do not execute |
 | `-h`, `--help` | — | Show help and exit |
@@ -823,10 +850,14 @@ flags override them.
 | `NO_SOURCE_UPDATE` | `--no-source-update` | `yes`/`no` |
 | `BUILD_SYSTEM` | `--build-system` | `autotools` / `cmake` |
 | `JOBS` | `--jobs` | |
-| `MPI_ROOT` | `--mpi-root` | Empty value (e.g. `--mpi-root=$MPI_ROOT` where the var is unset) is detected, warned about, and treated as unset. |
-| `HDF5_ROOT` | `--hdf5-root` | Required. |
-| `NETCDF_C_PATH` | `--netcdf-root` | Required. |
-| `PNETCDF_PATH` | `--pnetcdf-root` | Required. |
+| `MPI_ROOT` | `--mpi-root` | Empty value (e.g. `--mpi-root=$MPI_ROOT` where the var is unset) is detected, warned about, and treated as unset. Ignored (with a warning) under `--serial-build`. |
+| `PNETCDF_PATH` | `--pnetcdf-root` | Required, unless `--serial-build` (then ignored, with a warning, and Zoltan is skipped). |
+| `HDF5_ROOT` | `--hdf5-root` | Optional, paired with netcdf. Must be a parallel build in the default mode, or a serial build under `--serial-build`. |
+| `NETCDF_C_PATH` | `--netcdf-root` | Optional, requires `HDF5_ROOT`. Falls back to `NETCDF_PATH`/`NETCDF_DIR`/`NETCDF_ROOT`/`NETCDFROOT` if unset. Must support NetCDF-4 + parallel I/O in the default mode, or NetCDF-4 + serial I/O under `--serial-build`. |
+| `SERIAL_BUILD` | `--serial-build` | `yes`/`no`, default `no`. Builds without MPI: skips Zoltan and MPI validation, ignores `PNETCDF_PATH`/`MPI_ROOT`, and requires HDF5/NetCDF-C (if given) to be serial builds. |
+| `BLASLAPACK_ROOT` | `--blaslapack-root` | Optional. BLAS/LAPACK root for TempestRemap. |
+| `TEMPESTREMAP_CPPFLAGS` | `--cppflags` | Optional. Extra CPPFLAGS for TempestRemap's configure. |
+| `TEMPESTREMAP_CXXFLAGS` | `--cxxflags` | Optional. Extra CXXFLAGS for TempestRemap's configure. |
 | `CC`, `CXX`, `FC`, `F77` | `--cc/--cxx/--fc/--f77` | **Env-set values are HINTS only** — overridden by MPI wrappers from MPI_ROOT or PATH. Use `--cc=…` for a binding override. |
 | `ENABLE_DEBUG` | `--no-debug` | `yes`/`no`, default `yes` |
 | `ENABLE_OPTIMIZE` | `--no-optimize` | `yes`/`no`, default `yes` |

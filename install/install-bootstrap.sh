@@ -17,8 +17,18 @@
 #
 #     curl -fsSLo install-bootstrap.sh \
 #         https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh
+#
+#     # Minimal: MPI + PNetCDF only (HDF5/NetCDF-4 are optional; TempestRemap
+#     # builds library-only without them, still linkable from MOAB)
+#     bash install-bootstrap.sh --machine=auto --pnetcdf-root=$PNETCDF_PATH
+#
+#     # Full: adds parallel HDF5 + NetCDF-4 (--netcdf-root requires --hdf5-root)
 #     bash install-bootstrap.sh --machine=auto --hdf5-root=$HDF5_ROOT \
 #         --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
+#
+#     # Serial (no MPI): skips PNetCDF/Zoltan; HDF5/NetCDF-4 (if given) must
+#     # be serial builds, not parallel
+#     bash install-bootstrap.sh --machine=auto --serial-build
 #
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
 # survive the pipe naturally) OR env vars. Flags take precedence over env.
