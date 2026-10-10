@@ -1667,6 +1667,122 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_gnomonic
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS mbtempest_remap_ne30_rll90_gnomonic)
 
+# --- Gnomonic coverage in parallel -------------------------------------------
+#
+# The gnomonic path used to be exercised only by the serial test above, yet it is what the
+# E3SM MOAB coupler uses for every map that asks for no source ghost layers. Coverage-set
+# membership is a parallel-only concept -- the per-rank boxes, and the margin applied to
+# them, do not exist on one rank -- so a serial test cannot see a defect in it. A margin
+# widening that also loosened the per-pair intersection filter therefore reached production
+# unnoticed and admitted source cells belonging to other gnomonic panels.
+#
+# The partitions from Category 2 are reused: partitioning does not depend on --gnomonic.
+add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_gnomonic_np2
+  NPROCS 2
+  ARGS -t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap
+       -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH
+       -f map_ne30_rll90_gnomonic_np2.nc
+  LABELS "mbtempest_remap;mbtempest_options"
+  DEPENDS "mbtempest_partition_ne30_rll90_np2")
+
+add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_gnomonic_np4
+  NPROCS 4
+  ARGS -t 5 -l ne30_inferred4_ne30_rll90.h5m -l rll90_part4_ne30_rll90.h5m -w --checkmap
+       -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH
+       -f map_ne30_rll90_gnomonic_np4.nc
+  LABELS "mbtempest_remap;mbtempest_options"
+  DEPENDS "mbtempest_partition_ne30_rll90_np4")
+
+add_map_compare_test(CHECK_FIELDS
+  NAME mbtempest_compare_ne30_rll90_gnomonic_serial_vs_np2
+  MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic.nc
+  MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic_np2.nc
+  TOL 0.0
+  LABELS "mbtempest_parallel;mbtempest_options"
+  DEPENDS "mbtempest_remap_ne30_rll90_gnomonic;mbtempest_remap_ne30_rll90_gnomonic_np2")
+
+add_map_compare_test(CHECK_FIELDS
+  NAME mbtempest_compare_ne30_rll90_gnomonic_serial_vs_np4
+  MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic.nc
+  MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic_np4.nc
+  TOL 0.0
+  LABELS "mbtempest_parallel;mbtempest_options"
+  DEPENDS "mbtempest_remap_ne30_rll90_gnomonic;mbtempest_remap_ne30_rll90_gnomonic_np4")
+
+# --- High-rank case, sized to the machine ------------------------------------
+#
+# Two and four ranks are too coarse for partition-dependent geometry: such a defect only
+# shows when a partition cut actually slices through a chain of intersection nodes, and with
+# one or three cuts it usually does not. The failures that drove this work needed tens of
+# ranks. Take whatever the machine offers rather than hard-coding a count, with a floor
+# (below 8 there is nothing here that np4 does not already cover) and a ceiling (beyond 16
+# the rll90 partitions get too small to be meaningful, and CI time suffers).
+set(MBT_MAXPROCS 8)
+if(DEFINED MPIEXEC_MAX_NUMPROCS AND MPIEXEC_MAX_NUMPROCS GREATER ${MBT_MAXPROCS})
+  set(MBT_MAXPROCS ${MPIEXEC_MAX_NUMPROCS})
+endif()
+if(MBT_MAXPROCS GREATER 16)
+  set(MBT_MAXPROCS 16)
+endif()
+
+if(DEFINED MPIEXEC_MAX_NUMPROCS AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL ${MBT_MAXPROCS})
+  message(STATUS "mbtempest regression: high-rank coverage tests at ${MBT_MAXPROCS} ranks")
+
+  add_partition_test(NAME mbtempest_partition_ne30_rll90_npmax
+    NPROCS ${MBT_MAXPROCS}
+    TARGET rll90.h5m SOURCE ne30.h5m
+    OUTPUT_TARGET rll90_partmax_ne30_rll90.h5m
+    LABELS "mbtempest_remap"
+    OUTPUT_INFERRED ne30_inferredmax_ne30_rll90.h5m)
+
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_gnomonic_npmax
+    NPROCS ${MBT_MAXPROCS}
+    ARGS -t 5 -l ne30_inferredmax_ne30_rll90.h5m -l rll90_partmax_ne30_rll90.h5m -w --checkmap
+         -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH
+         -f map_ne30_rll90_gnomonic_npmax.nc
+    LABELS "mbtempest_remap;mbtempest_options"
+    DEPENDS "mbtempest_partition_ne30_rll90_npmax")
+
+  # 3D coverage at the same rank count, so a failure can be pinned on the coverage method
+  # rather than merely on the higher rank count.
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_box3d_npmax
+    NPROCS ${MBT_MAXPROCS}
+    ARGS -t 5 -l ne30_inferredmax_ne30_rll90.h5m -l rll90_partmax_ne30_rll90.h5m -w --checkmap
+         -m fv -m fv -o 1 -o 1 --verify --var SH
+         -f map_ne30_rll90_box3d_npmax.nc
+    LABELS "mbtempest_remap;mbtempest_options"
+    DEPENDS "mbtempest_partition_ne30_rll90_npmax")
+
+  add_map_compare_test(CHECK_FIELDS
+    NAME mbtempest_compare_ne30_rll90_gnomonic_serial_vs_npmax
+    MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic.nc
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic_npmax.nc
+    TOL 0.0
+    LABELS "mbtempest_parallel;mbtempest_options"
+    DEPENDS "mbtempest_remap_ne30_rll90_gnomonic;mbtempest_remap_ne30_rll90_gnomonic_npmax")
+
+  # The PEM analogue, and the sharpest of the set: the same map built on two different
+  # non-trivial decompositions. A gold-file comparison at a fixed rank count cannot detect
+  # a map that depends on the rank count; only comparing two decompositions can.
+  add_map_compare_test(CHECK_FIELDS
+    NAME mbtempest_compare_ne30_rll90_gnomonic_np2_vs_npmax
+    MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic_np2.nc
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic_npmax.nc
+    TOL 0.0
+    LABELS "mbtempest_parallel;mbtempest_options"
+    DEPENDS "mbtempest_remap_ne30_rll90_gnomonic_np2;mbtempest_remap_ne30_rll90_gnomonic_npmax")
+
+  # The two coverage methods migrate different source cells, but must build the same map:
+  # coverage decides what a rank can see, never what the weights are.
+  add_map_compare_test(CHECK_FIELDS
+    NAME mbtempest_compare_ne30_rll90_gnomonic_vs_box3d_npmax
+    MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_gnomonic_npmax.nc
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_box3d_npmax.nc
+    TOL 0.0
+    LABELS "mbtempest_parallel;mbtempest_options"
+    DEPENDS "mbtempest_remap_ne30_rll90_gnomonic_npmax;mbtempest_remap_ne30_rll90_box3d_npmax")
+endif()
+
 # Advancing front algorithm
 add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_advfront
   ARGS -t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --advfront
