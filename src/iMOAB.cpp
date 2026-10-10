@@ -6686,7 +6686,10 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     if( rval != moab::MB_SUCCESS ) return moab::MB_TAG_NOT_FOUND;
 
     std::vector< double > srcVals( covSrcEnts.size() * srcNDof * srcNDof, 0.0 );
-    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts.data(), covSrcEnts.size(), srcVals.data() ) );
+    // An empty (handles, count) pair is MOAB's whole-mesh tag convention and would write through
+    // a null srcVals.data(); a rank with no coverage simply has no bounds to derive.
+    if( covSrcEnts.size() )
+        MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts.data(), covSrcEnts.size(), srcVals.data() ) );
 
     // Get or create lower/upper bound tags on target entities
     size_t nTargetDofs = tgtEnts.size() * tgtNDof * tgtNDof;
@@ -6741,10 +6744,13 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     }
 
     // Write bounds to tags
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts.data(), tgtEnts.size(), loBound.data() ),
-                    "Failed to set lower bound tag data on target entities" );
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts.data(), tgtEnts.size(), hiBound.data() ),
-                    "Failed to set upper bound tag data on target entities" );
+    if( tgtEnts.size() )
+    {
+        MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts.data(), tgtEnts.size(), loBound.data() ),
+                        "Failed to set lower bound tag data on target entities" );
+        MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts.data(), tgtEnts.size(), hiBound.data() ),
+                        "Failed to set upper bound tag data on target entities" );
+    }
 
     return moab::MB_SUCCESS;
 }

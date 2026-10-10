@@ -34,6 +34,7 @@
 #include "moab/MeshTopoUtil.hpp"
 
 #include <fstream>
+#include <iostream>
 #include <cmath>
 #include <limits>
 #include <cstdlib>
@@ -450,8 +451,15 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         col_gdofmap.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, UINT_MAX );
         col_dtoc_dofmap.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, -1 );
         src_soln_gdofs.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, covSrcOrdered.data(), covSrcOrdered.size(),
-                                               &src_soln_gdofs[0] ) );
+        // A rank can legitimately own nothing in a context (e.g. a target partition whose cells
+        // have no source coverage at all). An empty std::vector's data() is nullptr, and the
+        // (handles, count) overload of tag_get_data reads (nullptr, 0) as MOAB's "whole-mesh tag"
+        // convention (Core.cpp CHECK_MESH_NULL): it substitutes one root entity, sets the count to
+        // 1, and writes through an equally-null output buffer -- a null-pointer write. The Range
+        // overload this code used to call simply iterated zero times. Skip the call instead.
+        if( covSrcOrdered.size() )
+            MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, covSrcOrdered.data(), covSrcOrdered.size(),
+                                                   src_soln_gdofs.data() ) );
     }
 
     m_nTotDofs_SrcCov = 0;
@@ -520,8 +528,9 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         srccol_gdofmap.resize( m_remapper->m_source_entities.size() * srcTagSize, UINT_MAX );
         srccol_dtoc_dofmap.resize( m_remapper->m_source_entities.size() * srcTagSize, -1 );
         locsrc_soln_gdofs.resize( m_remapper->m_source_entities.size() * srcTagSize, -1 );
-        MB_CHK_ERR(
-            m_interface->tag_get_data( m_dofTagSrc, srcOrdered.data(), srcOrdered.size(), &locsrc_soln_gdofs[0] ) );
+        if( srcOrdered.size() )
+            MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, srcOrdered.data(), srcOrdered.size(),
+                                                   locsrc_soln_gdofs.data() ) );
     }
 
     // Now compute the mapping and store it for the original source mesh
@@ -587,8 +596,9 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         row_gdofmap.resize( m_remapper->m_target_entities.size() * tgtTagSize, UINT_MAX );
         row_dtoc_dofmap.resize( m_remapper->m_target_entities.size() * tgtTagSize, -1 );
         tgt_soln_gdofs.resize( m_remapper->m_target_entities.size() * tgtTagSize, -1 );
-        MB_CHK_ERR(
-            m_interface->tag_get_data( m_dofTagDest, tgtOrdered.data(), tgtOrdered.size(), &tgt_soln_gdofs[0] ) );
+        if( tgtOrdered.size() )
+            MB_CHK_ERR( m_interface->tag_get_data( m_dofTagDest, tgtOrdered.data(), tgtOrdered.size(),
+                                                   tgt_soln_gdofs.data() ) );
     }
 
     // Now compute the mapping and store it for the target mesh
@@ -994,10 +1004,12 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Calculate Input Mesh Face areas
             if( is_root ) dbgprint.printf( 0, "Calculating input mesh Face areas\n" );
             local_areas[0] = m_meshInput->CalculateFaceAreas( mapOptions.fSourceConcave );
-            // Set source element areas as tag on the source mesh
-            MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_source_ordered.handles.data(),
-                                                   m_remapper->m_source_ordered.handles.size(),
-                                                   m_meshInput->vecFaceArea ) );
+            // Set source element areas as tag on the source mesh (skip when this rank owns no
+            // source faces: see the CHECK_MESH_NULL note in SetDOFmapAssociation)
+            if( m_remapper->m_source_ordered.handles.size() )
+                MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_source_ordered.handles.data(),
+                                                       m_remapper->m_source_ordered.handles.size(),
+                                                       m_meshInput->vecFaceArea ) );
 
             // Update coverage source mesh areas as well.
             m_meshInputCov->CalculateFaceAreas( mapOptions.fSourceConcave );
@@ -1009,9 +1021,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             if( is_root ) dbgprint.printf( 0, "Calculating output mesh Face areas\n" );
             local_areas[1] = m_meshOutput->CalculateFaceAreas( mapOptions.fTargetConcave );
             // Set target element areas as tag on the target mesh
-            MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_target_ordered.handles.data(),
-                                                   m_remapper->m_target_ordered.handles.size(),
-                                                   m_meshOutput->vecFaceArea ) );
+            if( m_remapper->m_target_ordered.handles.size() )
+                MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_target_ordered.handles.data(),
+                                                       m_remapper->m_target_ordered.handles.size(),
+                                                       m_meshOutput->vecFaceArea ) );
         }
 
         if( !m_bPointCloud )
@@ -2112,6 +2125,51 @@ void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unorde
     }
 }
 
+// A rank can reach an apply with nothing in a context, and the two cases mean very different
+// things.
+//
+// An empty COVERING SOURCE list is legitimate when this rank's target rows need no source values
+// at all. That happens with masked maps: in an ocean->atmosphere map roughly a third of the
+// atmosphere cells have no source column anywhere in the map, so a spatially contiguous partition
+// that lands entirely over a continent covers no source cells. Such a rank has an empty local
+// weight matrix and its target cells correctly keep the default projection value.
+//
+// An empty TARGET list means the decomposition handed this rank no rows, which a partitioner
+// should not do for a nonempty mesh.
+//
+// Either way, what must never happen is an empty list paired with a nonempty local weight matrix:
+// that says we are about to project from source values we never read, which would silently emit
+// zeros instead of crashing. Fail loudly there, and note the benign case once per rank per map.
+moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEnts,
+                                                                size_t nTgtEnts,
+                                                                const char* caller )
+{
+    if( nCovSrcEnts && nTgtEnts ) return moab::MB_SUCCESS;
+
+    const long nnz = (long)m_weightMatrix.nonZeros();
+
+    if( nnz > 0 )
+        MB_SET_ERR( moab::MB_FAILURE,
+                    caller << ": rank " << rank << " holds " << nnz << " local weight-matrix entries but owns "
+                           << nCovSrcEnts << " covering source elements and " << nTgtEnts
+                           << " target elements. The weight matrix needs source values this rank never received, "
+                              "so the coverage mesh or its communication graph is wrong." );
+
+    if( !m_warnedEmptyApply )
+    {
+        m_warnedEmptyApply = true;
+        // Print the local matrix shape alongside the counts: an all-land partition of a masked
+        // map shows up as "<n> target x 0 source, 0 entries", i.e. the map itself emits no row
+        // for any cell this rank owns, which is the evidence that receiving nothing is correct.
+        std::cerr << "[MOAB] " << caller << ": rank " << rank << " owns " << nTgtEnts << " target and "
+                  << nCovSrcEnts << " covering source elements; local weight matrix is " << m_weightMatrix.rows()
+                  << "x" << m_weightMatrix.cols() << " with " << nnz
+                  << " entries, so this map projects nothing onto this rank." << std::endl;
+    }
+
+    return moab::MB_SUCCESS;
+}
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       moab::Tag tgtSolutionTag,
                                                       bool transpose,
@@ -2169,9 +2227,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
         tents = tgtEnts;
     }
 
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeights" ) );
+
     // The tag data is np*np*n_el_src
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
-                    "Getting local tag data failed" );
+    if( sents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
+                        "Getting local tag data failed" );
 
     // Compute the application of weights on the suorce solution data and store it in the
     // destination solution vector data Optionally, can also perform the transpose application of
@@ -2180,8 +2241,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                     "Applying remap operator onto source vector data failed" );
 
     // The tag data is np*np*n_el_dest
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                    "Setting target tag data failed" );
+    if( tents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting target tag data failed" );
 
     if( caasType != CAAS_NONE )
     {
@@ -2214,8 +2276,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
             mismatch = dMassDiffPostGlobal;
 
             // The tag data is np*np*n_el_dest
-            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                            "Setting local tag data failed" );
+            if( tents.size() )
+                MB_CHK_SET_ERR(
+                    m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                    "Setting local tag data failed" );
         }
     }
 
@@ -2277,17 +2341,21 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         tents = tgtEnts;
     }
 
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeightsWithDualMap" ) );
+
     // Read source tag data from coverage mesh
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
-                    "Getting source tag data failed" );
+    if( sents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
+                        "Getting source tag data failed" );
 
     // Apply high-order projection only (no CAAS — bounds come from the low-order map)
     MB_CHK_SET_ERR( this->ApplyWeights( solSTagVals, solTTagVals, false ),
                     "High-order projection failed" );
 
     // Write initial projection to target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                    "Setting target tag data failed" );
+    if( tents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting target tag data failed" );
 
     if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
 
@@ -2469,7 +2537,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // to per-DOF values here; bail to the constant-1 fallback rather
             // than guess.
             srcNorm8wt.resize( sents.size(), 0.0 );
-            moab::ErrorCode rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), srcNorm8wt.data() );
+            // Nothing to read when this rank has no coverage; an empty (handles, count) pair
+            // would be taken for a whole-mesh tag request (see CheckEmptyApplyContext).
+            moab::ErrorCode rvalD = MB_SUCCESS;
+            if( sents.size() )
+                rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), srcNorm8wt.data() );
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
             {
                 hasNorm8wt = true;
@@ -2980,8 +3052,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Store result back to the target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                    "Setting target tag data failed" );
+    if( tents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting target tag data failed" );
 
     return moab::MB_SUCCESS;
 }
@@ -3218,7 +3291,7 @@ moab::ErrorCode sample_analytic_on_mesh( moab::Interface* mbi,
                 }
 
         // Set the tag data
-        MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVarMB[0] ) );
+        if( entities.size() ) MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVarMB[0] ) );
     }
     else
     {
@@ -3286,7 +3359,8 @@ moab::ErrorCode sample_analytic_on_mesh( moab::Interface* mbi,
                     dVar[i] += dTotalSample / trmesh->vecFaceArea[i];
                 }
             }
-            MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
+            if( entities.size() )
+                MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
         else /* discMethod == DiscretizationType_PCLOUD */
         {
@@ -3314,7 +3388,8 @@ moab::ErrorCode sample_analytic_on_mesh( moab::Interface* mbi,
                 dVar[j]        = dSample;
             }
 
-            MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
+            if( entities.size() )
+                MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
     }
 
@@ -3460,9 +3535,12 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
     const int ntotsize = entities.size() * discOrder * discOrder;
     std::vector< double > exactSolution( ntotsize, 0.0 ), projSolution( ntotsize, 0.0 );
     MB_CHK_ERR( m_interface->tag_get_name( exactTag, exactTagName ) );
-    MB_CHK_ERR( m_interface->tag_get_data( exactTag, entities.data(), entities.size(), &exactSolution[0] ) );
     MB_CHK_ERR( m_interface->tag_get_name( approxTag, projTagName ) );
-    MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities.data(), entities.size(), &projSolution[0] ) );
+    if( entities.size() )
+    {
+        MB_CHK_ERR( m_interface->tag_get_data( exactTag, entities.data(), entities.size(), &exactSolution[0] ) );
+        MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities.data(), entities.size(), &projSolution[0] ) );
+    }
 
     const auto& ovents = m_remapper->m_overlap_entities;
     const int nodesPerFace = discOrder * discOrder;

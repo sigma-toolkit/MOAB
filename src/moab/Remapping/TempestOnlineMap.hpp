@@ -802,6 +802,17 @@ class TempestOnlineMap : public OfflineMap
 
     bool is_parallel, is_root;
     int rank, size;
+
+    /// <summary>
+    ///     Validate an apply-time context in which this rank owns no coverage source elements
+    ///     and/or no target elements, before any tag I/O is attempted on the empty list.
+    ///     Returns MB_FAILURE (with a diagnostic) when the emptiness is provably inconsistent
+    ///     with the local weight matrix, and MB_SUCCESS when there is genuinely nothing to do.
+    /// </summary>
+    moab::ErrorCode CheckEmptyApplyContext( size_t nCovSrcEnts, size_t nTgtEnts, const char* caller );
+
+    /// Limits the empty-partition notice to one line per rank per map instance.
+    bool m_warnedEmptyApply = false;
 };
 #ifdef __NVCOMPILER
 #pragma diag_default partial_override
