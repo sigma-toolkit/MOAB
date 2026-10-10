@@ -3041,12 +3041,25 @@ ErrCode iMOAB_ResolveSharedEntities( iMOAB_AppID pid, int* num_verts, int* marke
     EntityHandle cset = data.file_set;
     int dum_id        = 0;
     ErrorCode rval;
-    if( data.primary_elems.empty() )
-    {
-        // skip actual resolve, assume vertices are distributed already ,
-        // no need to share them
-    }
-    else
+    // ParallelComm::resolve_shared_ents is collective -- it reaches MPI_Comm_dup through the
+    // crystal router, and its own implementation notes "Must call even if we don't have any
+    // entities, to make sure collective comm'n works". Deciding to skip it from a purely LOCAL
+    // test (does this rank own elements?) turns the collective into a partial one: every rank
+    // that does own elements then blocks forever in MPI_Comm_dup waiting for the ranks that
+    // returned early. That is reachable whenever a decomposition leaves some ranks empty -- e.g.
+    // an X-compset dead model on f45, where the 46 latitude rows are spread over the first 46 of
+    // 64 tasks and the remaining 18 own nothing.
+    //
+    // Make the decision collective instead of dropping the skip entirely: if no rank anywhere
+    // owns elements (a pure point-cloud app) keep the old behaviour of leaving the vertices
+    // alone, since resolving them would change the mesh. Otherwise every rank participates.
+    int local_has_elems  = ( data.primary_elems.empty() ? 0 : 1 );
+    int global_has_elems = local_has_elems;
+#ifdef MOAB_HAVE_MPI
+    if( pco ) MPI_Allreduce( &local_has_elems, &global_has_elems, 1, MPI_INT, MPI_MAX, pco->comm() );
+#endif
+
+    if( global_has_elems )
     {
         // create an integer tag for resolving ; maybe it can be a long tag in the future
         // (more than 2 B vertices;)
@@ -3060,7 +3073,11 @@ ErrCode iMOAB_ResolveSharedEntities( iMOAB_AppID pid, int* num_verts, int* marke
             return moab::MB_FAILURE;
         }  // we are not setting the size
 
-        MB_CHK_ERR( context.MBI->tag_set_data( stag, data.local_verts, (void*)marker ) );  // assumes integer tag
+        // Only mark what this rank actually has; a rank with no elements still has to take part
+        // in the resolve below.
+        if( local_has_elems )
+            MB_CHK_ERR(
+                context.MBI->tag_set_data( stag, data.local_verts, (void*)marker ) );  // assumes integer tag
 
         MB_CHK_ERR( pco->resolve_shared_ents( cset, -1, -1, &stag ) );
 
