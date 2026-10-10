@@ -1117,8 +1117,20 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                     if( nov && spTag ) m_interface->tag_get_data( spTag, ovH.data(), nov, sp.data() );
                     if( nov && tpTag ) m_interface->tag_get_data( tpTag, ovH.data(), nov, tp.data() );
 
-                    std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
+                    // One file per rank PER MAP. A coupled run builds several maps in the same
+                    // process, and a bare "<file>.<rank>" name meant each one truncated the
+                    // previous, so only the last map survived -- useless when the map under
+                    // investigation is not the last one. The sequence number is the index of the
+                    // GenerateRemappingWeights call, which every rank reaches in the same order,
+                    // so file <file>.<seq>.<rank> holds the same map on every rank.
+                    static int s_dumpSeq = 0;
+                    const int dumpSeq    = s_dumpSeq++;
+                    std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( dumpSeq ) + "." +
+                                       std::to_string( rank ) );
                     ofs.precision( 17 );
+                    // Header: which map this is, so the files are self-identifying.
+                    ofs << "# seq " << dumpSeq << " rank " << rank << " npieces " << nov << " srcents "
+                        << m_meshInputCov->faces.size() << " tgtents " << m_meshOutput->faces.size() << "\n";
                     for( size_t i = 0; i < nov; i++ )
                     {
                         ofs << sp[i] << " " << tp[i] << " " << ( m_meshOverlap->vecTargetFaceIx[i] < 0 ? 1 : 0 )
