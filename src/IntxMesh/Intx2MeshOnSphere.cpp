@@ -1196,6 +1196,15 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
     // it silently drops source cells that truly overlap a target cell near a partition boundary.
     // Always thicken by at least one cell diagonal; nb_ghost_layers only adds further margin on
     // top for methods (bilinear/delaunay/invdist) that also need literal neighbour layers.
+    //
+    // The thickening goes into coverage_box_error, NOT box_error. These used to be the same
+    // variable, and widening it here also widened the per-pair test in
+    // computeIntersectionBetweenTgtAndSrc, which is a correctness filter rather than a margin.
+    // Once that test admits a pair, the panel check right below it (plane != planeb) is skipped
+    // and the source cell is projected onto the target's gnomonic plane. A cell diagonal of
+    // slack on a unit sphere is tens of degrees, so cells from a different -- even an opposing
+    // -- panel were admitted, projected to meaningless 2D polygons, and reported intersection
+    // points nowhere near the target cell. findNodes then failed with "can't find nodes".
     {
         double diagonal;
         MB_CHK_SET_ERR( IntxUtils::max_diagonal( mb, meshCells, max_edges_1, diagonal ), "can't get max diagonal" );
@@ -1206,10 +1215,11 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         const int effective_layers = std::max( nb_ghost_layers, 1 );
         double extra_thickness     = global_diag * effective_layers;
         if( gnomonic ) extra_thickness *= sqrt( 3. );
-        box_error += extra_thickness;  //
+        coverage_box_error = box_error + extra_thickness;
         if( !my_rank )
             std::cout << "ghost_layers:" << nb_ghost_layers << " max diagonal:" << global_diag
-                      << " extra thickness:" << extra_thickness << " box_error:" << box_error << "\n";
+                      << " extra thickness:" << extra_thickness << " box_error:" << box_error
+                      << " coverage_box_error:" << coverage_box_error << "\n";
     }
     for( Range::iterator eit = meshCells.begin(); eit != meshCells.end(); ++eit )
     {
@@ -1276,9 +1286,10 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
                     double procMin2 = allBoxes[24 * p + 4 * ( pl - 1 ) + 1];
                     double procMax1 = allBoxes[24 * p + 4 * ( pl - 1 ) + 2];
                     double procMax2 = allBoxes[24 * p + 4 * ( pl - 1 ) + 3];
-                    // test overlap of 2d boxes
-                    if( procMin1 > qmax[0] + box_error || procMin2 > qmax[1] + box_error ) continue;  //
-                    if( qmin[0] > procMax1 + box_error || qmin[1] > procMax2 + box_error ) continue;
+                    // test overlap of 2d boxes (coverage membership: use the generous margin)
+                    const double cbe = coverage_box_tol();
+                    if( procMin1 > qmax[0] + cbe || procMin2 > qmax[1] + cbe ) continue;  //
+                    if( qmin[0] > procMax1 + cbe || qmin[1] > procMax2 + cbe ) continue;
                     // good to be inserted
                     Rto[p].insert( q );
                 }
@@ -1292,7 +1303,7 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
                 bool insert = false;
                 for( int i = 0; i < num_nodes; i++ )
                 {
-                    if( box.contains_point( &elco[3 * i], box_error ) )
+                    if( box.contains_point( &elco[3 * i], coverage_box_tol() ) )
                     {
                         insert = true;
                         break;
