@@ -93,21 +93,42 @@ class Remapper
 #endif
         MB_CHK_ERR( m_interface->load_file( filename.c_str(), &meshset, opts.c_str() ) );
 
-        Tag rectilinearTag;
-        ErrorCode rval = m_interface->tag_get_handle( "ClimateMetadata", rectilinearTag );
+        // Pick up the structured-grid description, if the file we just read had one. The
+        // readers store it on the file set (NCHelperScrip) or on the mesh set they create
+        // (mbconvert), never on the root set -- so ask the set this file went into, and then
+        // any set it contains. Fetching it from the root set instead, as this used to, found
+        // only the tag's default value, which belonged to whichever file created the tag: a
+        // SCRIP grid read before an unstructured h5m mesh made the h5m mesh look like a rank-2
+        // structured grid, and the resulting map claimed rank 2 for both source and target.
+        //
+        // metadata is left untouched when the file has no such description, which is how the
+        // caller tells an unstructured mesh from a structured one.
+        metadata.clear();
 
-        if( rval != MB_FAILURE && rval != MB_TAG_NOT_FOUND && rval != MB_ALREADY_ALLOCATED &&
-            rectilinearTag != nullptr )
+        Tag rectilinearTag = nullptr;
+        if( MB_SUCCESS != m_interface->tag_get_handle( "ClimateMetadata", rectilinearTag ) ||
+            rectilinearTag == nullptr )
+            return MB_SUCCESS;  // no SCRIP-style file has been read at all
+
+        int dimSizes[3] = { 0, 0, 0 };
+        if( MB_SUCCESS != m_interface->tag_get_data( rectilinearTag, &meshset, 1, dimSizes ) )
         {
-            int dimSizes[3];
-            EntityHandle rootset = 0;
-            rval                 = m_interface->tag_get_data( rectilinearTag, &rootset, 1,
-                                                              dimSizes );  // MB_CHK_SET_ERR( rval, "Error geting tag data" );
-            metadata.clear();
-            metadata.push_back( dimSizes[0] );
-            metadata.push_back( dimSizes[1] );
-            metadata.push_back( dimSizes[2] );
+            // mbconvert tags a set it creates inside the file set rather than the file set
+            // itself, so look one level in before concluding the mesh is unstructured.
+            Range taggedSets;
+            if( MB_SUCCESS != m_interface->get_entities_by_type_and_tag( meshset, MBENTITYSET, &rectilinearTag,
+                                                                         nullptr, 1, taggedSets ) ||
+                taggedSets.empty() )
+                return MB_SUCCESS;
+
+            EntityHandle tagged = taggedSets.front();
+            if( MB_SUCCESS != m_interface->tag_get_data( rectilinearTag, &tagged, 1, dimSizes ) )
+                return MB_SUCCESS;
         }
+
+        metadata.push_back( dimSizes[0] );
+        metadata.push_back( dimSizes[1] );
+        metadata.push_back( dimSizes[2] );
 
         return MB_SUCCESS;
     }

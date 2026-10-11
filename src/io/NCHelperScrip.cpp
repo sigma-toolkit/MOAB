@@ -277,8 +277,15 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
         vecDimSizes[0] = ( grid_rank == 2 ? 1 /* moab::TempestRemapper::RLL */ : 0 /* moab::TempestRemapper::CS */ );
         vecDimSizes[1] = grid_size;  // number of elements
         vecDimSizes[2] = grid_size;  // number of elements
-        rval           = mbImpl->tag_get_handle( "ClimateMetadata", 3, MB_TYPE_INTEGER, rectilinearTag,
-                                                 MB_TAG_SPARSE | MB_TAG_CREAT, vecDimSizes.data() );
+        // Deliberately created without a default value. It used to default to vecDimSizes,
+        // which made every entity that had never been tagged -- the root set, and the file set
+        // of any mesh loaded afterwards -- answer with *this* file's numbers. Reading a SCRIP
+        // grid and then an unstructured h5m mesh into one instance therefore left the h5m mesh
+        // looking like a rank-2 structured grid, and the map written from the pair claimed
+        // rank 2 on both sides. With no default an untagged set reports MB_TAG_NOT_FOUND,
+        // which is the honest answer and what TempestRemapper::LoadNativeMesh now relies on.
+        rval = mbImpl->tag_get_handle( "ClimateMetadata", 3, MB_TYPE_INTEGER, rectilinearTag,
+                                       MB_TAG_SPARSE | MB_TAG_CREAT );
         if( MB_ALREADY_ALLOCATED != rval && MB_SUCCESS != rval )
             MB_CHK_SET_ERR( rval, "can't create rectilinear sizes tag" );
 

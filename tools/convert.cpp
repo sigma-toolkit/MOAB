@@ -558,8 +558,12 @@ int main( int argc, char* argv[] )
                 // Tag data contains: guessed mesh type,     mesh size1,     mesh size 2
                 //          Example:  CS(0)/ICO(1)/ICOD(2),  num_elements,   num_nodes
                 //                 :       RLL(3),           num_lat,        num_lon
+                // No default value: the value belongs to the set tagged below, and a default
+                // would make every untagged entity answer for this file instead of reporting
+                // that it has no climate metadata of its own. See NCHelperScrip for the
+                // misread that caused.
                 result = gMB->tag_get_handle( "ClimateMetadata", 3, MB_TYPE_INTEGER, rectilinearTag,
-                                              MB_TAG_SPARSE | MB_TAG_CREAT, vecDimSizes.data() );
+                                              MB_TAG_SPARSE | MB_TAG_CREAT );
                 MB_CHK_SET_ERR( result, "can't create rectilinear sizes tag" );
 
                 if( attRectilinear != nullptr )

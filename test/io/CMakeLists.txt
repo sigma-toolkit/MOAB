@@ -18,6 +18,9 @@ if( MOAB_HAVE_NETCDF )
   # Seam/pole vertex exactness for SCRIP input; also meaningful under mpiexec, where it
   # catches a vertex whose coordinates depend on which side of a seam the rank owns.
   set( TESTS ${TESTS} scrip_seam_test.cpp )
+  # ClimateMetadata must describe only the file it came from, so a structured SCRIP grid
+  # read before an unstructured h5m mesh cannot make the latter look rank-2.
+  set( TESTS ${TESTS} scrip_metadata_test.cpp )
 endif()
 
 if(MOAB_HAVE_CCMIO)
