@@ -1,12 +1,12 @@
 /**
- * Vertices that a SCRIP file places on a meridian seam or a pole must come out of the reader
- * with exactly the coordinates the geometry demands, not with the residue of sin(pi).
+ * Vertices that a climate grid file places on a meridian seam or a pole must come out of the
+ * reader with exactly the coordinates the geometry demands, not with the residue of sin(pi).
  *
- * A SCRIP file stores cell corners per cell, so a single geometric vertex is written once per
- * adjacent cell -- and the conventions for a seam are not unique. SCRIPgrid_2x2 uses
- * longitudes in [0,360], writing the Greenwich vertex as 0 in the cells east of it and as 360
- * in the cells west of it; SCRIPgrid_0.5x0.5 uses [-180,180] and writes the dateline vertex
- * as +180 on one side and -180 on the other. Both are legal.
+ * SCRIP and CESM domain files both store cell corners per cell, so a single geometric vertex is
+ * written once per adjacent cell -- and the conventions for a seam are not unique.
+ * SCRIPgrid_2x2 uses longitudes in [0,360], writing the Greenwich vertex as 0 in the cells east
+ * of it and as 360 in the cells west of it; SCRIPgrid_0.5x0.5 uses [-180,180] and writes the
+ * dateline vertex as +180 on one side and -180 on the other. Both are legal.
  *
  * Converted naively, those spellings disagree: sin(0) is 0 but sin(2*pi) is -2.449e-16, and
  * sin(pi) is +1.225e-16. The copies then differ by ~1e-16 in y while agreeing to the bit in x
@@ -16,8 +16,10 @@
  * area and remap weight derived from it -- stops being reproducible under repartitioning. The
  * same thing happens at the poles, where cos(+/-90) leaves 6.1e-17 of spurious x and y.
  *
- * These checks are stated as absolute invariants rather than as a comparison between two runs,
- * so one test body serves the serial and the parallel case: each rank asserts them over its own
+ * Both readers that convert lon/lat to Cartesian are covered: NCHelperScrip and NCHelperDomain.
+ *
+ * The checks are stated as absolute invariants rather than as a comparison between two runs, so
+ * one body serves the serial and the parallel case: each rank asserts them over its own
  * vertices, and a rank that holds only one side of a seam fails just as loudly as one that
  * holds both. Run under mpiexec at more than one task count to cover the parallel path.
  */
@@ -26,11 +28,16 @@
 #include "moab/Core.hpp"
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 using namespace moab;
 
+// SCRIP: 2-degree global grid, longitudes in [0,360] so the Greenwich seam is spelled both ways.
 std::string scrip_file = TestDir + "unittest/SCRIPgrid_2x2_nomask_c210211.nc";
+// CESM domain: 4x2 global lat-lon whose cell edges land on lon 0/90/180/270/360 and
+// lat -90/0/+90, so every corner is an angle whose sine or cosine must be exactly zero.
+std::string domain_file = TestDir + "unittest/io/domain.lnd.seam4x2_axisaligned.nc";
 
 #ifdef MOAB_HAVE_MPI
 #include "moab_mpi.h"
@@ -41,7 +48,19 @@ std::string scrip_file = TestDir + "unittest/SCRIPgrid_2x2_nomask_c210211.nc";
 // the ~1e-16 residue this test is about, and well below the spacing of any real mesh.
 const double seam_window = 1.0e-12;
 
-void test_seam_and_pole_vertices_are_exact();
+void test_scrip_seam_vertices_are_exact();
+void test_domain_seam_vertices_are_exact();
+
+static int nprocs()
+{
+#ifdef MOAB_HAVE_MPI
+    int n = 1;
+    MPI_Comm_size( MPI_COMM_WORLD, &n );
+    return n;
+#else
+    return 1;
+#endif
+}
 
 int main( int argc, char* argv[] )
 {
@@ -54,7 +73,8 @@ int main( int argc, char* argv[] )
     argv[0] = argv[argc - argc];  // silence unused-parameter warnings in serial builds
 #endif
 
-    result += RUN_TEST( test_seam_and_pole_vertices_are_exact );
+    result += RUN_TEST( test_scrip_seam_vertices_are_exact );
+    result += RUN_TEST( test_domain_seam_vertices_are_exact );
 
 #ifdef MOAB_HAVE_MPI
     fail = MPI_Finalize();
@@ -64,21 +84,20 @@ int main( int argc, char* argv[] )
     return result;
 }
 
-void test_seam_and_pole_vertices_are_exact()
+// Shared body. `expect_all_families` is false for the domain grid in parallel, where a rank may
+// legitimately hold too few cells to see every kind of seam.
+static void check_seam_invariants( const std::string& file, const std::string& parallel_opts,
+                                   bool expect_all_families )
 {
     Core moab;
     Interface& mb = moab;
 
     std::string opts;
-#ifdef MOAB_HAVE_MPI
-    int nprocs = 1;
-    MPI_Comm_size( MPI_COMM_WORLD, &nprocs );
-    if( nprocs > 1 ) opts = "PARALLEL=READ_PART;PARTITION_METHOD=RCBZOLTAN";
-#endif
+    if( nprocs() > 1 ) opts = parallel_opts;
 
     EntityHandle file_set;
     ErrorCode rval = mb.create_meshset( MESHSET_SET, file_set );CHECK_ERR( rval );
-    rval = mb.load_file( scrip_file.c_str(), &file_set, opts.c_str() );CHECK_ERR( rval );
+    rval = mb.load_file( file.c_str(), &file_set, opts.c_str() );CHECK_ERR( rval );
 
     Range verts;
     rval = mb.get_entities_by_dimension( file_set, 0, verts );CHECK_ERR( rval );
@@ -120,17 +139,25 @@ void test_seam_and_pole_vertices_are_exact()
         }
     }
 
-    // The fixture is a 2-degree global lat-lon grid, so every rank that holds anything at all
-    // ought to see some of these; in serial all three families must be present. Without this
-    // the test could pass vacuously if the reader or the fixture ever changed.
-#ifdef MOAB_HAVE_MPI
-    int nprocs_check = 1;
-    MPI_Comm_size( MPI_COMM_WORLD, &nprocs_check );
-    if( 1 == nprocs_check )
-#endif
+    if( expect_all_families )
     {
         CHECK( n_meridian > 0 );
         CHECK( n_quadrature > 0 );
         CHECK( n_pole > 0 );
     }
+}
+
+void test_scrip_seam_vertices_are_exact()
+{
+    // A parallel SCRIP read partitions with Zoltan's RCB.
+    check_seam_invariants( scrip_file, "PARALLEL=READ_PART;PARTITION_METHOD=RCBZOLTAN",
+                           1 == nprocs() );
+}
+
+void test_domain_seam_vertices_are_exact()
+{
+    // Domain files take the structured SQIJ partitioners instead; VARIABLE= reads no field data
+    // and NO_CULLING keeps the masked-out cells, matching how the coupler loads these.
+    check_seam_invariants( domain_file, "PARALLEL=READ_PART;PARTITION_METHOD=SQIJ;VARIABLE=;NO_CULLING",
+                           1 == nprocs() );
 }
