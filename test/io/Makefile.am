@@ -15,7 +15,7 @@ AM_CPPFLAGS  = $(BGDEF)-DSRCDIR=$(srcdir) \
 
 if HAVE_NETCDF
   EXODUS_TEST = exodus_test
-  NC_TEST = read_nc read_ucd_nc read_mpas_nc write_nc read_gcrm_nc
+  NC_TEST = read_nc read_ucd_nc read_mpas_nc write_nc read_gcrm_nc scrip_seam_test
   LDADD += $(NETCDF_LIBS) $(PNETCDF_LIBS) $(HDF5_LIBS)
 else
   EXODUS_TEST =
@@ -67,6 +67,7 @@ read_nc_SOURCES = $(srcdir)/../TestUtil.hpp read_nc.cpp
 read_ucd_nc_SOURCES = $(srcdir)/../TestUtil.hpp read_ucd_nc.cpp
 read_mpas_nc_SOURCES = $(srcdir)/../TestUtil.hpp read_mpas_nc.cpp
 read_gcrm_nc_SOURCES = $(srcdir)/../TestUtil.hpp read_gcrm_nc.cpp
+scrip_seam_test_SOURCES = $(srcdir)/../TestUtil.hpp scrip_seam_test.cpp
 write_nc_SOURCES = $(srcdir)/../TestUtil.hpp write_nc.cpp
 ideas_test_SOURCES = $(srcdir)/../TestUtil.hpp ideas_test.cpp
 stl_test_SOURCES = $(srcdir)/../TestUtil.hpp stl_test.cpp

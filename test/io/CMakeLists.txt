@@ -15,6 +15,9 @@ if( MOAB_HAVE_NETCDF )
   set( TESTS ${TESTS} read_ucd_nc.cpp )
   set( TESTS ${TESTS} read_mpas_nc.cpp )
   set( TESTS ${TESTS} write_nc.cpp )
+  # Seam/pole vertex exactness for SCRIP input; also meaningful under mpiexec, where it
+  # catches a vertex whose coordinates depend on which side of a seam the rank owns.
+  set( TESTS ${TESTS} scrip_seam_test.cpp )
 endif()
 
 if(MOAB_HAVE_CCMIO)
