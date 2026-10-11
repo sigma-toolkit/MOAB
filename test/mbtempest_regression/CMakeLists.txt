@@ -319,7 +319,7 @@ endmacro()
 # Add a map comparison test using mbcmpmaps
 # Usage: add_map_compare_test(NAME test_name MAP1 file1 MAP2 file2 TOL tolerance [DEPENDS ...])
 macro(add_map_compare_test)
-  cmake_parse_arguments(MC "CHECK_FIELDS" "NAME;MAP1;MAP2;TOL" "LABELS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(MC "CHECK_FIELDS;RELAXED" "NAME;MAP1;MAP2;TOL" "LABELS;DEPENDS" ${ARGN})
   # CHECK_FIELDS also holds area_a/b, frac_a/b and the coordinate arrays to the tolerance.
   # Without it only the weight matrix is compared, so a map whose areas or fractions differ
   # still passes -- which is not what "bit-for-bit" should mean for a serial-vs-parallel test.
@@ -327,10 +327,17 @@ macro(add_map_compare_test)
   if(MC_CHECK_FIELDS)
     set(MC_EXTRA_ARGS -a)
   endif()
-  # MPI reductions can change summation order, producing a few ulps of roundoff
-  # between serial and parallel maps. Keep the comparison tight but portable.
+  # TOL 0.0 means 0.0. This used to be silently coerced to 1e-12 for every test whose name
+  # matched "_serial_vs_", on the grounds that MPI reductions may reorder summation -- but
+  # making the map independent of the decomposition is the whole point of that ordering work,
+  # so the blanket exemption hid exactly the class of defect these comparisons exist to catch
+  # (a seam vertex that moved by 2.4e-16 between two rank counts went unnoticed for months).
+  #
+  # A test that genuinely cannot be bitwise should say so for itself by passing RELAXED, which
+  # keeps the old 1e-12. That way the exemption is visible in the test that needs it rather
+  # than applied to a whole naming convention.
   set(_mc_tol "${MC_TOL}")
-  if(MC_NAME MATCHES "_serial_vs_" AND MC_TOL STREQUAL "0.0")
+  if(MC_RELAXED AND MC_TOL STREQUAL "0.0")
     set(_mc_tol 1e-12)
   endif()
   # Skip the comparison when a test it depends on was never registered: the MPI and partition
@@ -2061,8 +2068,7 @@ set(_mbt_manifest_header
 # PART|name|nprocs|target|source|out_target|out_inferred
 # CMPMAP|name|tol|check_fields|map1|map2  (map under @BASELINE@/ is skipped when absent)
 # CMPFILE|name|extra flags|file1|file2
-# serial_vs_* comparisons use 1e-12: MPI reductions may change summation order,
-# producing roundoff at a few ulps while preserving the remap result.")
+# CMPMAP tol is used as given; a test that cannot be bitwise opts in to 1e-12 via RELAXED.")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest
      "${_mbt_manifest_header}\n${_mbt_manifest_text}\n")
 list(LENGTH _mbt_manifest _mbt_manifest_n)

@@ -96,6 +96,14 @@ if HAVE_NETCDF_OR_PNETCDF
   imoab_map_r2l_SOURCES = imoab_map_r2l.cpp
 endif
 
+if HAVE_ZOLTAN
+# Same source as the serial test/io case, run here because this directory's LOG_COMPILER is
+# mpiexec: the seam/pole vertex invariants are what break when one rank owns a single side of a
+# seam, which a serial run cannot exhibit. The parallel SCRIP read partitions with RCBZOLTAN.
+  NETCDF_TESTS += scrip_seam_par_test
+  scrip_seam_par_test_SOURCES = $(srcdir)/../io/scrip_seam_test.cpp
+endif
+
 if HAVE_EXTMESHES
   HDF5_TESTS +=  imoab_apg2_ol_coupler
   DEFS += -DEXT_DATA_DIR="$(builddir)/../../sandbox/MeshFiles/"

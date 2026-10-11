@@ -39,5 +39,17 @@ foreach( fname ${TESTS} )
   add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
 endforeach()
 
+# The seam/pole invariants matter most in parallel: a rank that owns only one side of a seam
+# used to get a different vertex than one that owned both, and no serial run can see that.
+# Needs Zoltan, because a parallel SCRIP read partitions with RCBZOLTAN.
+if( MOAB_HAVE_NETCDF AND MOAB_HAVE_MPI AND MPI_FOUND AND MOAB_HAVE_ZOLTAN )
+  foreach( np 2 4 )
+    add_test( NAME scrip_seam_test_np${np}
+      COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+              ${EXECUTABLE_OUTPUT_PATH}/scrip_seam_test ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( scrip_seam_test_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 )
+  endforeach()
+endif()
+
 # Readers and writers for the supported file formats.
 moab_banner_remaining( io )
