@@ -440,10 +440,13 @@ ErrorCode NCHelperDomain::create_mesh( Range& faces )
                 {
                     x             = xv[index_v_arr];
                     y             = yv[index_v_arr];
-                    double cosphi = cos( pideg * y );
-                    double zmult  = sin( pideg * y );
-                    double xmult  = cosphi * cos( x * pideg );
-                    double ymult  = cosphi * sin( x * pideg );
+                    double sinlat, coslat, sinlon, coslon;
+                    nc_sincos_degrees( y, true, pideg, sinlat, coslat );
+                    nc_sincos_degrees( x, true, pideg, sinlon, coslon );
+                    double cosphi = coslat;
+                    double zmult  = sinlat;
+                    double xmult  = cosphi * coslon;
+                    double ymult  = cosphi * sinlon;
                     Node3D pt( xmult, ymult, zmult );
                     vertex_map[pt] = 0;
                     dbgOut.tprintf( 3, "   %d  x=%5.1f y=%5.1f  pt: %f %f %f \n", k, x, y, pt.coords[0], pt.coords[1],
@@ -499,10 +502,13 @@ ErrorCode NCHelperDomain::create_mesh( Range& faces )
                 {
                     double x      = xv[index_v_arr];
                     double y      = yv[index_v_arr];
-                    double cosphi = cos( pideg * y );
-                    double zmult  = sin( pideg * y );
-                    double xmult  = cosphi * cos( x * pideg );
-                    double ymult  = cosphi * sin( x * pideg );
+                    double sinlat, coslat, sinlon, coslon;
+                    nc_sincos_degrees( y, true, pideg, sinlat, coslat );
+                    nc_sincos_degrees( x, true, pideg, sinlon, coslon );
+                    double cosphi = coslat;
+                    double zmult  = sinlat;
+                    double xmult  = cosphi * coslon;
+                    double ymult  = cosphi * sinlon;
                     Node3D pt( xmult, ymult, zmult );
                     conn_arr[index * nv + k] = vertex_map[pt];
                 }

@@ -20,6 +20,57 @@
 namespace moab
 {
 
+//! Sine and cosine of an angle given in degrees, exact at the four axis-aligned values.
+//!
+//! sin(pi) evaluates to 1.2246e-16 rather than zero, and cos(pi/2) likewise. That matters
+//! here because a SCRIP or CESM domain file stores cell corners per cell, so one geometric
+//! vertex is written once per adjacent cell -- and both dateline conventions are legal:
+//! SCRIPgrid_0.5x0.5 writes the seam vertex as +180 in the cells west of it and as -180 in
+//! the cells east of it. Converted naively those copies differ by 2.4e-16 in y while agreeing
+//! to the bit in x and z. Node3D dedup compares with a 1e-12 tolerance, so it calls them one
+//! vertex and keeps whichever cell was visited first; in parallel that is whichever side of
+//! the seam the rank happens to own, so the mesh a rank builds -- and every overlap area and
+//! map weight derived from it -- depends on the partition.
+//!
+//! Snapping the axis-aligned angles removes the discrepancy at its source rather than asking
+//! the dedup to arbitrate between two near-equal candidates, which it cannot do consistently
+//! because a rank only ever sees the copies belonging to its own cells. It also collapses
+//! every pole vertex onto exactly (0,0,+/-1), where cos(+/-90) would otherwise leave 6.1e-17
+//! of spurious x and y, and makes a file written with lon=360 agree with one written lon=0.
+inline void nc_sincos_degrees( double angle, bool in_degrees, double deg2rad, double& sine, double& cosine )
+{
+    if( in_degrees )
+    {
+        if( angle == 0.0 || angle == 360.0 || angle == -360.0 )
+        {
+            sine = 0.0;
+            cosine = 1.0;
+            return;
+        }
+        if( angle == 180.0 || angle == -180.0 )
+        {
+            sine = 0.0;
+            cosine = -1.0;
+            return;
+        }
+        if( angle == 90.0 || angle == -270.0 )
+        {
+            sine = 1.0;
+            cosine = 0.0;
+            return;
+        }
+        if( angle == -90.0 || angle == 270.0 )
+        {
+            sine = -1.0;
+            cosine = 0.0;
+            return;
+        }
+    }
+    const double rad = angle * deg2rad;
+    sine             = sin( rad );
+    cosine           = cos( rad );
+}
+
 //! Helper class to isolate reading of several different nc file formats
 class NCHelper
 {

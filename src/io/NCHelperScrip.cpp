@@ -327,10 +327,13 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
             double x, y;
             x             = xv[index_v_arr];
             y             = yv[index_v_arr];
-            double cosphi = cos( pideg * y );
-            double zmult  = sin( pideg * y );
-            double xmult  = cosphi * cos( x * pideg );
-            double ymult  = cosphi * sin( x * pideg );
+            double sinlat, coslat, sinlon, coslon;
+            nc_sincos_degrees( y, degrees, pideg, sinlat, coslat );
+            nc_sincos_degrees( x, degrees, pideg, sinlon, coslon );
+            double cosphi = coslat;
+            double zmult  = sinlat;
+            double xmult  = cosphi * coslon;
+            double ymult  = cosphi * sinlon;
             Node3D pt( xmult, ymult, zmult );
             vertex_map[pt] = 0;
         }
@@ -385,10 +388,13 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
             {
                 double x      = xv[index_v_arr];
                 double y      = yv[index_v_arr];
-                double cosphi = cos( pideg * y );
-                double zmult  = sin( pideg * y );
-                double xmult  = cosphi * cos( x * pideg );
-                double ymult  = cosphi * sin( x * pideg );
+                double sinlat, coslat, sinlon, coslon;
+                nc_sincos_degrees( y, degrees, pideg, sinlat, coslat );
+                nc_sincos_degrees( x, degrees, pideg, sinlon, coslon );
+                double cosphi = coslat;
+                double zmult  = sinlat;
+                double xmult  = cosphi * coslon;
+                double ymult  = cosphi * sinlon;
                 Node3D pt( xmult, ymult, zmult );
                 conn_arr[elem_index * nv + k] = vertex_map[pt];
             }
@@ -527,10 +533,13 @@ ErrorCode NCHelperScrip::redistribute_local_cells( int start_cell_idx, ParallelC
         {
             x        = xc[i];
             y        = yc[i];
-            cosphi   = cos( pideg * y );
-            zCell[i] = sin( pideg * y );
-            xCell[i] = cosphi * cos( x * pideg );
-            yCell[i] = cosphi * sin( x * pideg );
+            double sinlat, coslat, sinlon, coslon;
+            nc_sincos_degrees( y, degrees, pideg, sinlat, coslat );
+            nc_sincos_degrees( x, degrees, pideg, sinlon, coslon );
+            cosphi   = coslat;
+            zCell[i] = sinlat;
+            xCell[i] = cosphi * coslon;
+            yCell[i] = cosphi * sinlon;
         }
         MB_CHK_SET_ERR( mbZTool->repartition( xCell, yCell, zCell, start_cell_idx, "RCB", localGidCells ),
                         "Error in Zoltan partitioning" );
