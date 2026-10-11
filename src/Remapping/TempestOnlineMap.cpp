@@ -2151,7 +2151,8 @@ void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unorde
 //
 // Either way, what must never happen is an empty list paired with a nonempty local weight matrix:
 // that says we are about to project from source values we never read, which would silently emit
-// zeros instead of crashing. Fail loudly there, and note the benign case once per rank per map.
+// zeros instead of crashing. Fail loudly there. The benign case is reported once per rank per map,
+// but only under VVERBOSE: it is normal on a masked map, so a healthy run must stay quiet.
 moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEnts,
                                                                 size_t nTgtEnts,
                                                                 const char* caller )
@@ -2167,6 +2168,10 @@ moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEn
                            << " target elements. The weight matrix needs source values this rank never received, "
                               "so the coverage mesh or its communication graph is wrong." );
 
+#ifdef VVERBOSE
+    // Wanted from every task when something looks wrong, and far too much for a run that is simply
+    // working: a masked map reaches this on every all-land rank of a healthy job. Enable VVERBOSE
+    // at the top of this file to see it.
     if( !m_warnedEmptyApply )
     {
         m_warnedEmptyApply = true;
@@ -2178,6 +2183,12 @@ moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEn
                   << "x" << m_weightMatrix.cols() << " with " << nnz
                   << " entries, so this map projects nothing onto this rank." << std::endl;
     }
+#else
+    // m_warnedEmptyApply is declared unconditionally: it cannot be guarded by a macro defined in
+    // this translation unit without giving the class two different layouts. Keep it referenced so
+    // a default build does not warn about an unused field.
+    ( void )m_warnedEmptyApply;
+#endif
 
     return moab::MB_SUCCESS;
 }
