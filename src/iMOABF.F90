@@ -466,6 +466,12 @@ module iMOAB
         integer(c_int), intent(in) :: num_tgt_layers
       end function iMOAB_SetMapGhostLayers
 
+      integer(c_int) function iMOAB_SetCoverageMethod(pid, use_gnomonic) bind(C, name='iMOAB_SetCoverageMethod')
+        use, intrinsic :: iso_c_binding, only: c_int
+        integer(c_int), intent(in) :: pid
+        integer(c_int), intent(in) :: use_gnomonic
+      end function iMOAB_SetCoverageMethod
+
       integer(c_int) function iMOAB_WriteCoverageMesh(  pid,   prefix )&
                                                     bind(C, name='iMOAB_WriteCoverageMesh')
       use, intrinsic :: iso_c_binding, only: c_int, c_char

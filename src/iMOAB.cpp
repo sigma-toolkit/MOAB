@@ -120,6 +120,11 @@ struct TempestMapAppData
     iMOAB_AppID pid_dest;
     int num_src_ghost_layers;  // number of ghost layers
     int num_tgt_ghost_layers;  // number of ghost layers
+    // Covering-set membership test: gnomonic 2D boxes (one per cube panel -- tighter, so it
+    // migrates fewer source cells) or a single 3D bounding box per rank (simpler, but a poor
+    // fit around a curved patch, so it over-selects). Mirrors mbtempest's --gnomonic, which
+    // defaults the other way. Ghost layers force the 3D path regardless.
+    bool use_gnomonic_coverage;
 };
 #endif
 
@@ -460,6 +465,7 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
     app_data.tempestData.remapper             = nullptr;  // Only allocate as needed
     app_data.tempestData.num_src_ghost_layers = 0;
     app_data.tempestData.num_tgt_ghost_layers = 0;
+    app_data.tempestData.use_gnomonic_coverage = true;  // historical iMOAB default
 #endif
 
     // set some default values
@@ -5839,12 +5845,20 @@ ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* 
     return moab::MB_SUCCESS;
 }
 
+ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic )
+{
+    appData& data = context.appDatas[*pid];
+
+    data.tempestData.use_gnomonic_coverage = ( *use_gnomonic != 0 );
+
+    return moab::MB_SUCCESS;
+}
+
 ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMOAB_AppID pid_intx )
 {
     // Default constant parameters
     constexpr bool validate        = true;
     constexpr bool meshCleanup     = true;
-    bool gnomonic                  = true;
     constexpr double defaultradius = 1.0;
     constexpr double boxeps        = 1.e-10;
 
@@ -5987,6 +6001,8 @@ ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMO
     tdata.remapper->GetMeshSet( moab::Remapper::OverlapMesh ) = data_intx.file_set;
 
     // First, compute the covering source set.
+    // Caller's choice (iMOAB_SetCoverageMethod), except that ghost layers need the 3D path.
+    bool gnomonic = tdata.use_gnomonic_coverage;
     if( tdata.num_src_ghost_layers >= 1 ) gnomonic = false;  // do not use gnomonic when we need ghost layers;
     {
         // Do not leave a half-built remapper behind on failure.  Callers such as

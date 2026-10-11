@@ -1118,6 +1118,24 @@ ErrCode iMOAB_MergeVertices( iMOAB_AppID pid );
 ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* n_tgt_ghost_layers );
 
 /**
+ * @brief Choose how covering-set membership is decided for the next coverage computation.
+ *
+ * The gnomonic method keeps one 2D bounding box per cube panel: tighter around a curved
+ * patch, so fewer source cells are migrated. The 3D method keeps a single axis-aligned box
+ * per rank: simpler, but a poor fit on a sphere, so it over-selects and migrates more. This
+ * mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
+ * defaults to gnomonic.
+ *
+ * Requesting one or more source ghost layers forces the 3D method regardless of this setting.
+ * Call before iMOAB_ComputeCoverageMesh() / iMOAB_ComputeMeshIntersectionOnSphere().
+ *
+ * @param[in] pid (iMOAB_AppID) The unique pointer to the intersection application ID.
+ * @param[in] use_gnomonic (int*) Nonzero for gnomonic 2D boxes, zero for a single 3D box.
+ * @return ErrCode The error code indicating success or failure.
+ */
+ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic );
+
+/**
  * @brief Compute the source coverage mesh that completely encompasses the target surface mesh on a sphere.
  *
  * \note  This step involves communication and mesh movement such that target mesh elements are within the
