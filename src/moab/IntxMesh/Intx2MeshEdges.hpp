@@ -34,6 +34,31 @@
 namespace moab
 {
 
+/** \brief One ordered target-edge segment recovered from the intersection mesh. */
+struct EdgeIntersectionSegment
+{
+    EntityHandle subedge;
+    EntityHandle start_vertex;
+    EntityHandle end_vertex;
+    /** Sorted unique positive source-parent candidates adjacent to this segment.
+     *
+     * A future numerical assembler will select ownership when coincident source
+     * cells share the segment; this record does not make that selection.
+     */
+    std::vector< int > source_parent_gids;
+    /** Canonical compatibility parent: the minimum source_parent_gids entry. */
+    int source_parent_gid;
+    int orientation;
+};
+
+/** \brief Ordered decomposition of one target edge. */
+struct EdgeIntersectionRecord
+{
+    EntityHandle target_edge;
+    std::vector< EdgeIntersectionSegment > segments;
+    double recovered_fraction;
+};
+
 class Intx2MeshEdges : public moab::Intx2MeshOnSphere
 {
   public:
@@ -41,6 +66,12 @@ class Intx2MeshEdges : public moab::Intx2MeshOnSphere
     virtual ~Intx2MeshEdges() override;
 
     ErrorCode EdgeSplits( double areaTolerance );
+
+    /** Return ordered target-edge decompositions from the last EdgeSplits call. */
+    const std::vector< EdgeIntersectionRecord >& edge_decompositions() const
+    {
+        return edgeDecompositions;
+    }
 
 #ifdef MOAB_HAVE_PNETCDF
 #ifdef MOAB_HAVE_MPI
@@ -52,22 +83,24 @@ class Intx2MeshEdges : public moab::Intx2MeshOnSphere
     ErrorCode write_edge_map( const char* fileName );
 #endif
 
-  private:
-    // local helper
-    ErrorCode orderSubEdges( std::vector< EntityHandle >& subEdges,
-                             std::vector< EntityHandle >& VerticesSubEdges,
-                             const EntityHandle* connEdge,
-                             std::vector< EntityHandle >& chainVertices,
-                             std::vector< int >& polygonIds,
-                             Tag otherParentTag );
+  protected:
+    ErrorCode recordEdgeDecomposition( EntityHandle targetEdge,
+                                       std::vector< EntityHandle >& subEdges,
+                                       const std::vector< EntityHandle >& verticesSubEdges,
+                                       const EntityHandle* targetConnectivity,
+                                       double recoveredFraction,
+                                       Tag sourceParentTag );
 
+  private:
     // internal map / arrays
     std::map< EntityHandle, std::vector< EntityHandle > >
         edgeVertices;  // for each recovered edge, the chain of vertices that form subedges
     std::map< EntityHandle, std::vector< int > >
         edgePolygons;  // for each recovered edge, the list of intersected polygons;
     Range recoveredCells;
+    std::vector< EdgeIntersectionRecord > edgeDecompositions;
 };
 
+}  // namespace moab
+
 #endif /* INTX2MESHEDGES_HPP_ */
-}

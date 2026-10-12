@@ -6,6 +6,7 @@
  */
 
 #include "moab/IntxMesh/Intx2MeshEdges.hpp"
+#include <set>
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"
 #endif
@@ -23,69 +24,119 @@ Intx2MeshEdges::~Intx2MeshEdges()
     // TODO Auto-generated destructor stub
 }
 
-// local method
-ErrorCode Intx2MeshEdges::orderSubEdges( std::vector< EntityHandle >& subEdges,
-                                         std::vector< EntityHandle >& VerticesSubEdges,
-                                         const EntityHandle* connEdge,
-                                         std::vector< EntityHandle >& chainVertices,
-                                         std::vector< int >& polygonIds,
-                                         Tag otherParentTag )
+ErrorCode Intx2MeshEdges::recordEdgeDecomposition( EntityHandle targetEdge,
+                                                   std::vector< EntityHandle >& subEdges,
+                                                   const std::vector< EntityHandle >& verticesSubEdges,
+                                                   const EntityHandle* targetConnectivity,
+                                                   double recoveredFraction,
+                                                   Tag sourceParentTag )
 {
-    int numEdges = (int)subEdges.size();
-    if( numEdges == 1 ) return MB_SUCCESS;  // nothing to do
+    const size_t numEdges = subEdges.size();
+    if( !targetConnectivity || numEdges == 0 || verticesSubEdges.size() != 2 * numEdges )
+        MB_CHK_SET_ERR( MB_FAILURE, "Invalid subedge decomposition input for target edge " << targetEdge );
 
-    EntityHandle currentVertex = connEdge[0];  // start vertex
-    chainVertices.push_back( currentVertex );
-    EntityHandle endVertex = connEdge[1];
+    EntityHandle currentVertex   = targetConnectivity[0];
+    const EntityHandle endVertex = targetConnectivity[1];
     std::vector< EntityHandle > chain;
-    std::vector< int > markedEdge( numEdges, 0 );  // 0 means not found yet; -1 or +1 for orientation
-    // start finding the current vertex, until we close the chain; double loop, we could be smarter :)
-    for( int i = 0; i < numEdges; i++ )
+    std::vector< int > orientations;
+    std::vector< bool > used( numEdges, false );
+    chain.reserve( numEdges );
+    orientations.reserve( numEdges );
+    for( size_t i = 0; i < numEdges; ++i )
     {
-        for( int j = 0; j < numEdges; j++ )
+        bool found = false;
+        for( size_t j = 0; j < numEdges; ++j )
         {
-            if( 0 != markedEdge[j] ) continue;  // do not use it anymore
-            if( VerticesSubEdges[j * 2] == currentVertex )
+            if( used[j] ) continue;
+            if( verticesSubEdges[2 * j] == currentVertex )
             {
-                currentVertex = VerticesSubEdges[j * 2 + 1];
-                chainVertices.push_back( currentVertex );
+                currentVertex = verticesSubEdges[2 * j + 1];
                 chain.push_back( subEdges[j] );
-                markedEdge[j] = 1;  // positive
-                break;              // break the j loop
+                orientations.push_back( 1 );
+                used[j] = true;
+                found   = true;
+                break;
             }
-            if( VerticesSubEdges[j * 2 + 1] == currentVertex )
+            if( verticesSubEdges[2 * j + 1] == currentVertex )
             {
-                currentVertex = VerticesSubEdges[j * 2];
-                chainVertices.push_back( currentVertex );
+                currentVertex = verticesSubEdges[2 * j];
                 chain.push_back( subEdges[j] );
-                markedEdge[j] = -1;  // reversed
-                break;               // break the j loop
+                orientations.push_back( -1 );
+                used[j] = true;
+                found   = true;
+                break;
             }
         }
+        if( !found )
+            MB_CHK_SET_ERR( MB_FAILURE, "Subedges do not form a complete chain for target edge " << targetEdge );
     }
-    if( (int)chain.size() == numEdges && currentVertex == endVertex )
+    if( currentVertex != endVertex )
+        MB_CHK_SET_ERR( MB_FAILURE, "Subedge chain does not reach the endpoint of target edge " << targetEdge );
+
+    EdgeIntersectionRecord record;
+    record.target_edge        = targetEdge;
+    record.recovered_fraction = recoveredFraction;
+    record.segments.reserve( numEdges );
+    std::vector< EntityHandle >& chainVertices = edgeVertices[targetEdge];
+    std::vector< int >& polygonIds             = edgePolygons[targetEdge];
+    chainVertices.clear();
+    polygonIds.clear();
+    chainVertices.push_back( targetConnectivity[0] );
+
+    EntityHandle orderedStart = targetConnectivity[0];
+    for( size_t j = 0; j < numEdges; ++j )
     {
-        subEdges = chain;  // reordered list, no orientation saved; maybe we should ?
-        // from chain, form the list of original polygons that contain each subedge
-        // get the parent tag of 2 intx polys connected to each edge in chain
-        for( int j = 0; j < (int)chain.size(); j++ )
+        const EntityHandle subedge              = chain[j];
+        const EntityHandle* subedgeConnectivity = NULL;
+        int connectivitySize                    = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( subedge, subedgeConnectivity, connectivitySize ),
+                        "Failed to get connectivity for subedge " << subedge );
+        if( connectivitySize != 2 )
+            MB_CHK_SET_ERR( MB_FAILURE, "Subedge " << subedge << " does not have two endpoints" );
+        const EntityHandle orderedEnd = orientations[j] > 0 ? subedgeConnectivity[1] : subedgeConnectivity[0];
+        if( subedgeConnectivity[orientations[j] > 0 ? 0 : 1] != orderedStart )
+            MB_CHK_SET_ERR( MB_FAILURE, "Subedge connectivity changed while recording target edge " << targetEdge );
+
+        std::vector< EntityHandle > adjacentPolygons;
+        MB_CHK_SET_ERR( mb->get_adjacencies( &subedge, 1, 2, false, adjacentPolygons, Interface::UNION ),
+                        "Failed to get polygons adjacent to subedge " << subedge );
+        std::set< int > sourceParents;
+        for( size_t polygon = 0; polygon < adjacentPolygons.size(); ++polygon )
         {
-            EntityHandle sEdge = chain[j];
-            std::vector< EntityHandle > intxPolys;
-            ErrorCode rval = mb->get_adjacencies( &sEdge, 1, 2, false, intxPolys, Interface::UNION );MB_CHK_ERR( rval );
-            EntityHandle onePolygon = intxPolys[0];
-            int global_id           = 0;
-            rval                    = mb->tag_get_data( otherParentTag, &onePolygon, 1, &global_id );MB_CHK_ERR( rval );
-            polygonIds.push_back( global_id );
+            const EntityHandle candidate = adjacentPolygons[polygon];
+            int candidateParent           = 0;
+            MB_CHK_SET_ERR( mb->tag_get_data( sourceParentTag, &candidate, 1, &candidateParent ),
+                            "Failed to read source parent for subedge " << subedge );
+            if( candidateParent > 0 ) sourceParents.insert( candidateParent );
         }
-        return MB_SUCCESS;
+        if( sourceParents.empty() )
+            MB_CHK_SET_ERR( MB_FAILURE, "Subedge " << subedge << " has no positive source parent ID" );
+
+        EdgeIntersectionSegment segment;
+        segment.subedge           = subedge;
+        segment.start_vertex      = orderedStart;
+        segment.end_vertex        = orderedEnd;
+        segment.source_parent_gids.assign( sourceParents.begin(), sourceParents.end() );
+        segment.source_parent_gid = segment.source_parent_gids.front();
+        segment.orientation       = orientations[j];
+        record.segments.push_back( segment );
+        chainVertices.push_back( orderedEnd );
+        polygonIds.push_back( segment.source_parent_gid );
+        orderedStart = orderedEnd;
     }
-    else
-        return MB_FAILURE;  // we did not find a chain, do not change anything
+
+    subEdges = chain;
+    edgeDecompositions.push_back( record );
+    return MB_SUCCESS;
 }
 
 ErrorCode Intx2MeshEdges::EdgeSplits( double areaTolerance )
 {
+
+    edgeVertices.clear();
+    edgePolygons.clear();
+    recoveredCells.clear();
+    edgeDecompositions.clear();
 
     Tag parentTag, otherParentTag;
     ErrorCode rval;
@@ -205,18 +256,13 @@ ErrorCode Intx2MeshEdges::EdgeSplits( double areaTolerance )
             int nve = 0;
             const EntityHandle* connCell;
             rval = mb->get_connectivity( initialEdge, connCell, nve );MB_CHK_SET_ERR( rval, "can't get connectivity of parent cell" );
-            edgeVertices[initialEdge].push_back( connCell[0] );
-            edgeVertices[initialEdge].push_back( connCell[1] );
-            // find cells in intx set adjacent to it, and get the other tag parent
-            Range adjPolys;
-            rval = mb->get_adjacencies( &initialEdge, 1, 2, false, adjPolys, Interface::UNION );MB_CHK_SET_ERR( rval, "can't get adj polys" );
-            adjPolys = subtract( adjPolys, parentCells );
-            if( adjPolys.empty() ) MB_CHK_SET_ERR( MB_FAILURE, "no adjacent intx cells" );
-            EntityHandle intxPoly = adjPolys[0];
-            // get its parent tag
-            int gid;
-            rval = mb->tag_get_data( otherParentTag, &intxPoly, 1, &gid );MB_CHK_SET_ERR( rval, "can't get global id from other tag" );
-            edgePolygons[initialEdge].push_back( gid );
+            std::vector< EntityHandle > identitySubedges( 1, initialEdge );
+            std::vector< EntityHandle > identityVertices;
+            identityVertices.push_back( connCell[0] );
+            identityVertices.push_back( connCell[1] );
+            MB_CHK_SET_ERR( recordEdgeDecomposition( initialEdge, identitySubedges, identityVertices, connCell, 1.0,
+                                                     otherParentTag ),
+                            "Failed to record identity decomposition for target edge " << initialEdge );
             continue;  // no need to sweat it anymore
         }
         // get adjacent polygons; if there is an adj polygon in intx cells, we are done; if not, get one in the initial recoveredCells range
@@ -295,40 +341,10 @@ ErrorCode Intx2MeshEdges::EdgeSplits( double areaTolerance )
         // order subedges on the original edge, and find out their orientation
         // set also the parent tag on the edge, either source or target parent
         // in some cases, the parents can be both
-        rval = orderSubEdges( mapEdges[initialEdge], VerticesSubEdges, connEdge, edgeVertices[initialEdge],
-                              edgePolygons[initialEdge], otherParentTag );
-        if( fabs( edgeLength - recoveredLength ) < 1.e-10 || rval == MB_SUCCESS )
-            recoveredEdges++;
-        else
-        {
-            mb->list_entity( initialEdge );
-            const std::vector< EntityHandle >& listSubEdges = mapEdges[initialEdge];
-            double newCheckLength                     = 0;
-            CartVect vertices[2];
-            const EntityHandle* conn2;
-            int numVerts2 = 0;
-            rval          = mb->get_connectivity( initialEdge, conn2, numVerts2 );MB_CHK_SET_ERR( rval, "can't get connectivity of initial edge " );
-            rval = mb->get_coords( conn2, numVerts2, vertices[0].array() );MB_CHK_SET_ERR( rval, "can't get coordinates of vertices of initial edge" );
-            double length2 = angle_robust( vertices[0], vertices[1] );
-            std::cout << std::setprecision( 14 );
-            std::cout << " initial edge:" << mb->id_from_handle( initialEdge ) << " v: " << conn2[0] << ", " << conn2[1]
-                      << " len: " << length2 << "\n";
-            for( size_t j = 0; j < listSubEdges.size(); j++ )
-            {
-                EntityHandle subEdge = listSubEdges[j];
-                rval                 = mb->get_connectivity( subEdge, conn2, numVerts2 );MB_CHK_SET_ERR( rval, "can't get connectivity of subedge " );
-                rval = mb->get_coords( conn2, numVerts2, vertices[0].array() );MB_CHK_SET_ERR( rval, "can't get coordinates of vertices of subedge" );
-                length2 = angle_robust( vertices[0], vertices[1] );
-                newCheckLength += length2;
-                std::cout << "     sub edge:" << mb->id_from_handle( subEdge ) << " v: " << conn2[0] << ", " << conn2[1]
-                          << " len: " << length2 << "\n";
-            }
-            std::cout << " edge length:" << edgeLength << " newCheckLength:" << newCheckLength
-                      << " diff:" << edgeLength - newCheckLength << " fraction:" << fraction
-                      << " subedges:" << numSubEdge << "\n";
-            unrecovered++;
-            std::cout << std::setprecision( 7 );
-        }
+        MB_CHK_SET_ERR( recordEdgeDecomposition( initialEdge, mapEdges[initialEdge], VerticesSubEdges, connEdge,
+                                                 fraction, otherParentTag ),
+                        "Failed to record decomposition for target edge " << initialEdge );
+        recoveredEdges++;
     }
 
     std::cout << " recoveredEdges:" << recoveredEdges << " identity edges:" << identity_edges
