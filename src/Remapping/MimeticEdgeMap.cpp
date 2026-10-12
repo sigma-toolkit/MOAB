@@ -15,6 +15,11 @@
 #include <complex>
 #endif
 
+#ifdef MOAB_HAVE_MPI
+#include "MBParallelConventions.h"
+#include "moab/TupleList.hpp"
+#endif
+
 namespace moab
 {
 
@@ -724,6 +729,149 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
     map.weights.makeCompressed();
     return MB_SUCCESS;
 }
+
+#ifdef MOAB_HAVE_MPI
+ErrorCode validate_shared_edge_global_ids( Interface* mb, ParallelComm* pcomm, const EdgeDofTopology& topology )
+{
+    if( !mb || !pcomm )
+        MB_CHK_SET_ERR( MB_FAILURE, "Cannot validate shared edge IDs with a null interface or ParallelComm" );
+    const std::vector< EdgeDof >& edges = topology.edges();
+
+    TupleList send;
+    send.initialize( 2, 0, 1, 0, static_cast< uint >( edges.size() ) );
+    send.enableWriteAccess();
+    for( size_t i = 0; i < edges.size(); ++i )
+    {
+        int sharing_procs[MAX_SHARING_PROCS];
+        EntityHandle sharing_handles[MAX_SHARING_PROCS];
+        unsigned char pstat     = 0;
+        unsigned int num_shared = 0;
+        MB_CHK_SET_ERR( pcomm->get_sharing_data( edges[i].edge, sharing_procs, sharing_handles, pstat, num_shared ),
+                        "Failed to get sharing data for edge " << edges[i].global_id );
+        for( unsigned int p = 0; p < num_shared; ++p )
+        {
+            if( sharing_procs[p] == static_cast< int >( pcomm->rank() ) ) continue;
+            const uint n          = send.get_n();
+            send.vi_wr[2 * n]     = sharing_procs[p];
+            send.vi_wr[2 * n + 1] = edges[i].global_id;
+            send.vul_wr[n]        = sharing_handles[p];
+            send.inc_n();
+        }
+    }
+    MB_CHK_SET_ERR( pcomm->proc_config().crystal_router()->gs_transfer( 1, send, 0 ),
+                    "Failed to route shared edge global IDs for validation" );
+
+    std::map< EntityHandle, int > local_gid_by_handle;
+    for( size_t i = 0; i < edges.size(); ++i ) local_gid_by_handle[edges[i].edge] = edges[i].global_id;
+
+    for( uint n = 0; n < send.get_n(); ++n )
+    {
+        const EntityHandle local_edge = send.vul_rd[n];
+        const int remote_gid          = send.vi_rd[2 * n + 1];
+        const std::map< EntityHandle, int >::const_iterator found = local_gid_by_handle.find( local_edge );
+        if( found == local_gid_by_handle.end() )
+            MB_CHK_SET_ERR( MB_FAILURE, "Received shared-edge validation for an unrecognized local edge handle" );
+        if( found->second != remote_gid )
+            MB_CHK_SET_ERR( MB_FAILURE, "Shared edge global ID mismatch: local "
+                                            << found->second << " vs remote " << remote_gid );
+    }
+    return MB_SUCCESS;
+}
+
+ErrorCode route_and_deduplicate_edge_map( Interface* mb,
+                                          ParallelComm* pcomm,
+                                          const EdgeDofTopology& target_topology,
+                                          RawUniqueEdgeMap& map,
+                                          double tolerance )
+{
+    if( !mb || !pcomm )
+        MB_CHK_SET_ERR( MB_FAILURE, "Cannot route edge map contributions with a null interface or ParallelComm" );
+    const std::vector< EdgeDof >& target_edges = target_topology.edges();
+    if( target_edges.size() != map.target_edge_gids.size() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Target topology does not match the row space of the raw edge map" );
+
+    std::map< int, EntityHandle > edge_by_gid;
+    for( size_t i = 0; i < target_edges.size(); ++i ) edge_by_gid[target_edges[i].global_id] = target_edges[i].edge;
+
+    const int my_rank = static_cast< int >( pcomm->rank() );
+    std::vector< int > owner( map.target_edge_gids.size(), my_rank );
+    for( size_t row = 0; row < map.target_edge_gids.size(); ++row )
+    {
+        const std::map< int, EntityHandle >::const_iterator found = edge_by_gid.find( map.target_edge_gids[row] );
+        if( found == edge_by_gid.end() )
+            MB_CHK_SET_ERR( MB_FAILURE, "Raw edge map row references an unknown target edge global ID" );
+        MB_CHK_SET_ERR( pcomm->get_owner( found->second, owner[row] ),
+                        "Failed to resolve owner for target edge " << map.target_edge_gids[row] );
+    }
+
+    TupleList send;
+    send.initialize( 3, 0, 0, 1, static_cast< uint >( std::max< Eigen::Index >( map.weights.nonZeros(), 1 ) ) );
+    send.enableWriteAccess();
+    for( Eigen::Index row = 0; row < map.weights.rows(); ++row )
+    {
+        if( owner[static_cast< size_t >( row )] == my_rank ) continue;
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( map.weights, row ); it; ++it )
+        {
+            const uint n          = send.get_n();
+            send.vi_wr[3 * n]     = owner[static_cast< size_t >( row )];
+            send.vi_wr[3 * n + 1] = map.target_edge_gids[static_cast< size_t >( row )];
+            send.vi_wr[3 * n + 2] = map.source_edge_gids[static_cast< size_t >( it.col() )];
+            send.vr_wr[n]         = it.value();
+            send.inc_n();
+        }
+    }
+    MB_CHK_SET_ERR( pcomm->proc_config().crystal_router()->gs_transfer( 1, send, 0 ),
+                    "Failed to route raw edge map contributions to target-edge owners" );
+
+    std::map< int, size_t > row_by_gid;
+    for( size_t row = 0; row < map.target_edge_gids.size(); ++row ) row_by_gid[map.target_edge_gids[row]] = row;
+    std::map< int, size_t > col_by_gid;
+    for( size_t col = 0; col < map.source_edge_gids.size(); ++col ) col_by_gid[map.source_edge_gids[col]] = col;
+
+    for( uint n = 0; n < send.get_n(); ++n )
+    {
+        const int target_gid = send.vi_rd[3 * n + 1];
+        const int source_gid = send.vi_rd[3 * n + 2];
+        const double value   = send.vr_rd[n];
+
+        const std::map< int, size_t >::const_iterator row_it = row_by_gid.find( target_gid );
+        if( row_it == row_by_gid.end() )
+            MB_CHK_SET_ERR( MB_FAILURE,
+                            "Received a routed contribution for an unknown target edge " << target_gid );
+        if( owner[row_it->second] != my_rank )
+            MB_CHK_SET_ERR( MB_FAILURE,
+                            "Received a routed contribution for target edge " << target_gid << " that this rank does not own" );
+        const std::map< int, size_t >::const_iterator col_it = col_by_gid.find( source_gid );
+        if( col_it == col_by_gid.end() )
+            MB_CHK_SET_ERR( MB_FAILURE,
+                            "Received a routed contribution for an unknown source edge " << source_gid );
+
+        const double local_value = map.weights.coeff( static_cast< Eigen::Index >( row_it->second ),
+                                                       static_cast< Eigen::Index >( col_it->second ) );
+        if( std::abs( local_value - value ) > tolerance )
+            MB_CHK_SET_ERR( MB_FAILURE, "Routed edge map contribution disagrees with the owner's own computation "
+                                            << "for target edge " << target_gid << ", source edge " << source_gid
+                                            << ": " << local_value << " vs " << value );
+    }
+
+    std::vector< Eigen::Triplet< double > > kept_triplets;
+    std::vector< int > kept_target_gids;
+    for( Eigen::Index row = 0; row < map.weights.rows(); ++row )
+    {
+        if( owner[static_cast< size_t >( row )] != my_rank ) continue;
+        const Eigen::Index new_row = static_cast< Eigen::Index >( kept_target_gids.size() );
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( map.weights, row ); it; ++it )
+            kept_triplets.push_back( Eigen::Triplet< double >( new_row, it.col(), it.value() ) );
+        kept_target_gids.push_back( map.target_edge_gids[static_cast< size_t >( row )] );
+    }
+    map.target_edge_gids.swap( kept_target_gids );
+    map.weights.resize( static_cast< Eigen::Index >( map.target_edge_gids.size() ),
+                        static_cast< Eigen::Index >( map.source_edge_gids.size() ) );
+    map.weights.setFromTriplets( kept_triplets.begin(), kept_triplets.end() );
+    map.weights.makeCompressed();
+    return MB_SUCCESS;
+}
+#endif
 #endif
 
 }  // namespace moab

@@ -13,6 +13,10 @@
 #include <Eigen/Sparse>
 #endif
 
+#ifdef MOAB_HAVE_MPI
+#include "moab/ParallelComm.hpp"
+#endif
+
 namespace moab
 {
 
@@ -117,6 +121,41 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const std::vector< EdgeIntersectionRecord >& decompositions,
                                         RawUniqueEdgeMap& map,
                                         double tolerance = 5.0e-13 );
+
+#ifdef MOAB_HAVE_MPI
+/** \brief Validate that every target edge shared with another rank carries the
+ * same edge-ID-tag value on every sharing proc.
+ *
+ * Assumes the target mesh's edge entities were already parallel-resolved (e.g.
+ * via the standard parallel read path, or an explicit
+ * ParallelComm::resolve_shared_ents call) before this topology was built --
+ * this function only checks agreement, it does not assign or reconcile IDs.
+ * Fails with MB_FAILURE on the first mismatch found.
+ */
+ErrorCode validate_shared_edge_global_ids( Interface* mb, ParallelComm* pcomm, const EdgeDofTopology& topology );
+
+/** \brief Resolve a locally-assembled raw unique-edge map to a globally
+ * non-overlapping, deduplicated map.
+ *
+ * `ConstructCoveringSet`'s geometric (bounding-box) migration guarantees every
+ * rank's covering source set contains every source cell overlapping any of its
+ * own target cells, so a target edge shared with a neighboring rank is computed
+ * redundantly and identically by both of its owning ranks. This function keeps
+ * each shared/boundary target edge's row on exactly one rank -- its
+ * MOAB-resolved owner (see ParallelComm::get_owner) -- after cross-validating
+ * that the non-owning rank's independently computed row agrees with the
+ * owner's within `tolerance`. Rows for edges not owned by this rank are routed
+ * to their owner via the crystal router and then dropped from `map`; rows for
+ * edges owned by this rank are left in place (after validating any matching
+ * rows routed in from other ranks). Fails with MB_FAILURE if an owned row
+ * disagrees with a routed-in duplicate beyond `tolerance`.
+ */
+ErrorCode route_and_deduplicate_edge_map( Interface* mb,
+                                          ParallelComm* pcomm,
+                                          const EdgeDofTopology& target_topology,
+                                          RawUniqueEdgeMap& map,
+                                          double tolerance = 5.0e-13 );
+#endif
 #endif
 
 }  // namespace moab
