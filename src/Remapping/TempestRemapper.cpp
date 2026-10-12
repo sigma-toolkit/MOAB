@@ -1846,7 +1846,8 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
                                                  double boxeps,
                                                  bool regional_mesh,
                                                  bool gnomonic,
-                                                 int nb_ghost_layers )
+                                                 int nb_ghost_layers,
+                                                 bool include_edges )
 {
     if( nb_ghost_layers >= 1 ) gnomonic = false;
     rrmgrids = regional_mesh;
@@ -1888,7 +1889,8 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
                         "Can't create new set" );
 
         mbintx->set_coverage_dof_tag_name( m_srcDofTagName );
-        MB_CHK_ERR( mbintx->construct_covering_set( m_source_set, m_covering_source_set, gnomonic, nb_ghost_layers ) );
+        MB_CHK_ERR( mbintx->construct_covering_set( m_source_set, m_covering_source_set, gnomonic, nb_ghost_layers,
+                                                    include_edges ) );
 #ifdef MOAB_DBG
         std::stringstream filename;
         filename << "covering" << rank << ".h5m";

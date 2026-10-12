@@ -145,6 +145,8 @@ class TempestRemapper : public Remapper
      * @param regional_mesh Flag to indicate if the mesh is regional (default: false)
      * @param gnomonic Flag to indicate if the mesh is gnomonic (default: true)
      * @param nb_ghost_layers Number of ghost layers (default: 0)
+     * @param include_edges Flag to also migrate explicit edge entities into the
+     *        covering set, needed by edge-DOF (mimetic) map generation (default: false)
      * @return ErrorCode indicating the status of the covering mesh construction
      */
     /**
@@ -163,7 +165,8 @@ class TempestRemapper : public Remapper
                                           double boxeps       = 0.1,
                                           bool regional_mesh  = false,
                                           bool gnomonic       = true,
-                                          int nb_ghost_layers = 0 );
+                                          int nb_ghost_layers = 0,
+                                          bool include_edges  = false );
 
     /**
      * @brief Validate the GLOBAL_ID tags on the source and target meshes.
