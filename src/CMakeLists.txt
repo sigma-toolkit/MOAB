@@ -95,6 +95,7 @@ set(MOAB_LIB_SOURCES
         RangeSeqIntersectIter.hpp RangeSeqIntersectIter.cpp
         ReadUtil.hpp              ReadUtil.cpp
         ReaderWriterSet.cpp
+        Remapping/MimeticEdgeMap.cpp
         ReorderTool.cpp
         ScdElementData.hpp        ScdElementData.cpp
         ScdInterface.cpp
@@ -170,6 +171,7 @@ set( MOAB_INSTALL_HEADERS
         moab/GeomUtil.hpp
         moab/iMOAB.h
         moab/Interface.hpp
+        moab/Remapping/MimeticEdgeMap.hpp
         moab/IntxMesh/Intx2Mesh.hpp
         moab/IntxMesh/IntxUtils.hpp
         moab/IntxMesh/Intx2MeshInPlane.hpp

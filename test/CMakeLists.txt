@@ -44,6 +44,7 @@ set( TESTS range_test.cpp
            arc_intx_tests.cpp
            intx_in_plane_test.cpp
            intx_on_sphere_test.cpp
+           mimetic_edge_map_test.cpp
            dual_test.cpp )
 
 if(MOAB_HAVE_HDF5)

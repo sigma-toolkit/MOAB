@@ -1,0 +1,935 @@
+#include "moab/Core.hpp"
+#include "moab/CartVect.hpp"
+#include "moab/IntxMesh/Intx2MeshEdges.hpp"
+#include "moab/Remapping/MimeticEdgeMap.hpp"
+#include "TestUtil.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#ifdef MOAB_HAVE_EIGEN3
+#include <Eigen/Dense>
+#endif
+
+using namespace moab;
+
+namespace
+{
+
+struct TwoTriangleMesh
+{
+    EntityHandle set;
+    EntityHandle vertices[4];
+    EntityHandle cells[2];
+    Range edges;
+};
+
+ErrorCode make_two_triangle_mesh( Interface* mb, TwoTriangleMesh& mesh )
+{
+    const double coords[12] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0 };
+    MB_CHK_SET_ERR( mb->create_meshset( MESHSET_SET, mesh.set ), "Failed to create test meshset" );
+    for( int i = 0; i < 4; ++i )
+        MB_CHK_SET_ERR( mb->create_vertex( coords + 3 * i, mesh.vertices[i] ), "Failed to create test vertex" );
+
+    EntityHandle first[3]  = { mesh.vertices[0], mesh.vertices[1], mesh.vertices[2] };
+    EntityHandle second[3] = { mesh.vertices[2], mesh.vertices[1], mesh.vertices[3] };
+    MB_CHK_SET_ERR( mb->create_element( MBTRI, first, 3, mesh.cells[0] ), "Failed to create first test cell" );
+    MB_CHK_SET_ERR( mb->create_element( MBTRI, second, 3, mesh.cells[1] ), "Failed to create second test cell" );
+    MB_CHK_SET_ERR( mb->get_adjacencies( mesh.cells, 2, 1, true, mesh.edges, Interface::UNION ),
+                    "Failed to create explicit test edges" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.vertices, 4 ), "Failed to add test vertices" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.edges ), "Failed to add test edges" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.cells, 2 ), "Failed to add test cells" );
+    return MB_SUCCESS;
+}
+
+ErrorCode assign_ids( Interface* mb, const TwoTriangleMesh& mesh )
+{
+    Tag gid                 = mb->globalId_tag();
+    const int vertex_ids[4] = { 10, 40, 20, 30 };
+    MB_CHK_SET_ERR( mb->tag_set_data( gid, mesh.vertices, 4, vertex_ids ), "Failed to set vertex IDs" );
+
+    int edge_id = 105;
+    for( Range::const_iterator it = mesh.edges.begin(); it != mesh.edges.end(); ++it, --edge_id )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &edge_id ), "Failed to set edge ID" );
+    return MB_SUCCESS;
+}
+
+ErrorCode assign_sequential_ids( Interface* mb, const Range& vertices, const Range& edges )
+{
+    Tag gid = mb->globalId_tag();
+    int id  = 1;
+    for( Range::const_iterator it = vertices.begin(); it != vertices.end(); ++it, ++id )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &id ), "Failed to set test vertex ID" );
+    id = 101;
+    for( Range::const_iterator it = edges.begin(); it != edges.end(); ++it, ++id )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &id ), "Failed to set test edge ID" );
+    return MB_SUCCESS;
+}
+
+const EdgeDof* find_edge( const EdgeDofTopology& topology, int low_gid, int high_gid )
+{
+    const std::vector< EdgeDof >& edges = topology.edges();
+    for( std::vector< EdgeDof >::const_iterator it = edges.begin(); it != edges.end(); ++it )
+        if( it->low_vertex_gid == low_gid && it->high_vertex_gid == high_gid ) return &( *it );
+    return NULL;
+}
+
+#ifdef MOAB_HAVE_EIGEN3
+struct SphericalQuad
+{
+    EntityHandle set;
+    EntityHandle cell;
+    EntityHandle vertices[4];
+    Range edges;
+};
+
+CartVect sphere_point( double x, double y )
+{
+    CartVect point( 1.0, -y, x );
+    point.normalize();
+    return point;
+}
+
+ErrorCode make_spherical_quad( Interface* mb,
+                               const double xy[8],
+                               int cell_gid,
+                               int first_vertex_gid,
+                               int first_edge_gid,
+                               SphericalQuad& mesh )
+{
+    MB_CHK_SET_ERR( mb->create_meshset( MESHSET_SET, mesh.set ), "Failed to create spherical test meshset" );
+    for( int i = 0; i < 4; ++i )
+    {
+        const CartVect point = sphere_point( xy[2 * i], xy[2 * i + 1] );
+        MB_CHK_SET_ERR( mb->create_vertex( point.array(), mesh.vertices[i] ), "Failed to create spherical vertex" );
+    }
+    MB_CHK_SET_ERR( mb->create_element( MBQUAD, mesh.vertices, 4, mesh.cell ), "Failed to create spherical quad" );
+    MB_CHK_SET_ERR( mb->get_adjacencies( &mesh.cell, 1, 1, true, mesh.edges, Interface::UNION ),
+                    "Failed to create spherical edges" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.vertices, 4 ), "Failed to add spherical vertices" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.edges ), "Failed to add spherical edges" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, &mesh.cell, 1 ), "Failed to add spherical cell" );
+
+    Tag gid = mb->globalId_tag();
+    int vertex_gids[4];
+    for( int i = 0; i < 4; ++i ) vertex_gids[i] = first_vertex_gid + i;
+    MB_CHK_SET_ERR( mb->tag_set_data( gid, mesh.vertices, 4, vertex_gids ), "Failed to set spherical vertex IDs" );
+    MB_CHK_SET_ERR( mb->tag_set_data( gid, &mesh.cell, 1, &cell_gid ), "Failed to set spherical cell ID" );
+    int edge_gid = first_edge_gid;
+    for( Range::const_iterator it = mesh.edges.begin(); it != mesh.edges.end(); ++it, ++edge_gid )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &edge_gid ), "Failed to set spherical edge ID" );
+    return MB_SUCCESS;
+}
+
+void local_edge_fluxes( const double xy[8], bool harmonic, std::vector< double >& fluxes )
+{
+    fluxes.resize( 4 );
+    for( int i = 0; i < 4; ++i )
+    {
+        const int j = ( i + 1 ) % 4;
+        const double ax = xy[2 * i], ay = xy[2 * i + 1];
+        const double bx = xy[2 * j], by = xy[2 * j + 1];
+        if( harmonic )
+        {
+            const double potential_a = ax * ax - ay * ay + 0.35 * ( 2.0 * ax * ay );
+            const double potential_b = bx * bx - by * by + 0.35 * ( 2.0 * bx * by );
+            fluxes[i]                 = -( potential_b - potential_a );
+        }
+        else
+        {
+            const double ux = 0.7, uy = -0.25;
+            fluxes[i] = ux * ( by - ay ) - uy * ( bx - ax );
+        }
+    }
+}
+
+std::vector< double > unique_fluxes( const EdgeDofTopology& topology,
+                                     EntityHandle cell,
+                                     const std::vector< double >& directed )
+{
+    std::vector< double > values( topology.edges().size(), 0.0 );
+    const std::vector< CellEdgeIncidence >& incidences = topology.incidences();
+    for( std::vector< CellEdgeIncidence >::const_iterator it = incidences.begin(); it != incidences.end(); ++it )
+    {
+        if( it->cell != cell ) continue;
+        size_t column = 0;
+        while( topology.edges()[column].global_id != it->edge_global_id ) ++column;
+        values[column] = it->orientation * directed[it->local_edge];
+    }
+    return values;
+}
+
+void test_spherical_p0_reintegrates_constant_and_harmonic_patches()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, reconstruction ) );
+    for( int patch = 0; patch < 2; ++patch )
+    {
+        std::vector< double > directed;
+        local_edge_fluxes( xy, patch == 1, directed );
+        const std::vector< double > values = unique_fluxes( topology, source.cell, directed );
+        std::vector< double > recovered;
+        CHECK_ERR( reintegrate_spherical_p0_fluxes( reconstruction, values, recovered ) );
+        CHECK_EQUAL( directed.size(), recovered.size() );
+        for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 5.0e-13 );
+    }
+}
+
+std::vector< EdgeIntersectionRecord > whole_edge_records( const SphericalQuad& target, int source_gid )
+{
+    std::vector< EdgeIntersectionRecord > records;
+    for( int i = 0; i < 4; ++i )
+    {
+        const int j = ( i + 1 ) % 4;
+        EdgeIntersectionSegment segment;
+        segment.subedge           = 0;
+        segment.start_vertex      = target.vertices[i];
+        segment.end_vertex        = target.vertices[j];
+        segment.source_parent_gid = source_gid;
+        segment.source_parent_gids.push_back( source_gid );
+        segment.orientation = 1;
+        EdgeIntersectionRecord record;
+        record.target_edge        = 0;
+        record.recovered_fraction = 1.0;
+        record.segments.push_back( segment );
+        records.push_back( record );
+    }
+    return records;
+}
+
+void bind_record_edges( const EdgeDofTopology& target_topology, std::vector< EdgeIntersectionRecord >& records )
+{
+    const std::vector< CellEdgeIncidence >& incidence = target_topology.incidences();
+    CHECK_EQUAL( records.size(), incidence.size() );
+    for( size_t i = 0; i < records.size(); ++i )
+    {
+        records[incidence[i].local_edge].target_edge = incidence[i].edge;
+        records[incidence[i].local_edge].segments[0].subedge = incidence[i].edge;
+    }
+}
+
+void test_raw_unique_edge_identity_map()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad mesh;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    std::vector< EdgeIntersectionRecord > records = whole_edge_records( mesh, 71 );
+    bind_record_edges( topology, records );
+
+    RawUniqueEdgeMap map;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, topology, topology, records, map ) );
+    CHECK_EQUAL( 4, static_cast< int >( map.weights.rows() ) );
+    CHECK_EQUAL( 4, static_cast< int >( map.weights.cols() ) );
+    const Eigen::MatrixXd dense( map.weights );
+    CHECK_REAL_EQUAL( 0.0, ( dense - Eigen::MatrixXd::Identity( 4, 4 ) ).cwiseAbs().maxCoeff(), 5.0e-13 );
+}
+
+void test_nonmatching_raw_map_matches_direct_segment_transfer()
+{
+    Core core;
+    const double source_xy[8] = { -0.4, -0.35, 0.42, -0.31, 0.38, 0.37, -0.36, 0.41 };
+    const double target_xy[8] = { 0.0, -0.23, 0.25, 0.0, 0.0, 0.29, -0.27, 0.0 };
+    SphericalQuad source, target;
+    CHECK_ERR( make_spherical_quad( &core, source_xy, 71, 101, 201, source ) );
+    CHECK_ERR( make_spherical_quad( &core, target_xy, 81, 301, 401, target ) );
+    EdgeDofTopology source_topology, target_topology;
+    CHECK_ERR( source_topology.build( &core, source.set ) );
+    CHECK_ERR( target_topology.build( &core, target.set ) );
+    std::vector< EdgeIntersectionRecord > records = whole_edge_records( target, 71 );
+    bind_record_edges( target_topology, records );
+
+    RawUniqueEdgeMap map;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map ) );
+    std::vector< double > directed;
+    local_edge_fluxes( source_xy, true, directed );
+    const std::vector< double > source_values = unique_fluxes( source_topology, source.cell, directed );
+    Eigen::VectorXd input( source_values.size() );
+    for( size_t i = 0; i < source_values.size(); ++i ) input( i ) = source_values[i];
+    const Eigen::VectorXd sparse = map.weights * input;
+
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, source_topology, reconstruction ) );
+    for( size_t row = 0; row < records.size(); ++row )
+    {
+        Eigen::RowVectorXd functional;
+        CHECK_ERR( spherical_p0_segment_functional( &core, reconstruction, records[row].segments[0].start_vertex,
+                                                     records[row].segments[0].end_vertex, functional ) );
+        int target_orientation = 0;
+        for( std::vector< CellEdgeIncidence >::const_iterator it = target_topology.incidences().begin();
+             it != target_topology.incidences().end(); ++it )
+            if( it->local_edge == static_cast< int >( row ) ) target_orientation = it->orientation;
+        const double direct = target_orientation * functional.dot( input );
+        CHECK_REAL_EQUAL( direct, sparse( row ), 5.0e-13 );
+    }
+}
+
+void test_multi_segment_raw_map_accumulates_across_source_cells()
+{
+    Core core;
+    const double a_xy[8] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3 };
+    const double b_xy[8] = { 0.0, -0.3, 0.4, -0.3, 0.4, 0.3, 0.0, 0.3 };
+    const double t_xy[8] = { -0.1, -0.1, 0.1, -0.1, 0.1, 0.1, -0.1, 0.1 };
+    SphericalQuad a, b, t;
+    CHECK_ERR( make_spherical_quad( &core, a_xy, 71, 101, 201, a ) );
+    CHECK_ERR( make_spherical_quad( &core, b_xy, 72, 111, 211, b ) );
+    CHECK_ERR( make_spherical_quad( &core, t_xy, 90, 301, 401, t ) );
+
+    EntityHandle source_set;
+    CHECK_ERR( core.create_meshset( MESHSET_SET, source_set ) );
+    CHECK_ERR( core.add_entities( source_set, a.vertices, 4 ) );
+    CHECK_ERR( core.add_entities( source_set, b.vertices, 4 ) );
+    CHECK_ERR( core.add_entities( source_set, a.edges ) );
+    CHECK_ERR( core.add_entities( source_set, b.edges ) );
+    CHECK_ERR( core.add_entities( source_set, &a.cell, 1 ) );
+    CHECK_ERR( core.add_entities( source_set, &b.cell, 1 ) );
+
+    EdgeDofTopology source_topology, target_topology;
+    CHECK_ERR( source_topology.build( &core, source_set ) );
+    CHECK_ERR( target_topology.build( &core, t.set ) );
+
+    const CartVect mid_bottom_point = sphere_point( 0.0, -0.1 );
+    const CartVect mid_top_point    = sphere_point( 0.0, 0.1 );
+    EntityHandle mid_bottom, mid_top;
+    CHECK_ERR( core.create_vertex( mid_bottom_point.array(), mid_bottom ) );
+    CHECK_ERR( core.create_vertex( mid_top_point.array(), mid_top ) );
+
+    // Local edge index i connects target quad vertex i to vertex (i+1)%4.
+    // Edge 0 (bottom) and edge 2 (top) straddle the A/B boundary at x = 0 and
+    // are each split into two segments owned by different source cells.
+    std::vector< EdgeIntersectionRecord > records( 4 );
+
+    EdgeIntersectionSegment seg_bottom_a;
+    seg_bottom_a.subedge           = 0;
+    seg_bottom_a.start_vertex      = t.vertices[0];
+    seg_bottom_a.end_vertex        = mid_bottom;
+    seg_bottom_a.orientation       = 1;
+    seg_bottom_a.source_parent_gid = 71;
+    seg_bottom_a.source_parent_gids.push_back( 71 );
+    EdgeIntersectionSegment seg_bottom_b;
+    seg_bottom_b.subedge           = 0;
+    seg_bottom_b.start_vertex      = mid_bottom;
+    seg_bottom_b.end_vertex        = t.vertices[1];
+    seg_bottom_b.orientation       = 1;
+    seg_bottom_b.source_parent_gid = 72;
+    seg_bottom_b.source_parent_gids.push_back( 72 );
+    records[0].recovered_fraction = 1.0;
+    records[0].segments.push_back( seg_bottom_a );
+    records[0].segments.push_back( seg_bottom_b );
+
+    EdgeIntersectionSegment seg_right;
+    seg_right.subedge           = 0;
+    seg_right.start_vertex      = t.vertices[1];
+    seg_right.end_vertex        = t.vertices[2];
+    seg_right.orientation       = 1;
+    seg_right.source_parent_gid = 72;
+    seg_right.source_parent_gids.push_back( 72 );
+    records[1].recovered_fraction = 1.0;
+    records[1].segments.push_back( seg_right );
+
+    EdgeIntersectionSegment seg_top_b;
+    seg_top_b.subedge           = 0;
+    seg_top_b.start_vertex      = t.vertices[2];
+    seg_top_b.end_vertex        = mid_top;
+    seg_top_b.orientation       = 1;
+    seg_top_b.source_parent_gid = 72;
+    seg_top_b.source_parent_gids.push_back( 72 );
+    EdgeIntersectionSegment seg_top_a;
+    seg_top_a.subedge           = 0;
+    seg_top_a.start_vertex      = mid_top;
+    seg_top_a.end_vertex        = t.vertices[3];
+    seg_top_a.orientation       = 1;
+    seg_top_a.source_parent_gid = 71;
+    seg_top_a.source_parent_gids.push_back( 71 );
+    records[2].recovered_fraction = 1.0;
+    records[2].segments.push_back( seg_top_b );
+    records[2].segments.push_back( seg_top_a );
+
+    EdgeIntersectionSegment seg_left;
+    seg_left.subedge           = 0;
+    seg_left.start_vertex      = t.vertices[3];
+    seg_left.end_vertex        = t.vertices[0];
+    seg_left.orientation       = 1;
+    seg_left.source_parent_gid = 71;
+    seg_left.source_parent_gids.push_back( 71 );
+    records[3].recovered_fraction = 1.0;
+    records[3].segments.push_back( seg_left );
+
+    const std::vector< CellEdgeIncidence >& target_incidence = target_topology.incidences();
+    CHECK_EQUAL( (size_t)4, target_incidence.size() );
+    for( size_t i = 0; i < target_incidence.size(); ++i )
+        records[target_incidence[i].local_edge].target_edge = target_incidence[i].edge;
+
+    RawUniqueEdgeMap map;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map ) );
+    CHECK_EQUAL( 4, static_cast< int >( map.weights.rows() ) );
+    CHECK_EQUAL( 8, static_cast< int >( map.weights.cols() ) );
+
+    std::vector< double > directed_a, directed_b;
+    local_edge_fluxes( a_xy, true, directed_a );
+    local_edge_fluxes( b_xy, true, directed_b );
+    const std::vector< double > unique_a = unique_fluxes( source_topology, a.cell, directed_a );
+    const std::vector< double > unique_b = unique_fluxes( source_topology, b.cell, directed_b );
+    CHECK_EQUAL( unique_a.size(), unique_b.size() );
+    Eigen::VectorXd input( unique_a.size() );
+    for( size_t i = 0; i < unique_a.size(); ++i ) input( i ) = unique_a[i] + unique_b[i];
+    const Eigen::VectorXd sparse = map.weights * input;
+
+    SphericalP0Reconstruction reconstruction_a, reconstruction_b;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, a.cell, source_topology, reconstruction_a ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, b.cell, source_topology, reconstruction_b ) );
+
+    for( size_t row = 0; row < records.size(); ++row )
+    {
+        int target_orientation = 0;
+        for( std::vector< CellEdgeIncidence >::const_iterator it = target_incidence.begin();
+             it != target_incidence.end(); ++it )
+            if( it->local_edge == static_cast< int >( row ) ) target_orientation = it->orientation;
+
+        double direct = 0.0;
+        for( size_t segment_index = 0; segment_index < records[row].segments.size(); ++segment_index )
+        {
+            const EdgeIntersectionSegment& segment = records[row].segments[segment_index];
+            const SphericalP0Reconstruction& selected =
+                ( segment.source_parent_gid == 71 ) ? reconstruction_a : reconstruction_b;
+            Eigen::RowVectorXd functional;
+            CHECK_ERR( spherical_p0_segment_functional( &core, selected, segment.start_vertex, segment.end_vertex,
+                                                         functional ) );
+            direct += functional.dot( input );
+        }
+        direct *= target_orientation;
+        CHECK_REAL_EQUAL( direct, sparse( row ), 5.0e-13 );
+    }
+}
+#endif
+
+void check_invalid_tag_schema( Core& core,
+                               const TwoTriangleMesh& mesh,
+                               const char* edge_tag_name,
+                               const char* vertex_tag_name )
+{
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set, edge_tag_name, vertex_tag_name ) );
+    std::string error;
+    CHECK_ERR( core.get_last_error( error ) );
+    CHECK( error.find( "scalar integer tag" ) != std::string::npos );
+}
+
+void test_deterministic_topology_and_incidence()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    CHECK_EQUAL( (size_t)5, topology.edges().size() );
+    CHECK_EQUAL( (size_t)6, topology.incidences().size() );
+
+    for( size_t i = 1; i < topology.edges().size(); ++i )
+        CHECK( topology.edges()[i - 1].global_id < topology.edges()[i].global_id );
+
+    const EdgeDof* shared = find_edge( topology, 20, 40 );
+    CHECK( shared != NULL );
+    CHECK_EQUAL( mesh.vertices[2], shared->low_vertex );
+    CHECK_EQUAL( mesh.vertices[1], shared->high_vertex );
+
+    int first_sign                                    = 0;
+    int second_sign                                   = 0;
+    const std::vector< CellEdgeIncidence >& incidence = topology.incidences();
+    for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
+    {
+        if( it->edge_global_id != shared->global_id ) continue;
+        if( it->cell == mesh.cells[0] ) first_sign = it->orientation;
+        if( it->cell == mesh.cells[1] ) second_sign = it->orientation;
+    }
+    CHECK_EQUAL( -1, first_sign );
+    CHECK_EQUAL( 1, second_sign );
+}
+
+void test_topology_rejects_invalid_ids_and_connectivity()
+{
+    {
+        Core core;
+        TwoTriangleMesh mesh;
+        CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+        EdgeDofTopology topology;
+        CHECK_EQUAL( MB_TAG_NOT_FOUND, topology.build( &core, mesh.set, "NO_EDGE_IDS" ) );
+    }
+    {
+        Core core;
+        TwoTriangleMesh mesh;
+        CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+        CHECK_ERR( assign_ids( &core, mesh ) );
+        const int invalid = -2;
+        Tag gid           = core.globalId_tag();
+        EntityHandle edge = mesh.edges.front();
+        CHECK_ERR( core.tag_set_data( gid, &edge, 1, &invalid ) );
+        EdgeDofTopology topology;
+        CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+    }
+    {
+        Core core;
+        TwoTriangleMesh mesh;
+        CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+        CHECK_ERR( assign_ids( &core, mesh ) );
+        Tag gid                    = core.globalId_tag();
+        EntityHandle edge_pair[2]  = { mesh.edges[0], mesh.edges[1] };
+        const int duplicate_ids[2] = { 77, 77 };
+        CHECK_ERR( core.tag_set_data( gid, edge_pair, 2, duplicate_ids ) );
+        EdgeDofTopology topology;
+        CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+    }
+    {
+        Core core;
+        TwoTriangleMesh mesh;
+        CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+        CHECK_ERR( assign_ids( &core, mesh ) );
+        Tag gid                    = core.globalId_tag();
+        const int duplicate_ids[2] = { 12, 12 };
+        CHECK_ERR( core.tag_set_data( gid, mesh.vertices, 2, duplicate_ids ) );
+        EdgeDofTopology topology;
+        CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+    }
+    {
+        Core core;
+        TwoTriangleMesh mesh;
+        CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+        CHECK_ERR( assign_ids( &core, mesh ) );
+        EntityHandle duplicate_conn[2] = { mesh.vertices[0], mesh.vertices[0] };
+        CHECK_ERR( core.set_connectivity( mesh.edges.front(), duplicate_conn, 2 ) );
+        EdgeDofTopology topology;
+        CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+    }
+}
+
+void test_topology_rejects_wrong_type_edge_id_tag()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+    double default_value = 1.0;
+    Tag tag;
+    CHECK_ERR(
+        core.tag_get_handle( "DOUBLE_EDGE_ID", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+    check_invalid_tag_schema( core, mesh, "DOUBLE_EDGE_ID", "GLOBAL_ID" );
+}
+
+void test_topology_rejects_wrong_length_edge_id_tag()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+    const int default_value[2] = { 1, 2 };
+    Tag tag;
+    CHECK_ERR(
+        core.tag_get_handle( "VECTOR_EDGE_ID", 2, MB_TYPE_INTEGER, tag, MB_TAG_DENSE | MB_TAG_CREAT, default_value ) );
+    check_invalid_tag_schema( core, mesh, "VECTOR_EDGE_ID", "GLOBAL_ID" );
+}
+
+void test_topology_rejects_wrong_type_vertex_id_tag()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+    double default_value = 1.0;
+    Tag tag;
+    CHECK_ERR( core.tag_get_handle( "DOUBLE_VERTEX_ID", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_value ) );
+    check_invalid_tag_schema( core, mesh, "GLOBAL_ID", "DOUBLE_VERTEX_ID" );
+}
+
+void test_topology_rejects_wrong_length_vertex_id_tag()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+    const int default_value[2] = { 1, 2 };
+    Tag tag;
+    CHECK_ERR( core.tag_get_handle( "VECTOR_VERTEX_ID", 2, MB_TYPE_INTEGER, tag, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    default_value ) );
+    check_invalid_tag_schema( core, mesh, "GLOBAL_ID", "VECTOR_VERTEX_ID" );
+}
+
+void test_topology_rejects_missing_explicit_edge()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+    const EntityHandle omitted = mesh.edges.front();
+    CHECK_ERR( core.remove_entities( mesh.set, &omitted, 1 ) );
+
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+}
+
+void test_topology_rejects_nonpositive_endpoint_gid()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+    const int invalid = 0;
+    Tag gid           = core.globalId_tag();
+    CHECK_ERR( core.tag_set_data( gid, mesh.vertices, 1, &invalid ) );
+
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+}
+
+void test_topology_rejects_duplicate_endpoint_gid_pair()
+{
+    Core core;
+    TwoTriangleMesh mesh;
+    CHECK_ERR( make_two_triangle_mesh( &core, mesh ) );
+    CHECK_ERR( assign_ids( &core, mesh ) );
+
+    const EntityHandle* conn = NULL;
+    int conn_size            = 0;
+    CHECK_ERR( core.get_connectivity( mesh.edges.front(), conn, conn_size ) );
+    EntityHandle duplicate;
+    CHECK_ERR( core.create_element( MBEDGE, conn, conn_size, duplicate ) );
+    CHECK_ERR( core.add_entities( mesh.set, &duplicate, 1 ) );
+    const int duplicate_gid = 200;
+    Tag gid                 = core.globalId_tag();
+    CHECK_ERR( core.tag_set_data( gid, &duplicate, 1, &duplicate_gid ) );
+
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, mesh.set ) );
+}
+
+void test_topology_rejects_more_than_two_cells_per_edge()
+{
+    Core core;
+    EntityHandle set;
+    CHECK_ERR( core.create_meshset( MESHSET_SET, set ) );
+    const double coords[15] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.5, -1.0, 0.0, 0.5, 0.0, 1.0 };
+    Range vertices;
+    CHECK_ERR( core.create_vertices( coords, 5, vertices ) );
+    EntityHandle cell_conn[9] = { vertices[0], vertices[1], vertices[2], vertices[1], vertices[0],
+                                  vertices[3], vertices[0], vertices[1], vertices[4] };
+    EntityHandle cells[3];
+    for( int i = 0; i < 3; ++i )
+        CHECK_ERR( core.create_element( MBTRI, cell_conn + 3 * i, 3, cells[i] ) );
+    Range edges;
+    CHECK_ERR( core.get_adjacencies( cells, 3, 1, true, edges, Interface::UNION ) );
+    CHECK_ERR( core.add_entities( set, vertices ) );
+    CHECK_ERR( core.add_entities( set, edges ) );
+    CHECK_ERR( core.add_entities( set, cells, 3 ) );
+    CHECK_ERR( assign_sequential_ids( &core, vertices, edges ) );
+
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, set ) );
+}
+
+void test_topology_rejects_same_oriented_duplicate_cells()
+{
+    Core core;
+    EntityHandle set;
+    CHECK_ERR( core.create_meshset( MESHSET_SET, set ) );
+    const double coords[9] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0 };
+    Range vertices;
+    CHECK_ERR( core.create_vertices( coords, 3, vertices ) );
+    EntityHandle conn[3] = { vertices[0], vertices[1], vertices[2] };
+    EntityHandle cells[2];
+    CHECK_ERR( core.create_element( MBTRI, conn, 3, cells[0] ) );
+    CHECK_ERR( core.create_element( MBTRI, conn, 3, cells[1] ) );
+    Range edges;
+    CHECK_ERR( core.get_adjacencies( cells, 2, 1, true, edges, Interface::UNION ) );
+    CHECK_ERR( core.add_entities( set, vertices ) );
+    CHECK_ERR( core.add_entities( set, edges ) );
+    CHECK_ERR( core.add_entities( set, cells, 2 ) );
+    CHECK_ERR( assign_sequential_ids( &core, vertices, edges ) );
+
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, set ) );
+}
+
+void test_topology_rejects_one_cell_referencing_edge_twice()
+{
+    Core core;
+    EntityHandle set;
+    CHECK_ERR( core.create_meshset( MESHSET_SET, set ) );
+    const double coords[9] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0 };
+    Range vertices;
+    CHECK_ERR( core.create_vertices( coords, 3, vertices ) );
+    EntityHandle conn[4] = { vertices[0], vertices[1], vertices[2], vertices[1] };
+    EntityHandle cell;
+    CHECK_ERR( core.create_element( MBPOLYGON, conn, 4, cell ) );
+    Range edges;
+    CHECK_ERR( core.get_adjacencies( &cell, 1, 1, true, edges, Interface::UNION ) );
+    CHECK_ERR( core.add_entities( set, vertices ) );
+    CHECK_ERR( core.add_entities( set, edges ) );
+    CHECK_ERR( core.add_entities( set, &cell, 1 ) );
+    CHECK_ERR( assign_sequential_ids( &core, vertices, edges ) );
+
+    EdgeDofTopology topology;
+    CHECK_EQUAL( MB_FAILURE, topology.build( &core, set ) );
+}
+
+class TestIntx2MeshEdges : public Intx2MeshEdges
+{
+  public:
+    explicit TestIntx2MeshEdges( Interface* mb ) : Intx2MeshEdges( mb ) {}
+
+    void set_edge_split_sets( EntityHandle target_set, EntityHandle overlap_set )
+    {
+        mbs2   = target_set;
+        outSet = overlap_set;
+    }
+
+    ErrorCode record( EntityHandle target_edge,
+                      std::vector< EntityHandle >& subedges,
+                      std::vector< EntityHandle >& subedge_vertices,
+                      Tag source_parent_tag,
+                      double recovered_fraction = 1.0 )
+    {
+        const EntityHandle* target_conn = NULL;
+        int count                       = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( target_edge, target_conn, count ),
+                        "Failed to get test target-edge connectivity" );
+        return recordEdgeDecomposition( target_edge, subedges, subedge_vertices, target_conn, recovered_fraction,
+                                        source_parent_tag );
+    }
+};
+
+void test_ordered_decomposition_preserves_orientation_and_parent()
+{
+    Core core;
+    const double coords[15] = { 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.25, 0.5, 0.0, 0.75, 0.5, 0.0 };
+    EntityHandle vertices[5];
+    for( int i = 0; i < 5; ++i )
+        CHECK_ERR( core.create_vertex( coords + 3 * i, vertices[i] ) );
+
+    EntityHandle target_conn[2]  = { vertices[0], vertices[2] };
+    EntityHandle reverse_conn[2] = { vertices[1], vertices[0] };
+    EntityHandle forward_conn[2] = { vertices[1], vertices[2] };
+    EntityHandle target_edge, reverse_edge, forward_edge;
+    CHECK_ERR( core.create_element( MBEDGE, target_conn, 2, target_edge ) );
+    CHECK_ERR( core.create_element( MBEDGE, reverse_conn, 2, reverse_edge ) );
+    CHECK_ERR( core.create_element( MBEDGE, forward_conn, 2, forward_edge ) );
+
+    EntityHandle first_poly_conn[3]  = { vertices[0], vertices[1], vertices[3] };
+    EntityHandle second_poly_conn[3] = { vertices[1], vertices[2], vertices[4] };
+    EntityHandle polygons[2];
+    CHECK_ERR( core.create_element( MBTRI, first_poly_conn, 3, polygons[0] ) );
+    CHECK_ERR( core.create_element( MBTRI, second_poly_conn, 3, polygons[1] ) );
+    int default_parent = 0;
+    Tag parent_tag;
+    CHECK_ERR( core.tag_get_handle( "SourceParent", 1, MB_TYPE_INTEGER, parent_tag, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_parent ) );
+    const int parent_ids[2] = { 31, 47 };
+    CHECK_ERR( core.tag_set_data( parent_tag, polygons, 2, parent_ids ) );
+
+    std::vector< EntityHandle > subedges;
+    subedges.push_back( forward_edge );
+    subedges.push_back( reverse_edge );
+    std::vector< EntityHandle > endpoints;
+    endpoints.push_back( vertices[1] );
+    endpoints.push_back( vertices[2] );
+    endpoints.push_back( vertices[1] );
+    endpoints.push_back( vertices[0] );
+
+    TestIntx2MeshEdges worker( &core );
+    CHECK_ERR( worker.record( target_edge, subedges, endpoints, parent_tag ) );
+    const std::vector< EdgeIntersectionRecord >& records = worker.edge_decompositions();
+    CHECK_EQUAL( (size_t)1, records.size() );
+    CHECK_EQUAL( target_edge, records[0].target_edge );
+    CHECK_REAL_EQUAL( 1.0, records[0].recovered_fraction, 0.0 );
+    CHECK_EQUAL( (size_t)2, records[0].segments.size() );
+    CHECK_EQUAL( vertices[0], records[0].segments[0].start_vertex );
+    CHECK_EQUAL( vertices[1], records[0].segments[0].end_vertex );
+    CHECK_EQUAL( -1, records[0].segments[0].orientation );
+    CHECK_EQUAL( 31, records[0].segments[0].source_parent_gid );
+    CHECK_EQUAL( vertices[1], records[0].segments[1].start_vertex );
+    CHECK_EQUAL( vertices[2], records[0].segments[1].end_vertex );
+    CHECK_EQUAL( 1, records[0].segments[1].orientation );
+    CHECK_EQUAL( 47, records[0].segments[1].source_parent_gid );
+}
+
+void test_decomposition_preserves_distinct_source_parents()
+{
+    Core core;
+    const double coords[12] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.5, -1.0, 0.0 };
+    EntityHandle vertices[4];
+    for( int i = 0; i < 4; ++i )
+        CHECK_ERR( core.create_vertex( coords + 3 * i, vertices[i] ) );
+    EntityHandle edge_conn[2] = { vertices[0], vertices[1] };
+    EntityHandle edge;
+    CHECK_ERR( core.create_element( MBEDGE, edge_conn, 2, edge ) );
+    EntityHandle first_conn[3]  = { vertices[0], vertices[1], vertices[2] };
+    EntityHandle second_conn[3] = { vertices[1], vertices[0], vertices[3] };
+    EntityHandle polygons[2];
+    CHECK_ERR( core.create_element( MBTRI, first_conn, 3, polygons[0] ) );
+    CHECK_ERR( core.create_element( MBTRI, second_conn, 3, polygons[1] ) );
+    int default_parent = 0;
+    Tag parent_tag;
+    CHECK_ERR( core.tag_get_handle( "SourceParent", 1, MB_TYPE_INTEGER, parent_tag, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_parent ) );
+    const int parent_ids[2] = { 8, 9 };
+    CHECK_ERR( core.tag_set_data( parent_tag, polygons, 2, parent_ids ) );
+    std::vector< EntityHandle > subedges( 1, edge );
+    std::vector< EntityHandle > endpoints;
+    endpoints.push_back( vertices[0] );
+    endpoints.push_back( vertices[1] );
+
+    TestIntx2MeshEdges worker( &core );
+    CHECK_ERR( worker.record( edge, subedges, endpoints, parent_tag ) );
+    const EdgeIntersectionSegment& segment = worker.edge_decompositions()[0].segments[0];
+    CHECK_EQUAL( 8, segment.source_parent_gid );
+    const int expected[2] = { 8, 9 };
+    CHECK_ARRAYS_EQUAL( expected, 2, &segment.source_parent_gids[0], segment.source_parent_gids.size() );
+}
+
+void test_identity_decomposition_accepts_equal_parents_and_fraction()
+{
+    Core core;
+    const double coords[12] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 1.0, 0.0, 0.5, -1.0, 0.0 };
+    EntityHandle vertices[4];
+    for( int i = 0; i < 4; ++i )
+        CHECK_ERR( core.create_vertex( coords + 3 * i, vertices[i] ) );
+    EntityHandle edge_conn[2] = { vertices[0], vertices[1] };
+    EntityHandle edge;
+    CHECK_ERR( core.create_element( MBEDGE, edge_conn, 2, edge ) );
+    EntityHandle first_conn[3]  = { vertices[0], vertices[1], vertices[2] };
+    EntityHandle second_conn[3] = { vertices[1], vertices[0], vertices[3] };
+    EntityHandle polygons[2];
+    CHECK_ERR( core.create_element( MBTRI, first_conn, 3, polygons[0] ) );
+    CHECK_ERR( core.create_element( MBTRI, second_conn, 3, polygons[1] ) );
+    int default_parent = 0;
+    Tag parent_tag;
+    CHECK_ERR( core.tag_get_handle( "SourceParent", 1, MB_TYPE_INTEGER, parent_tag, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_parent ) );
+    const int parent_ids[2] = { 13, 13 };
+    CHECK_ERR( core.tag_set_data( parent_tag, polygons, 2, parent_ids ) );
+    std::vector< EntityHandle > subedges( 1, edge );
+    std::vector< EntityHandle > endpoints;
+    endpoints.push_back( vertices[0] );
+    endpoints.push_back( vertices[1] );
+
+    TestIntx2MeshEdges worker( &core );
+    CHECK_ERR( worker.record( edge, subedges, endpoints, parent_tag, 0.625 ) );
+    const std::vector< EdgeIntersectionRecord >& records = worker.edge_decompositions();
+    CHECK_EQUAL( (size_t)1, records.size() );
+    CHECK_REAL_EQUAL( 0.625, records[0].recovered_fraction, 0.0 );
+    CHECK_EQUAL( (size_t)1, records[0].segments.size() );
+    CHECK_EQUAL( edge, records[0].segments[0].subedge );
+    CHECK_EQUAL( vertices[0], records[0].segments[0].start_vertex );
+    CHECK_EQUAL( vertices[1], records[0].segments[0].end_vertex );
+    CHECK_EQUAL( 1, records[0].segments[0].orientation );
+    CHECK_EQUAL( 13, records[0].segments[0].source_parent_gid );
+}
+
+void test_edge_splits_public_identity_workflow()
+{
+    Core core;
+    EntityHandle target_set, overlap_set;
+    CHECK_ERR( core.create_meshset( MESHSET_SET, target_set ) );
+    CHECK_ERR( core.create_meshset( MESHSET_SET, overlap_set ) );
+    const double coords[12] = { 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0 };
+    Range vertices;
+    CHECK_ERR( core.create_vertices( coords, 4, vertices ) );
+    EntityHandle target_conn[6] = { vertices[0], vertices[1], vertices[2], vertices[1], vertices[0], vertices[3] };
+    EntityHandle target_cells[2], overlap_cells[2];
+    for( int i = 0; i < 2; ++i )
+    {
+        CHECK_ERR( core.create_element( MBTRI, target_conn + 3 * i, 3, target_cells[i] ) );
+        CHECK_ERR( core.create_element( MBTRI, target_conn + 3 * i, 3, overlap_cells[i] ) );
+    }
+    CHECK_ERR( core.add_entities( target_set, target_cells, 2 ) );
+    CHECK_ERR( core.add_entities( overlap_set, overlap_cells, 2 ) );
+    Range edges;
+    CHECK_ERR( core.get_adjacencies( target_cells, 2, 1, true, edges, Interface::UNION ) );
+
+    Tag gid                  = core.globalId_tag();
+    const int target_gids[2] = { 5, 6 };
+    CHECK_ERR( core.tag_set_data( gid, target_cells, 2, target_gids ) );
+    int default_parent = 0;
+    Tag target_parent, source_parent;
+    CHECK_ERR( core.tag_get_handle( "TargetParent", 1, MB_TYPE_INTEGER, target_parent, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_parent ) );
+    CHECK_ERR( core.tag_get_handle( "SourceParent", 1, MB_TYPE_INTEGER, source_parent, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_parent ) );
+    const int source_gids[2] = { 23, 11 };
+    CHECK_ERR( core.tag_set_data( target_parent, overlap_cells, 2, target_gids ) );
+    CHECK_ERR( core.tag_set_data( source_parent, overlap_cells, 2, source_gids ) );
+
+    const double default_value = 0.0;
+    Tag tag;
+    CHECK_ERR( core.tag_get_handle( "EdgeRecoveryFraction", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT,
+                                    &default_value ) );
+    CHECK_ERR(
+        core.tag_get_handle( "NumSubEnts", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+    CHECK_ERR( core.tag_get_handle( "AreaDiff", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+    CHECK_ERR( core.tag_get_handle( "Area", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+
+    TestIntx2MeshEdges worker( &core );
+    worker.set_edge_split_sets( target_set, overlap_set );
+    CHECK_ERR( worker.EdgeSplits( 1.0e-12 ) );
+    const std::vector< EdgeIntersectionRecord >& records = worker.edge_decompositions();
+    CHECK_EQUAL( edges.size(), records.size() );
+    int shared_records = 0;
+    for( std::vector< EdgeIntersectionRecord >::const_iterator it = records.begin(); it != records.end(); ++it )
+    {
+        CHECK_REAL_EQUAL( 1.0, it->recovered_fraction, 0.0 );
+        CHECK_EQUAL( (size_t)1, it->segments.size() );
+        CHECK_EQUAL( it->target_edge, it->segments[0].subedge );
+        CHECK_EQUAL( 1, it->segments[0].orientation );
+        const EdgeIntersectionSegment& segment = it->segments[0];
+        if( segment.source_parent_gids.size() == 2 )
+        {
+            const int expected[2] = { 11, 23 };
+            CHECK_ARRAYS_EQUAL( expected, 2, &segment.source_parent_gids[0], segment.source_parent_gids.size() );
+            CHECK_EQUAL( 11, segment.source_parent_gid );
+            ++shared_records;
+        }
+    }
+    CHECK_EQUAL( 1, shared_records );
+}
+
+}  // namespace
+
+int main()
+{
+    int failures = 0;
+    failures += RUN_TEST( test_deterministic_topology_and_incidence );
+    failures += RUN_TEST( test_topology_rejects_invalid_ids_and_connectivity );
+    failures += RUN_TEST( test_topology_rejects_wrong_type_edge_id_tag );
+    failures += RUN_TEST( test_topology_rejects_wrong_length_edge_id_tag );
+    failures += RUN_TEST( test_topology_rejects_wrong_type_vertex_id_tag );
+    failures += RUN_TEST( test_topology_rejects_wrong_length_vertex_id_tag );
+    failures += RUN_TEST( test_topology_rejects_missing_explicit_edge );
+    failures += RUN_TEST( test_topology_rejects_nonpositive_endpoint_gid );
+    failures += RUN_TEST( test_topology_rejects_duplicate_endpoint_gid_pair );
+    failures += RUN_TEST( test_topology_rejects_more_than_two_cells_per_edge );
+    failures += RUN_TEST( test_topology_rejects_same_oriented_duplicate_cells );
+    failures += RUN_TEST( test_topology_rejects_one_cell_referencing_edge_twice );
+    failures += RUN_TEST( test_ordered_decomposition_preserves_orientation_and_parent );
+    failures += RUN_TEST( test_decomposition_preserves_distinct_source_parents );
+    failures += RUN_TEST( test_identity_decomposition_accepts_equal_parents_and_fraction );
+    failures += RUN_TEST( test_edge_splits_public_identity_workflow );
+#ifdef MOAB_HAVE_EIGEN3
+    failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
+    failures += RUN_TEST( test_raw_unique_edge_identity_map );
+    failures += RUN_TEST( test_nonmatching_raw_map_matches_direct_segment_transfer );
+    failures += RUN_TEST( test_multi_segment_raw_map_accumulates_across_source_cells );
+#endif
+    return failures;
+}

@@ -79,6 +79,7 @@ libMOAB_la_SOURCES = \
   LloydSmoother.cpp \
   MBCNArrays.hpp \
   MergeMesh.cpp \
+  Remapping/MimeticEdgeMap.cpp \
   MeshSet.cpp \
   MeshSet.hpp \
   MeshSetSequence.cpp \
@@ -219,6 +220,7 @@ nobase_libMOAB_la_include_HEADERS = \
   moab/OrientedBoxTreeTool.hpp \
   moab/PartitionerBase.hpp \
   moab/ProgOptions.hpp \
+  moab/Remapping/MimeticEdgeMap.hpp \
   moab/Range.hpp \
   moab/RangeMap.hpp \
   moab/ReadUtilIface.hpp \
