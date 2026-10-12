@@ -368,6 +368,21 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
 
   endif()
 
+  # 2-rank parallel test for mimetic edge-flux-map ownership resolution and
+  # crystal-router-based deduplication across target-partition-boundary edges.
+  # Does not need TempestRemap, only MPI + Eigen3.
+  add_executable( mimetic_edge_map_parallel parallel/mimetic_edge_map_parallel.cpp )
+  target_link_libraries( mimetic_edge_map_parallel MOAB )
+  set_source_files_properties( parallel/mimetic_edge_map_parallel.cpp
+    COMPILE_FLAGS "${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+  if( MOAB_HAVE_EIGEN3 AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 2 )
+    add_test( mimetic_edge_map_parallel
+      ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+      ${EXECUTABLE_OUTPUT_PATH}/mimetic_edge_map_parallel ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( mimetic_edge_map_parallel PROPERTIES
+      TIMEOUT 120 LABELS "mimetic;parallel" )
+  endif()
+
 
 endif ( MOAB_HAVE_MPI AND MPI_FOUND )
 
