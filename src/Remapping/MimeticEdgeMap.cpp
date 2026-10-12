@@ -1,0 +1,729 @@
+#include "moab/Remapping/MimeticEdgeMap.hpp"
+
+#include "moab/ErrorHandler.hpp"
+#include "moab/Interface.hpp"
+#include "moab/IntxMesh/Intx2MeshEdges.hpp"
+#include "moab/Range.hpp"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <utility>
+
+#ifdef MOAB_HAVE_EIGEN3
+#include <cmath>
+#include <complex>
+#endif
+
+namespace moab
+{
+
+namespace
+{
+
+    bool edge_id_less( const EdgeDof& left, const EdgeDof& right )
+    {
+        return left.global_id < right.global_id;
+    }
+
+    ErrorCode validate_id_tag( Interface* mb, Tag tag, const std::string& tag_name, const char* role )
+    {
+        DataType type;
+        int length = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data_type( tag, type ),
+                        "Failed to get data type for " << role << " ID tag " << tag_name );
+        MB_CHK_SET_ERR( mb->tag_get_length( tag, length ),
+                        "Failed to get length for " << role << " ID tag " << tag_name );
+        if( type != MB_TYPE_INTEGER || length != 1 )
+            MB_CHK_SET_ERR( MB_FAILURE, "Configured "
+                                            << role << " ID tag " << tag_name
+                                            << " must be a scalar integer tag (type MB_TYPE_INTEGER, length 1)" );
+        return MB_SUCCESS;
+    }
+
+}  // namespace
+
+ErrorCode EdgeDofTopology::build( Interface* mb,
+                                  EntityHandle meshset,
+                                  const std::string& edge_id_tag_name,
+                                  const std::string& vertex_id_tag_name )
+{
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot build edge topology with a null MOAB interface" );
+
+    edges_.clear();
+    incidences_.clear();
+
+    Tag edge_id_tag;
+    Tag vertex_id_tag;
+    MB_CHK_SET_ERR( mb->tag_get_handle( edge_id_tag_name.c_str(), edge_id_tag ),
+                    "Failed to get edge ID tag " << edge_id_tag_name );
+    MB_CHK_SET_ERR( mb->tag_get_handle( vertex_id_tag_name.c_str(), vertex_id_tag ),
+                    "Failed to get vertex ID tag " << vertex_id_tag_name );
+    MB_CHK_SET_ERR( validate_id_tag( mb, edge_id_tag, edge_id_tag_name, "edge" ),
+                    "Configured edge ID tag " << edge_id_tag_name
+                                              << " must be a scalar integer tag (type MB_TYPE_INTEGER, length 1)" );
+    MB_CHK_SET_ERR( validate_id_tag( mb, vertex_id_tag, vertex_id_tag_name, "vertex" ),
+                    "Configured vertex ID tag " << vertex_id_tag_name
+                                                << " must be a scalar integer tag (type MB_TYPE_INTEGER, length 1)" );
+
+    Range mesh_edges;
+    Range cells;
+    MB_CHK_SET_ERR( mb->get_entities_by_type( meshset, MBEDGE, mesh_edges ),
+                    "Failed to get explicit edges from meshset" );
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( meshset, 2, cells ), "Failed to get cells from meshset" );
+    if( mesh_edges.empty() ) MB_CHK_SET_ERR( MB_FAILURE, "Mimetic edge topology requires explicit edges" );
+
+    std::set< int > edge_ids;
+    std::map< EntityHandle, int > vertex_ids;
+    std::map< std::pair< int, int >, size_t > edge_by_endpoint_ids;
+    edges_.reserve( mesh_edges.size() );
+
+    for( Range::const_iterator it = mesh_edges.begin(); it != mesh_edges.end(); ++it )
+    {
+        const EntityHandle edge  = *it;
+        const EntityHandle* conn = NULL;
+        int conn_size            = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( edge, conn, conn_size ), "Failed to get connectivity for edge " << edge );
+        if( conn_size != 2 || conn[0] == conn[1] )
+            MB_CHK_SET_ERR( MB_FAILURE, "Edge " << edge << " must connect two distinct vertices" );
+
+        int edge_gid = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( edge_id_tag, &edge, 1, &edge_gid ), "Failed to read ID for edge " << edge );
+        if( edge_gid <= 0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge " << edge << " has a missing or nonpositive ID" );
+        if( !edge_ids.insert( edge_gid ).second ) MB_CHK_SET_ERR( MB_FAILURE, "Duplicate edge global ID " << edge_gid );
+
+        int endpoint_gids[2] = { 0, 0 };
+        MB_CHK_SET_ERR( mb->tag_get_data( vertex_id_tag, conn, 2, endpoint_gids ),
+                        "Failed to read endpoint IDs for edge " << edge_gid );
+        for( int endpoint = 0; endpoint < 2; ++endpoint )
+        {
+            if( endpoint_gids[endpoint] <= 0 )
+                MB_CHK_SET_ERR( MB_FAILURE, "Edge " << edge_gid << " has a missing or nonpositive endpoint ID" );
+            std::map< EntityHandle, int >::const_iterator known = vertex_ids.find( conn[endpoint] );
+            if( known != vertex_ids.end() && known->second != endpoint_gids[endpoint] )
+                MB_CHK_SET_ERR( MB_FAILURE, "Inconsistent vertex ID on edge " << edge_gid );
+            vertex_ids[conn[endpoint]] = endpoint_gids[endpoint];
+        }
+        if( endpoint_gids[0] == endpoint_gids[1] )
+            MB_CHK_SET_ERR( MB_FAILURE, "Edge " << edge_gid << " has duplicate endpoint IDs" );
+
+        EdgeDof edge_dof;
+        edge_dof.edge      = edge;
+        edge_dof.global_id = edge_gid;
+        if( endpoint_gids[0] < endpoint_gids[1] )
+        {
+            edge_dof.low_vertex      = conn[0];
+            edge_dof.high_vertex     = conn[1];
+            edge_dof.low_vertex_gid  = endpoint_gids[0];
+            edge_dof.high_vertex_gid = endpoint_gids[1];
+        }
+        else
+        {
+            edge_dof.low_vertex      = conn[1];
+            edge_dof.high_vertex     = conn[0];
+            edge_dof.low_vertex_gid  = endpoint_gids[1];
+            edge_dof.high_vertex_gid = endpoint_gids[0];
+        }
+
+        const std::pair< int, int > endpoint_key( edge_dof.low_vertex_gid, edge_dof.high_vertex_gid );
+        if( edge_by_endpoint_ids.find( endpoint_key ) != edge_by_endpoint_ids.end() )
+            MB_CHK_SET_ERR( MB_FAILURE,
+                            "Duplicate edge endpoint-ID pair " << endpoint_key.first << "," << endpoint_key.second );
+        edge_by_endpoint_ids[endpoint_key] = edges_.size();
+        edges_.push_back( edge_dof );
+    }
+
+    std::set< int > unique_vertex_ids;
+    for( std::map< EntityHandle, int >::const_iterator it = vertex_ids.begin(); it != vertex_ids.end(); ++it )
+        if( !unique_vertex_ids.insert( it->second ).second )
+            MB_CHK_SET_ERR( MB_FAILURE, "Duplicate vertex global ID " << it->second );
+
+    std::sort( edges_.begin(), edges_.end(), edge_id_less );
+    edge_by_endpoint_ids.clear();
+    for( size_t i = 0; i < edges_.size(); ++i )
+        edge_by_endpoint_ids[std::make_pair( edges_[i].low_vertex_gid, edges_[i].high_vertex_gid )] = i;
+
+    std::map< EntityHandle, std::map< EntityHandle, int > > edge_cell_orientations;
+    for( Range::const_iterator cell_it = cells.begin(); cell_it != cells.end(); ++cell_it )
+    {
+        const EntityHandle cell  = *cell_it;
+        const EntityHandle* conn = NULL;
+        int conn_size            = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( cell, conn, conn_size ), "Failed to get connectivity for cell " << cell );
+        if( conn_size < 3 ) MB_CHK_SET_ERR( MB_FAILURE, "Cell " << cell << " has invalid connectivity" );
+
+        for( int local_edge = 0; local_edge < conn_size; ++local_edge )
+        {
+            const EntityHandle start                                     = conn[local_edge];
+            const EntityHandle end                                       = conn[( local_edge + 1 ) % conn_size];
+            const std::map< EntityHandle, int >::const_iterator start_id = vertex_ids.find( start );
+            const std::map< EntityHandle, int >::const_iterator end_id   = vertex_ids.find( end );
+            if( start_id == vertex_ids.end() || end_id == vertex_ids.end() )
+                MB_CHK_SET_ERR( MB_FAILURE,
+                                "Cell " << cell << " references a vertex not connected to an explicit edge" );
+
+            const std::pair< int, int > endpoint_key( std::min( start_id->second, end_id->second ),
+                                                      std::max( start_id->second, end_id->second ) );
+            const std::map< std::pair< int, int >, size_t >::const_iterator edge_it =
+                edge_by_endpoint_ids.find( endpoint_key );
+            if( edge_it == edge_by_endpoint_ids.end() )
+                MB_CHK_SET_ERR( MB_FAILURE, "Cell " << cell << " has no explicit edge for local edge " << local_edge );
+
+            const EdgeDof& edge                              = edges_[edge_it->second];
+            const int orientation                            = start_id->second == edge.low_vertex_gid ? 1 : -1;
+            std::map< EntityHandle, int >& cell_orientations = edge_cell_orientations[edge.edge];
+            if( cell_orientations.find( cell ) != cell_orientations.end() )
+                MB_CHK_SET_ERR( MB_FAILURE,
+                                "Cell " << cell << " references edge " << edge.global_id << " more than once" );
+            cell_orientations[cell] = orientation;
+
+            CellEdgeIncidence incidence;
+            incidence.cell           = cell;
+            incidence.local_edge     = local_edge;
+            incidence.edge           = edge.edge;
+            incidence.edge_global_id = edge.global_id;
+            incidence.orientation    = orientation;
+            incidences_.push_back( incidence );
+        }
+    }
+
+    for( std::vector< EdgeDof >::const_iterator it = edges_.begin(); it != edges_.end(); ++it )
+    {
+        const std::map< EntityHandle, int >& cell_orientations = edge_cell_orientations[it->edge];
+        const size_t count                                     = cell_orientations.size();
+        if( count < 1 || count > 2 )
+            MB_CHK_SET_ERR( MB_FAILURE, "Edge " << it->global_id << " has nonmanifold cell incidence count " << count );
+        if( count == 2 )
+        {
+            std::map< EntityHandle, int >::const_iterator incidence = cell_orientations.begin();
+            const int first_orientation                             = incidence->second;
+            ++incidence;
+            if( first_orientation == incidence->second )
+                MB_CHK_SET_ERR( MB_FAILURE,
+                                "Edge " << it->global_id << " has two cell incidences with the same orientation" );
+        }
+    }
+
+    return MB_SUCCESS;
+}
+
+#ifdef MOAB_HAVE_EIGEN3
+namespace
+{
+
+const double numerical_tolerance = 1.0e-13;
+
+struct LocalEdge
+{
+    Eigen::Vector2d a;
+    Eigen::Vector2d b;
+    Eigen::Vector2d normal;
+    double length;
+};
+
+struct GaussPoint
+{
+    double x;
+    double weight;
+};
+
+const GaussPoint gauss10[10] = {
+    { -0.9739065285171717, 0.0666713443086881 }, { -0.8650633666889845, 0.1494513491505806 },
+    { -0.6794095682990244, 0.2190863625159820 }, { -0.4333953941292472, 0.2692667193099963 },
+    { -0.1488743389816312, 0.2955242247147529 }, { 0.1488743389816312, 0.2955242247147529 },
+    { 0.4333953941292472, 0.2692667193099963 },  { 0.6794095682990244, 0.2190863625159820 },
+    { 0.8650633666889845, 0.1494513491505806 },  { 0.9739065285171717, 0.0666713443086881 }
+};
+
+double signed_area( const std::vector< Eigen::Vector2d >& points )
+{
+    double twice_area = 0.0;
+    for( size_t i = 0; i < points.size(); ++i )
+    {
+        const Eigen::Vector2d& a = points[i];
+        const Eigen::Vector2d& b = points[( i + 1 ) % points.size()];
+        twice_area += a.x() * b.y() - b.x() * a.y();
+    }
+    return 0.5 * twice_area;
+}
+
+Eigen::Vector2d polygon_centroid( const std::vector< Eigen::Vector2d >& points )
+{
+    double twice_area = 0.0;
+    Eigen::Vector2d weighted( 0.0, 0.0 );
+    for( size_t i = 0; i < points.size(); ++i )
+    {
+        const Eigen::Vector2d& a = points[i];
+        const Eigen::Vector2d& b = points[( i + 1 ) % points.size()];
+        const double cross       = a.x() * b.y() - b.x() * a.y();
+        twice_area += cross;
+        weighted += ( a + b ) * cross;
+    }
+    return weighted / ( 3.0 * twice_area );
+}
+
+void harmonic_basis( int degree,
+                     const Eigen::Vector2d& point,
+                     double& p,
+                     double& q,
+                     Eigen::Vector2d& grad_p,
+                     Eigen::Vector2d& grad_q )
+{
+    const std::complex< double > z( point.x(), point.y() );
+    const std::complex< double > zk = std::pow( z, degree );
+    const std::complex< double > derivative = degree == 1 ? std::complex< double >( 1.0, 0.0 )
+                                                          : std::pow( z, degree - 1 );
+    p      = zk.real();
+    q      = zk.imag();
+    grad_p = Eigen::Vector2d( degree * derivative.real(), -degree * derivative.imag() );
+    grad_q = Eigen::Vector2d( degree * derivative.imag(), degree * derivative.real() );
+}
+
+template < typename Function >
+double integrate_edge( const Eigen::Vector2d& a, const Eigen::Vector2d& b, const Function& function )
+{
+    static const double x[4] = { -0.8611363115940526, -0.3399810435848563, 0.3399810435848563,
+                                 0.8611363115940526 };
+    static const double w[4] = { 0.3478548451374538, 0.6521451548625461, 0.6521451548625461,
+                                 0.3478548451374538 };
+    const Eigen::Vector2d midpoint = 0.5 * ( a + b );
+    const Eigen::Vector2d half     = 0.5 * ( b - a );
+    double sum                     = 0.0;
+    for( int i = 0; i < 4; ++i ) sum += w[i] * function( midpoint + x[i] * half );
+    return half.norm() * sum;
+}
+
+template < typename Function >
+double integrate_triangle_duffy( const Eigen::Vector2d& a,
+                                 const Eigen::Vector2d& b,
+                                 const Eigen::Vector2d& c,
+                                 const Function& function )
+{
+    const Eigen::Vector2d ab = b - a;
+    const Eigen::Vector2d bc = c - b;
+    const double jacobian    = std::abs( ab.x() * bc.y() - ab.y() * bc.x() );
+    double sum               = 0.0;
+    for( int i = 0; i < 10; ++i )
+    {
+        const double u  = 0.5 * ( gauss10[i].x + 1.0 );
+        const double wu = 0.5 * gauss10[i].weight;
+        for( int j = 0; j < 10; ++j )
+        {
+            const double v  = 0.5 * ( gauss10[j].x + 1.0 );
+            const double wv = 0.5 * gauss10[j].weight;
+            sum += wu * wv * u * function( a + u * ab + u * v * bc );
+        }
+    }
+    return jacobian * sum;
+}
+
+ErrorCode project_point( const CartVect& point,
+                         const CartVect& center,
+                         const CartVect& frame_x,
+                         const CartVect& frame_y,
+                         Eigen::Vector2d& projected )
+{
+    CartVect unit = point;
+    const double norm = unit.length();
+    if( norm <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot project a zero spherical point" );
+    unit /= norm;
+    const double denominator = unit % center;
+    if( denominator <= numerical_tolerance )
+        MB_CHK_SET_ERR( MB_FAILURE, "Spherical point lies outside the source-cell gnomonic hemisphere" );
+    const CartVect ray = unit / denominator;
+    projected          = Eigen::Vector2d( ray % frame_x, ray % frame_y );
+    return MB_SUCCESS;
+}
+
+Eigen::Matrix2d hodge_metric( const Eigen::Vector2d& xi )
+{
+    const double q2 = 1.0 + xi.squaredNorm();
+    Eigen::Matrix2d metric;
+    metric << 1.0 + xi.y() * xi.y(), -xi.x() * xi.y(), -xi.x() * xi.y(), 1.0 + xi.x() * xi.x();
+    return metric / std::sqrt( q2 );
+}
+
+ErrorCode cell_geometry( Interface* mb,
+                         EntityHandle cell,
+                         CartVect& center,
+                         CartVect& frame_x,
+                         CartVect& frame_y,
+                         std::vector< Eigen::Vector2d >& chart,
+                         Eigen::Vector2d& centroid,
+                         std::vector< LocalEdge >& edges )
+{
+    const EntityHandle* connectivity = NULL;
+    int count                        = 0;
+    MB_CHK_SET_ERR( mb->get_connectivity( cell, connectivity, count ),
+                    "Failed to get connectivity for spherical source cell " << cell );
+    if( count < 3 ) MB_CHK_SET_ERR( MB_FAILURE, "Spherical source cell " << cell << " has fewer than three vertices" );
+    std::vector< double > coordinates( 3 * count );
+    MB_CHK_SET_ERR( mb->get_coords( connectivity, count, &coordinates[0] ),
+                    "Failed to get coordinates for spherical source cell " << cell );
+    center = CartVect( 0.0 );
+    std::vector< CartVect > points( count );
+    for( int i = 0; i < count; ++i )
+    {
+        points[i] = CartVect( &coordinates[3 * i] );
+        const double norm = points[i].length();
+        if( norm <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate spherical source vertex" );
+        points[i] /= norm;
+        center += points[i];
+    }
+    if( center.length() <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate spherical source-cell center" );
+    center.normalize();
+    CartVect reference( 0.0, 0.0, 1.0 );
+    if( std::abs( center % reference ) > 0.9 ) reference = CartVect( 1.0, 0.0, 0.0 );
+    frame_y = center * reference;
+    frame_y.normalize();
+    frame_x = frame_y * center;
+    frame_x.normalize();
+
+    chart.resize( count );
+    for( int i = 0; i < count; ++i )
+        MB_CHK_SET_ERR( project_point( points[i], center, frame_x, frame_y, chart[i] ),
+                        "Failed to project source cell " << cell << " into its gnomonic chart" );
+    const double area = signed_area( chart );
+    if( area <= numerical_tolerance )
+        MB_CHK_SET_ERR( MB_FAILURE, "Spherical source cell " << cell << " is degenerate or not counter-clockwise" );
+    centroid = polygon_centroid( chart );
+    edges.resize( count );
+    for( int i = 0; i < count; ++i )
+    {
+        const int j       = ( i + 1 ) % count;
+        edges[i].a        = chart[i] - centroid;
+        edges[i].b        = chart[j] - centroid;
+        const Eigen::Vector2d delta = edges[i].b - edges[i].a;
+        edges[i].length             = delta.norm();
+        if( edges[i].length <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate source-cell edge" );
+        edges[i].normal = Eigen::Vector2d( delta.y(), -delta.x() ) / edges[i].length;
+    }
+    return MB_SUCCESS;
+}
+
+Eigen::RowVectorXd edge_functional( const SphericalP0Reconstruction& reconstruction,
+                                    const Eigen::Vector2d& a,
+                                    const Eigen::Vector2d& b )
+{
+    const Eigen::Vector2d delta = b - a;
+    const Eigen::Vector2d normal( delta.y(), -delta.x() );
+    const Eigen::Vector2d unit_normal = normal / delta.norm();
+    const int modes = static_cast< int >( reconstruction.coefficients.rows() );
+    Eigen::RowVectorXd basis( modes );
+    basis( 0 ) = 0.5 * integrate_edge( a, b, [&]( const Eigen::Vector2d& point ) {
+        return point.dot( normal / delta.norm() );
+    } );
+    for( int i = 1; i < modes; ++i )
+    {
+        const int degree = ( i - 1 ) / 2 + 1;
+        const bool use_q = ( i - 1 ) % 2 == 1;
+        basis( i ) = integrate_edge( a, b, [&]( const Eigen::Vector2d& point ) {
+            double p, q;
+            Eigen::Vector2d grad_p, grad_q;
+            harmonic_basis( degree, point, p, q, grad_p, grad_q );
+            return ( use_q ? grad_q : grad_p ).dot( unit_normal );
+        } );
+    }
+    return basis * reconstruction.coefficients;
+}
+
+bool point_in_cell( const Eigen::Vector2d& point, const std::vector< Eigen::Vector2d >& polygon, double tolerance )
+{
+    for( size_t i = 0; i < polygon.size(); ++i )
+    {
+        const Eigen::Vector2d edge = polygon[( i + 1 ) % polygon.size()] - polygon[i];
+        if( Eigen::Vector2d( -edge.y(), edge.x() ).dot( point - polygon[i] ) < -tolerance ) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+ErrorCode build_spherical_p0_reconstruction( Interface* mb,
+                                             EntityHandle source_cell,
+                                             const EdgeDofTopology& source_topology,
+                                             SphericalP0Reconstruction& reconstruction )
+{
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot build spherical reconstruction with a null MOAB interface" );
+    std::vector< LocalEdge > edges;
+    MB_CHK_SET_ERR( cell_geometry( mb, source_cell, reconstruction.frame_center, reconstruction.frame_x,
+                                   reconstruction.frame_y, reconstruction.chart_vertices,
+                                   reconstruction.chart_centroid, edges ),
+                    "Failed to build gnomonic geometry for source cell " << source_cell );
+    const int edge_count     = static_cast< int >( edges.size() );
+    const int harmonic_count = 2 * ( edge_count / 2 );
+    const int system_size    = harmonic_count + edge_count - 1;
+    const double area        = signed_area( reconstruction.chart_vertices );
+
+    Eigen::MatrixXd gram = Eigen::MatrixXd::Zero( harmonic_count, harmonic_count );
+    Eigen::MatrixXd moment = Eigen::MatrixXd::Zero( harmonic_count, edge_count );
+    const Eigen::Vector2d origin( 0.0, 0.0 );
+    for( int i = 0; i < harmonic_count; ++i )
+    {
+        const int degree_i = i / 2 + 1;
+        const bool use_q_i = i % 2 == 1;
+        for( int j = 0; j < harmonic_count; ++j )
+        {
+            const int degree_j = j / 2 + 1;
+            const bool use_q_j = j % 2 == 1;
+            for( int edge = 0; edge < edge_count; ++edge )
+                gram( i, j ) += integrate_triangle_duffy( origin, edges[edge].a, edges[edge].b,
+                    [&]( const Eigen::Vector2d& point ) {
+                        double pi, qi, pj, qj;
+                        Eigen::Vector2d gpi, gqi, gpj, gqj;
+                        harmonic_basis( degree_i, point, pi, qi, gpi, gqi );
+                        harmonic_basis( degree_j, point, pj, qj, gpj, gqj );
+                        const Eigen::Vector2d gi = use_q_i ? gqi : gpi;
+                        const Eigen::Vector2d gj = use_q_j ? gqj : gpj;
+                        return gi.dot( hodge_metric( point + reconstruction.chart_centroid ) * gj );
+                    } );
+        }
+        double cell_basis = 0.0, divergence_moment = 0.0;
+        for( int edge = 0; edge < edge_count; ++edge )
+        {
+            cell_basis += integrate_triangle_duffy( origin, edges[edge].a, edges[edge].b,
+                [&]( const Eigen::Vector2d& point ) {
+                    double p, q; Eigen::Vector2d gp, gq;
+                    harmonic_basis( degree_i, point, p, q, gp, gq );
+                    return use_q_i ? q : p;
+                } );
+            divergence_moment += integrate_triangle_duffy( origin, edges[edge].a, edges[edge].b,
+                [&]( const Eigen::Vector2d& point ) {
+                    double p, q; Eigen::Vector2d gp, gq;
+                    harmonic_basis( degree_i, point, p, q, gp, gq );
+                    return point.dot( use_q_i ? gq : gp );
+                } );
+        }
+        const double average = cell_basis / area;
+        if( i >= 4 ) gram( i, i ) += 10.0 * std::max( gram( i, i ), numerical_tolerance * area );
+        for( int edge = 0; edge < edge_count; ++edge )
+        {
+            const double edge_average = integrate_edge( edges[edge].a, edges[edge].b,
+                [&]( const Eigen::Vector2d& point ) {
+                    double p, q; Eigen::Vector2d gp, gq;
+                    harmonic_basis( degree_i, point, p, q, gp, gq );
+                    return use_q_i ? q : p;
+                } ) / edges[edge].length;
+            moment( i, edge ) = edge_average - average - 0.5 * divergence_moment / area;
+        }
+    }
+
+    Eigen::MatrixXd constraints = Eigen::MatrixXd::Zero( edge_count - 1, harmonic_count );
+    Eigen::MatrixXd flux_rhs    = Eigen::MatrixXd::Zero( edge_count - 1, edge_count );
+    for( int edge = 0; edge < edge_count - 1; ++edge )
+    {
+        for( int i = 0; i < harmonic_count; ++i )
+        {
+            const int degree = i / 2 + 1;
+            const bool use_q = i % 2 == 1;
+            constraints( edge, i ) = integrate_edge( edges[edge].a, edges[edge].b,
+                [&]( const Eigen::Vector2d& point ) {
+                    double p, q; Eigen::Vector2d gp, gq;
+                    harmonic_basis( degree, point, p, q, gp, gq );
+                    return ( use_q ? gq : gp ).dot( edges[edge].normal );
+                } );
+        }
+        const double radial = integrate_edge( edges[edge].a, edges[edge].b,
+            [&]( const Eigen::Vector2d& point ) { return point.dot( edges[edge].normal ); } );
+        for( int column = 0; column < edge_count; ++column )
+            flux_rhs( edge, column ) = ( edge == column ? 1.0 : 0.0 ) - radial / ( 2.0 * area );
+    }
+
+    Eigen::MatrixXd system = Eigen::MatrixXd::Zero( system_size, system_size );
+    system.block( 0, 0, harmonic_count, harmonic_count ) = gram;
+    system.block( harmonic_count, 0, edge_count - 1, harmonic_count ) = constraints;
+    system.block( 0, harmonic_count, harmonic_count, edge_count - 1 ) = constraints.transpose();
+    Eigen::FullPivLU< Eigen::MatrixXd > lu( system );
+    if( !lu.isInvertible() ) MB_CHK_SET_ERR( MB_FAILURE, "Ill-conditioned spherical P0 reconstruction for cell " << source_cell );
+    Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero( system_size, edge_count );
+    rhs.block( 0, 0, harmonic_count, edge_count ) = moment;
+    rhs.block( harmonic_count, 0, edge_count - 1, edge_count ) = flux_rhs;
+    const Eigen::MatrixXd harmonic = lu.solve( rhs ).block( 0, 0, harmonic_count, edge_count );
+
+    reconstruction.cell         = source_cell;
+    reconstruction.coefficients = Eigen::MatrixXd::Zero( 1 + harmonic_count, source_topology.edges().size() );
+    reconstruction.source_edge_gids.clear();
+    for( size_t column = 0; column < source_topology.edges().size(); ++column )
+        reconstruction.source_edge_gids.push_back( source_topology.edges()[column].global_id );
+    const std::vector< CellEdgeIncidence >& incidence = source_topology.incidences();
+    int found = 0;
+    for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
+    {
+        if( it->cell != source_cell ) continue;
+        size_t column = 0;
+        while( column < reconstruction.source_edge_gids.size() &&
+               reconstruction.source_edge_gids[column] != it->edge_global_id ) ++column;
+        if( column == reconstruction.source_edge_gids.size() || it->local_edge < 0 || it->local_edge >= edge_count )
+            MB_CHK_SET_ERR( MB_FAILURE, "Incomplete source-edge incidence for cell " << source_cell );
+        reconstruction.coefficients( 0, column ) = it->orientation / area;
+        reconstruction.coefficients.block( 1, column, harmonic_count, 1 ) =
+            it->orientation * harmonic.col( it->local_edge );
+        ++found;
+    }
+    if( found != edge_count ) MB_CHK_SET_ERR( MB_FAILURE, "Incomplete source-edge incidence for cell " << source_cell );
+    return MB_SUCCESS;
+}
+
+ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
+                                           const std::vector< double >& unique_source_fluxes,
+                                           std::vector< double >& directed_cell_fluxes )
+{
+    if( unique_source_fluxes.size() != static_cast< size_t >( reconstruction.coefficients.cols() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Source flux vector size does not match spherical reconstruction columns" );
+    directed_cell_fluxes.resize( reconstruction.chart_vertices.size() );
+    for( size_t edge = 0; edge < reconstruction.chart_vertices.size(); ++edge )
+    {
+        const size_t next = ( edge + 1 ) % reconstruction.chart_vertices.size();
+        const Eigen::Vector2d a = reconstruction.chart_vertices[edge] - reconstruction.chart_centroid;
+        const Eigen::Vector2d b = reconstruction.chart_vertices[next] - reconstruction.chart_centroid;
+        const Eigen::RowVectorXd functional = edge_functional( reconstruction, a, b );
+        directed_cell_fluxes[edge] = functional.dot( Eigen::Map< const Eigen::VectorXd >( &unique_source_fluxes[0],
+                                                                                          unique_source_fluxes.size() ) );
+    }
+    return MB_SUCCESS;
+}
+
+ErrorCode spherical_p0_segment_functional( Interface* mb,
+                                           const SphericalP0Reconstruction& reconstruction,
+                                           EntityHandle segment_start,
+                                           EntityHandle segment_end,
+                                           Eigen::RowVectorXd& functional )
+{
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot build segment functional with a null MOAB interface" );
+    const EntityHandle vertices[2] = { segment_start, segment_end };
+    double coordinates[6];
+    MB_CHK_SET_ERR( mb->get_coords( vertices, 2, coordinates ), "Failed to get spherical segment coordinates" );
+    Eigen::Vector2d a, b;
+    MB_CHK_SET_ERR( project_point( CartVect( coordinates ), reconstruction.frame_center, reconstruction.frame_x,
+                                   reconstruction.frame_y, a ), "Failed to project spherical segment start" );
+    MB_CHK_SET_ERR( project_point( CartVect( coordinates + 3 ), reconstruction.frame_center, reconstruction.frame_x,
+                                   reconstruction.frame_y, b ), "Failed to project spherical segment end" );
+    a -= reconstruction.chart_centroid;
+    b -= reconstruction.chart_centroid;
+    if( ( b - a ).norm() <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate spherical target segment" );
+    functional = edge_functional( reconstruction, a, b );
+    return MB_SUCCESS;
+}
+
+ErrorCode assemble_raw_unique_edge_map( Interface* mb,
+                                        const EdgeDofTopology& source_topology,
+                                        const EdgeDofTopology& target_topology,
+                                        const std::vector< EdgeIntersectionRecord >& decompositions,
+                                        RawUniqueEdgeMap& map,
+                                        double tolerance )
+{
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble raw edge map with a null MOAB interface" );
+    std::map< int, EntityHandle > source_cells;
+    Tag gid = mb->globalId_tag();
+    const std::vector< CellEdgeIncidence >& source_incidence = source_topology.incidences();
+    for( std::vector< CellEdgeIncidence >::const_iterator it = source_incidence.begin(); it != source_incidence.end(); ++it )
+    {
+        int cell_gid = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( gid, &( it->cell ), 1, &cell_gid ), "Failed to read source cell global ID" );
+        if( cell_gid <= 0 ) MB_CHK_SET_ERR( MB_FAILURE, "Source cell has a nonpositive global ID" );
+        source_cells[cell_gid] = it->cell;
+    }
+    std::map< int, SphericalP0Reconstruction > reconstructions;
+    for( std::map< int, EntityHandle >::const_iterator it = source_cells.begin(); it != source_cells.end(); ++it )
+        MB_CHK_SET_ERR( build_spherical_p0_reconstruction( mb, it->second, source_topology, reconstructions[it->first] ),
+                        "Failed to reconstruct source cell global ID " << it->first );
+
+    std::map< EntityHandle, size_t > target_rows;
+    std::map< EntityHandle, int > target_orientations;
+    map.target_edge_gids.clear();
+    map.source_edge_gids.clear();
+    for( size_t i = 0; i < target_topology.edges().size(); ++i )
+    {
+        target_rows[target_topology.edges()[i].edge] = i;
+        const EntityHandle* connectivity = NULL;
+        int count                        = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( target_topology.edges()[i].edge, connectivity, count ),
+                        "Failed to get target-edge connectivity" );
+        if( count != 2 ) MB_CHK_SET_ERR( MB_FAILURE, "Target edge does not have two endpoints" );
+        target_orientations[target_topology.edges()[i].edge] =
+            connectivity[0] == target_topology.edges()[i].low_vertex ? 1 : -1;
+        map.target_edge_gids.push_back( target_topology.edges()[i].global_id );
+    }
+    for( size_t i = 0; i < source_topology.edges().size(); ++i )
+        map.source_edge_gids.push_back( source_topology.edges()[i].global_id );
+    std::map< std::pair< int, int >, double > entries;
+    std::set< EntityHandle > covered;
+    for( size_t record_index = 0; record_index < decompositions.size(); ++record_index )
+    {
+        const EdgeIntersectionRecord& record = decompositions[record_index];
+        const std::map< EntityHandle, size_t >::const_iterator row_it = target_rows.find( record.target_edge );
+        if( row_it == target_rows.end() ) MB_CHK_SET_ERR( MB_FAILURE, "Decomposition references an unknown target edge" );
+        if( std::abs( record.recovered_fraction - 1.0 ) > tolerance )
+            MB_CHK_SET_ERR( MB_FAILURE, "Incomplete target-edge recovery fraction for edge " << record.target_edge );
+        double recovered_length = 0.0;
+        for( size_t segment_index = 0; segment_index < record.segments.size(); ++segment_index )
+        {
+            const EdgeIntersectionSegment& segment = record.segments[segment_index];
+            if( segment.source_parent_gids.empty() ) MB_CHK_SET_ERR( MB_FAILURE, "Target segment has no source parent" );
+            int selected_gid = 0;
+            SphericalP0Reconstruction* selected = NULL;
+            for( size_t parent = 0; parent < segment.source_parent_gids.size(); ++parent )
+            {
+                std::map< int, SphericalP0Reconstruction >::iterator candidate =
+                    reconstructions.find( segment.source_parent_gids[parent] );
+                if( candidate == reconstructions.end() ) continue;
+                double xyz[6];
+                const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
+                MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, xyz ), "Failed to get target segment coordinates" );
+                Eigen::Vector2d a, b;
+                MB_CHK_SET_ERR( project_point( CartVect( xyz ), candidate->second.frame_center, candidate->second.frame_x,
+                                               candidate->second.frame_y, a ), "Failed to project target segment" );
+                MB_CHK_SET_ERR( project_point( CartVect( xyz + 3 ), candidate->second.frame_center,
+                                               candidate->second.frame_x, candidate->second.frame_y, b ),
+                                "Failed to project target segment" );
+                const Eigen::Vector2d delta = b - a;
+                const double scale = delta.norm();
+                const Eigen::Vector2d probe = 0.5 * ( a + b ) +
+                    ( 1.0e-11 * ( 1.0 + scale ) / scale ) * Eigen::Vector2d( -delta.y(), delta.x() );
+                if( point_in_cell( probe, candidate->second.chart_vertices, 0.0 ) )
+                {
+                    selected_gid = candidate->first;
+                    selected = &( candidate->second );
+                    break;
+                }
+            }
+            if( !selected ) MB_CHK_SET_ERR( MB_FAILURE, "No source parent owns the target-cell-interior side of segment" );
+            Eigen::RowVectorXd functional;
+            MB_CHK_SET_ERR( spherical_p0_segment_functional( mb, *selected, segment.start_vertex,
+                                                              segment.end_vertex, functional ),
+                            "Failed to build segment functional for source parent " << selected_gid );
+            for( int column = 0; column < functional.size(); ++column )
+                entries[std::make_pair( static_cast< int >( row_it->second ), column )] +=
+                    target_orientations[record.target_edge] * functional( column );
+            double xyz[6];
+            const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
+            MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, xyz ), "Failed to get segment coordinates for coverage" );
+            const CartVect a( xyz ), b( xyz + 3 );
+            recovered_length += std::acos( std::max( -1.0, std::min( 1.0, ( a % b ) / ( a.length() * b.length() ) ) ) );
+        }
+        const EntityHandle* target_conn = NULL;
+        int target_count                = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( record.target_edge, target_conn, target_count ),
+                        "Failed to get target-edge connectivity for coverage" );
+        if( target_count != 2 ) MB_CHK_SET_ERR( MB_FAILURE, "Target edge does not have two endpoints" );
+        double xyz[6];
+        MB_CHK_SET_ERR( mb->get_coords( target_conn, 2, xyz ), "Failed to get target-edge coordinates for coverage" );
+        const CartVect a( xyz ), b( xyz + 3 );
+        const double target_length = std::acos( std::max( -1.0, std::min( 1.0, ( a % b ) / ( a.length() * b.length() ) ) ) );
+        if( std::abs( recovered_length - target_length ) > tolerance * std::max( 1.0, target_length ) )
+            MB_CHK_SET_ERR( MB_FAILURE, "Recovered target-edge segment length is incomplete" );
+        covered.insert( record.target_edge );
+    }
+    if( covered.size() != target_topology.edges().size() ) MB_CHK_SET_ERR( MB_FAILURE, "Not every target edge has a decomposition" );
+
+    std::vector< Eigen::Triplet< double > > triplets;
+    for( std::map< std::pair< int, int >, double >::const_iterator it = entries.begin(); it != entries.end(); ++it )
+        if( it->second != 0.0 ) triplets.push_back( Eigen::Triplet< double >( it->first.first, it->first.second, it->second ) );
+    map.weights.resize( map.target_edge_gids.size(), map.source_edge_gids.size() );
+    map.weights.setFromTriplets( triplets.begin(), triplets.end() );
+    map.weights.makeCompressed();
+    return MB_SUCCESS;
+}
+#endif
+
+}  // namespace moab
