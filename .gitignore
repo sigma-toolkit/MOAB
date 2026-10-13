@@ -319,3 +319,11 @@ tpl-work/
 # Conan test_package build output
 test_package/build/
 test_package/CMakeUserPresets.json
+
+# Session handoff/plan docs: useful locally, never committed to the repo.
+*HANDOFF*.md
+*handoff*.md
+*-PLAN.md
+*_PLAN.md
+*_plan.md
+*implementation_plan.md
