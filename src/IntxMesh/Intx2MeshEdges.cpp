@@ -145,13 +145,13 @@ ErrorCode Intx2MeshEdges::EdgeSplits( double areaTolerance )
     rval = mb->tag_get_handle( "SourceParent", otherParentTag );MB_CHK_SET_ERR( rval, "can't get parent source tag in edge map" );
 
     Tag fractionTag;
-    rval = mb->tag_get_handle( "EdgeRecoveryFraction", fractionTag );MB_CHK_SET_ERR( rval, "can't get tag for recovery fraction" );
+    rval = mb->tag_get_handle( "edge_recovery_fraction", fractionTag );MB_CHK_SET_ERR( rval, "can't get tag for recovery fraction" );
     Tag subTag;
-    rval = mb->tag_get_handle( "NumSubEnts", subTag );MB_CHK_SET_ERR( rval, "can't get tag NumSubEdges" );
+    rval = mb->tag_get_handle( "num_sub_ents", subTag );MB_CHK_SET_ERR( rval, "can't get tag NumSubEdges" );
     Tag areaDiffTag;
-    rval = mb->tag_get_handle( "AreaDiff", areaDiffTag );MB_CHK_SET_ERR( rval, "can't get tag AreaDiff" );
+    rval = mb->tag_get_handle( "area_diff", areaDiffTag );MB_CHK_SET_ERR( rval, "can't get tag AreaDiff" );
     Tag areaTag;
-    rval = mb->tag_get_handle( "Area", areaTag );MB_CHK_SET_ERR( rval, "can't get tag Area" );
+    rval = mb->tag_get_handle( "area", areaTag );MB_CHK_SET_ERR( rval, "can't get tag Area" );
 
     Range parentCells;
     rval = mb->get_entities_by_dimension( mbs2, 2, parentCells );MB_CHK_SET_ERR( rval, "can't get parent cells" );
