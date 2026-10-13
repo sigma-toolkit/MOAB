@@ -553,6 +553,25 @@ fi
 FATHOM_CONFIGURE_EIGEN3
 
 ################################################################################
+#                              OPENMP OPTIONS
+################################################################################
+# Unlike most other options here, this is a soft dependency even though it
+# defaults to autodetected-on: a platform/compiler without OpenMP support just
+# builds without it rather than failing configure.
+AC_ARG_ENABLE([openmp],
+  [AS_HELP_STRING([--disable-openmp],[Disable OpenMP support])],
+  [enableopenmp=$enableval], [enableopenmp=yes])
+if test "x$enableopenmp" != "xno"; then
+  AC_OPENMP
+  if test "x$OPENMP_CXXFLAGS" != "x"; then
+    AC_DEFINE([HAVE_OPENMP],[1],["Define if configured with OpenMP multi-threading support."])
+    CXXFLAGS="$CXXFLAGS $OPENMP_CXXFLAGS"
+    LDFLAGS="$LDFLAGS $OPENMP_CXXFLAGS"
+  fi
+fi
+AM_CONDITIONAL(HAVE_OPENMP, [test "x$OPENMP_CXXFLAGS" != "x"])
+
+################################################################################
 #                              HYPRE OPTIONS
 ################################################################################
 
