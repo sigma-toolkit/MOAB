@@ -215,6 +215,44 @@ ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incid
                                             const Eigen::VectorXd& divergence_rhs,
                                             ConformingProjectionResult& result );
 
+/** Result of materializing the full H(div)-conforming map `W_c` by solving
+ * `solve_hdiv_conforming_projection` once per unit source-edge column.
+ * Diagnostic fields describe how much denser the conforming map became
+ * relative to the raw map and how much it cost to build; coefficient
+ * dropping/thresholding is intentionally not performed (`matrix` only omits
+ * exact-zero entries), keeping this a lossless materialization until an
+ * explicit approximation option is designed. */
+struct MaterializedConformingMap
+{
+    Eigen::SparseMatrix< double, Eigen::RowMajor > matrix;
+    std::vector< int > target_edge_gids;
+    std::vector< int > source_edge_gids;
+    size_t raw_nonzeros;
+    size_t corrected_nonzeros;
+    double fill_ratio;
+    double estimated_bytes;
+    double assembly_seconds;
+};
+
+/** Materialize `W_c` by solving `solve_hdiv_conforming_projection` once for
+ * every unit column of `raw_map`, deterministically in column order.
+ * `raw_map` and `divergence_operator` must share the same source-edge column
+ * space (`raw_map.weights.cols() == divergence_operator.cols()`); `incidence`
+ * and `divergence_operator` must agree on both row count and the target-cell
+ * row ordering (`divergence_target_cell_gids == incidence.target_cell_gids`,
+ * checked exactly, not just by size). When `apply_closed_sphere_projection`
+ * is true, each column's divergence right-hand side is mean-centered first
+ * via `enforce_closed_sphere_compatibility` (itself linear, so the composite
+ * `raw_map -> W_c` map remains linear in the source vector). */
+ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
+                                           const TargetIncidenceOperator& incidence,
+                                           const Eigen::VectorXd& edge_multiplicity,
+                                           const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                           const std::vector< int >& divergence_target_cell_gids,
+                                           bool apply_closed_sphere_projection,
+                                           double closed_sphere_tolerance,
+                                           MaterializedConformingMap& materialized );
+
 #ifdef MOAB_HAVE_MPI
 /** \brief Validate that every target edge shared with another rank carries the
  * same edge-ID-tag value on every sharing proc.

@@ -6,6 +6,7 @@
 #include "moab/Range.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <set>
 #include <utility>
@@ -916,6 +917,80 @@ ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incid
         const Eigen::VectorXd divergence_after = A * result.unique_edge_fluxes;
         result.max_divergence_residual         = ( divergence_after - divergence_rhs ).cwiseAbs().maxCoeff();
     }
+    return MB_SUCCESS;
+}
+
+ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
+                                           const TargetIncidenceOperator& incidence,
+                                           const Eigen::VectorXd& edge_multiplicity,
+                                           const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                           const std::vector< int >& divergence_target_cell_gids,
+                                           bool apply_closed_sphere_projection,
+                                           double closed_sphere_tolerance,
+                                           MaterializedConformingMap& materialized )
+{
+    if( raw_map.weights.rows() != incidence.A.cols() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Raw map row count does not match the incidence operator's edge count" );
+    if( raw_map.weights.cols() != divergence_operator.cols() )
+        MB_CHK_SET_ERR( MB_FAILURE,
+                        "Raw map column count does not match the divergence operator's source-edge count" );
+    if( divergence_operator.rows() != incidence.A.rows() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Divergence operator row count does not match the incidence operator's cell count" );
+    if( divergence_target_cell_gids != incidence.target_cell_gids )
+        MB_CHK_SET_ERR( MB_FAILURE,
+                        "Divergence operator's target cell ordering does not match the incidence operator's" );
+
+    const std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
+
+    const Eigen::Index num_target_edges = raw_map.weights.rows();
+    const Eigen::Index num_source_edges = raw_map.weights.cols();
+    const size_t raw_nonzeros           = static_cast< size_t >( raw_map.weights.nonZeros() );
+
+    const Eigen::MatrixXd dense_raw( raw_map.weights );
+    const Eigen::MatrixXd dense_divergence( divergence_operator );
+
+    std::vector< Eigen::Triplet< double > > triplets;
+    for( Eigen::Index column = 0; column < num_source_edges; ++column )
+    {
+        const Eigen::VectorXd g = dense_raw.col( column );
+        Eigen::VectorXd b       = dense_divergence.col( column );
+        if( apply_closed_sphere_projection )
+        {
+            double residual = 0.0;
+            MB_CHK_SET_ERR( enforce_closed_sphere_compatibility( b, closed_sphere_tolerance, true, residual ),
+                            "Failed to enforce closed-sphere compatibility for source edge column "
+                                << column );
+        }
+
+        ConformingProjectionResult result;
+        MB_CHK_SET_ERR( solve_hdiv_conforming_projection( incidence, edge_multiplicity, g, b, result ),
+                        "Failed to solve H(div)-conforming projection for source edge column " << column );
+
+        for( Eigen::Index row = 0; row < num_target_edges; ++row )
+        {
+            if( result.unique_edge_fluxes( row ) == 0.0 ) continue;
+            triplets.push_back( Eigen::Triplet< double >( static_cast< int >( row ), static_cast< int >( column ),
+                                                           result.unique_edge_fluxes( row ) ) );
+        }
+    }
+
+    materialized.matrix.resize( num_target_edges, num_source_edges );
+    materialized.matrix.setFromTriplets( triplets.begin(), triplets.end() );
+    materialized.matrix.makeCompressed();
+
+    materialized.target_edge_gids   = raw_map.target_edge_gids;
+    materialized.source_edge_gids   = raw_map.source_edge_gids;
+    materialized.raw_nonzeros       = raw_nonzeros;
+    materialized.corrected_nonzeros = static_cast< size_t >( materialized.matrix.nonZeros() );
+    materialized.fill_ratio         = raw_nonzeros > 0 ? static_cast< double >( materialized.corrected_nonzeros ) /
+                                                              static_cast< double >( raw_nonzeros )
+                                                        : 0.0;
+    materialized.estimated_bytes =
+        static_cast< double >( materialized.corrected_nonzeros ) * ( sizeof( double ) + sizeof( int ) ) +
+        static_cast< double >( num_target_edges + 1 ) * sizeof( int );
+    materialized.assembly_seconds =
+        std::chrono::duration< double >( std::chrono::steady_clock::now() - start_time ).count();
+
     return MB_SUCCESS;
 }
 
