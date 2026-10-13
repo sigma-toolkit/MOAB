@@ -361,6 +361,17 @@ class TempestOnlineMap : public OfflineMap
     ///	</summary>
     moab::ErrorCode WriteHDF5MapFile( const std::string& filename );
 
+    ///	<summary>
+    ///		Serial-only SCRIP-format writer for the H(div)-conforming mimetic edge-flux map
+    ///     (see GenerateMimeticEdgeWeights). Edge midpoint/endpoint coordinates and arc
+    ///     length take the place of the usual face centroid/vertices/area (nv_a = nv_b = 2);
+    ///     row/col/S come directly from GetMimeticEdgeMap(). `attrMap` is written as global
+    ///     attributes exactly like WriteSCRIPMapFile, with dof_association_a/b hardcoded to
+    ///     "edge" regardless of what the caller supplies.
+    ///	</summary>
+    moab::ErrorCode WriteSCRIPEdgeMapFile( const std::string& strOutputFile,
+                                           const std::map< std::string, std::string >& attrMap );
+
   public:
     ///	<summary>
     ///	   Store the tag names associated with global DoF ids for source and target meshes to be used for mapping.

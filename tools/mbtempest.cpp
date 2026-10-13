@@ -817,10 +817,21 @@ class ToolContext
             // Validate method values
             for( const auto& method : this->disc_methods )
             {
-                if( method != "fv" && method != "cgll" && method != "dgll" && method != "pcloud" )
+                if( method != "fv" && method != "cgll" && method != "dgll" && method != "pcloud" &&
+                    method != "mimetic" )
                 {
-                    throw std::runtime_error( "Invalid method '" + method + "'. Must be one of: fv, cgll, dgll" );
+                    throw std::runtime_error( "Invalid method '" + method +
+                                              "'. Must be one of: fv, cgll, dgll, pcloud, mimetic" );
                 }
+            }
+
+            // "mimetic" is an H(div)-conforming edge-flux scheme: both source and target
+            // must use it together (there is no mixed mimetic/non-mimetic map).
+            const bool srcMimetic = ( this->disc_methods[0] == "mimetic" );
+            const bool tgtMimetic = ( this->disc_methods[1] == "mimetic" );
+            if( srcMimetic != tgtMimetic )
+            {
+                throw std::runtime_error( "The 'mimetic' method must be specified for both source and target" );
             }
         }
 
@@ -1007,8 +1018,19 @@ class ToolContext
         const bool needsDualMesh = ( this->fvMethod == "delaunay" || this->fvMethod == "bilin" ||
                                      this->fvMethod == "intbilin" || this->fvMethod == "intbilingb" );
         const bool needsGhostLayers = ( needsDualMesh || this->fvMethod == "invdist" );
+        const bool isMimetic        = ( this->disc_methods[0] == "mimetic" );
 
-        if( needsGhostLayers )
+        if( isMimetic )
+        {
+            // GenerateMimeticEdgeWeights performs its own edge intersection internally
+            // (via Intx2MeshEdges, directly on the covering set) -- this only skips the
+            // CLI's own cell-overlap ComputeOverlapMesh() call, which the edge-flux scheme
+            // never needs. The edge covering set still needs the same conservative ghost
+            // layer depth as the bilinear-family kernels.
+            this->skip_intersection = true;
+            this->nlayers           = 3;  // conservative
+        }
+        else if( needsGhostLayers )
         {
             this->nlayers = 3;  // conservative
             // Only "bilin" and "delaunay" work purely off the coverage mesh.
@@ -1055,6 +1077,49 @@ class ToolContext
         this->mapOptions.strOutputFormat  = "Netcdf4";
     }
 };
+
+/**
+ * @brief Topological dimension of the entity a discretization's DOFs live on, for the
+ *        dof_association_a/b provenance attribute. Additive, general-purpose metadata:
+ *        a map file with no such attribute is implicitly "face", matching every map
+ *        written before this attribute existed.
+ *
+ * The bilinear-family FV kernels (bilin/intbilin/intbilingb) reconstruct using the dual
+ * (vertex-centered) mesh internally, but today's DOFs are still the cell-centered FV
+ * values -- "element-bilinear", not "vertex-bilinear" -- so they remain "face" here. A
+ * future vertex-bilinear variant would just report "vertex" instead; no writer changes
+ * needed since this is attrMap-driven.
+ */
+static std::string dof_association_for_method( const std::string& method, const std::string& /*fvMethod*/ )
+{
+    if( method == "pcloud" ) return "vertex";
+    if( method == "mimetic" ) return "edge";
+    return "face";  // fv (cell-centered), cgll, dgll
+}
+
+/**
+ * @brief Derive explicit MBEDGE entities from `meshset`'s 2D cells and GLOBAL_ID-tag them.
+ *
+ * EdgeDofTopology::build (used by GenerateMimeticEdgeWeights) requires every edge to
+ * already exist as an explicit, GLOBAL_ID-tagged entity in the meshset; ConvertTempestMesh
+ * does not create these on its own. IDs are assigned sequentially in Range order, which is
+ * only valid for the serial mimetic path (see the n_procs > 1 check at the call site) --
+ * a parallel caller would need globally-consistent IDs instead.
+ */
+static moab::ErrorCode deriveAndTagExplicitEdges( moab::Interface* mb, moab::EntityHandle meshset )
+{
+    moab::Range cells, edges;
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( meshset, 2, cells ), "Failed to get mesh cells" );
+    MB_CHK_SET_ERR( mb->get_adjacencies( cells, 1, true, edges, moab::Interface::UNION ),
+                    "Failed to derive mesh edges" );
+    MB_CHK_SET_ERR( mb->add_entities( meshset, edges ), "Failed to add edges to meshset" );
+
+    moab::Tag gid = mb->globalId_tag();
+    int id        = 1;
+    for( moab::Range::const_iterator it = edges.begin(); it != edges.end(); ++it, ++id )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &id ), "Failed to tag mesh edge GLOBAL_ID" );
+    return moab::MB_SUCCESS;
+}
 
 // Forward declare some methods
 static moab::ErrorCode CreateTempestMesh( ToolContext&, moab::TempestRemapper& remapper, Mesh* );
@@ -1490,6 +1555,18 @@ int main( int argc, char* argv[] )
         //MB_CHK_SET_ERR( mbCore->write_file( "source_mesh.h5m", nullptr, writeOptions, &runCtx->meshsets[0], 1 ), "Could not write source mesh" );
         //MB_CHK_SET_ERR( mbCore->write_file( "target_mesh.h5m", nullptr, writeOptions, &runCtx->meshsets[1], 1 ), "Could not write target mesh" );
 
+        const bool isMimeticMethod = ( runCtx->disc_methods[0] == "mimetic" );
+        if( isMimeticMethod )
+        {
+            if( runCtx->n_procs > 1 )
+                MB_CHK_SET_ERR( moab::MB_FAILURE,
+                                "The mimetic edge-flux map is not yet supported with more than one MPI rank" );
+            MB_CHK_SET_ERR( deriveAndTagExplicitEdges( mbCore, runCtx->meshsets[0] ),
+                            "Failed to derive explicit GLOBAL_ID-tagged edges on the source mesh" );
+            MB_CHK_SET_ERR( deriveAndTagExplicitEdges( mbCore, runCtx->meshsets[1] ),
+                            "Failed to derive explicit GLOBAL_ID-tagged edges on the target mesh" );
+        }
+
         // if( runCtx->nlayers && nprocs > 1 )
         // {
         //     remapper.ResetMeshSet( moab::Remapper::SourceMesh, runCtx->meshsets[3] );
@@ -1512,7 +1589,8 @@ int main( int argc, char* argv[] )
         }
         remapper.SetSourceDofTagName( runCtx->doftag_names[0] );
         MB_CHK_SET_ERR( remapper.ConstructCoveringSet( runCtx->epsrel, 1.0, 1.0, runCtx->boxeps, runCtx->rrmGrids,
-                                                       runCtx->useGnomonicProjection, runCtx->nlayers ),
+                                                       runCtx->useGnomonicProjection, runCtx->nlayers,
+                                                       isMimeticMethod ),
                         "Failed to construct covering set" );
         runCtx->timer_pop();
 
@@ -1726,35 +1804,48 @@ int main( int argc, char* argv[] )
             runCtx->timer_pop();
 
             runCtx->timer_push( "compute weights with TempestRemap" );
-            MB_CHK_SET_ERR( weightMap->GenerateRemappingWeights(
-                                runCtx->disc_methods[0],  // std::string strInputType
-                                runCtx->disc_methods[1],  // std::string strOutputType,
-                                runCtx->mapOptions,       // const GenerateOfflineMapAlgorithmOptions& options
-                                runCtx->doftag_names[0],  // const std::string& source_tag_name
-                                runCtx->doftag_names[1]   // const std::string& target_tag_name
-                                ),
-                            "Failed to generate remapping weights" );
+            if( isMimeticMethod )
+            {
+                MB_CHK_SET_ERR( weightMap->GenerateMimeticEdgeWeights( 5.0e-12, true, runCtx->doftag_names[0],
+                                                                       runCtx->doftag_names[1] ),
+                                "Failed to generate mimetic edge-flux weights" );
+            }
+            else
+            {
+                MB_CHK_SET_ERR( weightMap->GenerateRemappingWeights(
+                                    runCtx->disc_methods[0],  // std::string strInputType
+                                    runCtx->disc_methods[1],  // std::string strOutputType,
+                                    runCtx->mapOptions,       // const GenerateOfflineMapAlgorithmOptions& options
+                                    runCtx->doftag_names[0],  // const std::string& source_tag_name
+                                    runCtx->doftag_names[1]   // const std::string& target_tag_name
+                                    ),
+                                "Failed to generate remapping weights" );
+            }
             runCtx->timer_pop();
 
-            weightMap->PrintMapStatistics();
-
-            // Invoke the CheckMap routine on the TempestRemap serial interface directly, if running
-            // on a single process
-            // TempestRemap's CheckMap sees one rank's rows, columns and areas, so in parallel it
-            // checks nothing meaningful and trips on a matrix wider than the coverage (columns
-            // appended by the cross-rank row assembly). The parallel checks -- IsConsistent over
-            // owned rows, IsConservative by global column id, IsMonotone -- already ran inside
-            // GenerateRemappingWeights and fail it on error.
-            if( runCtx->fCheck
-#ifdef MOAB_HAVE_MPI
-                && nprocs == 1
-#endif
-            )
+            if( !isMimeticMethod )
             {
-                const double dNormalTolerance = 1.0E-8;
-                const double dStrictTolerance = 1.0E-12;
-                weightMap->CheckMap( runCtx->fCheck, runCtx->fCheck, runCtx->fCheck && ( runCtx->ensureMonotonicity ),
-                                     dNormalTolerance, dStrictTolerance, dTotalOverlapArea );
+                weightMap->PrintMapStatistics();
+
+                // Invoke the CheckMap routine on the TempestRemap serial interface directly, if running
+                // on a single process
+                // TempestRemap's CheckMap sees one rank's rows, columns and areas, so in parallel it
+                // checks nothing meaningful and trips on a matrix wider than the coverage (columns
+                // appended by the cross-rank row assembly). The parallel checks -- IsConsistent over
+                // owned rows, IsConservative by global column id, IsMonotone -- already ran inside
+                // GenerateRemappingWeights and fail it on error.
+                if( runCtx->fCheck
+#ifdef MOAB_HAVE_MPI
+                    && nprocs == 1
+#endif
+                )
+                {
+                    const double dNormalTolerance = 1.0E-8;
+                    const double dStrictTolerance = 1.0E-12;
+                    weightMap->CheckMap( runCtx->fCheck, runCtx->fCheck,
+                                         runCtx->fCheck && ( runCtx->ensureMonotonicity ), dNormalTolerance,
+                                         dStrictTolerance, dTotalOverlapArea );
+                }
             }
 
             if( runCtx->outFilename.size() && !runCtx->skip_io )
@@ -1776,6 +1867,16 @@ int main( int argc, char* argv[] )
                 attrMap["concave_b"] = runCtx->mapOptions.fTargetConcave ? "true" : "false";
                 attrMap["bubble"]    = runCtx->mapOptions.fNoBubble ? "false" : "true";
                 attrMap["history"]   = historyStr;
+
+                // General provenance metadata, additive alongside methodorder_a/b above:
+                // what topological entity the DOFs live on, which discretization produced
+                // them, and at what order -- propagated for every method, not just mimetic.
+                attrMap["dof_association_a"] = dof_association_for_method( runCtx->disc_methods[0], runCtx->fvMethod );
+                attrMap["dof_association_b"] = dof_association_for_method( runCtx->disc_methods[1], runCtx->fvMethod );
+                attrMap["discretization_a"]  = runCtx->disc_methods[0];
+                attrMap["discretization_b"]  = runCtx->disc_methods[1];
+                attrMap["order_a"]           = std::to_string( runCtx->disc_orders[0] );
+                attrMap["order_b"]           = std::to_string( runCtx->disc_orders[1] );
 
                 // Write the map file to disk in parallel using either HDF5 or SCRIP interface
                 // in extra case; maybe need a better solution, just create it with the right meshset
