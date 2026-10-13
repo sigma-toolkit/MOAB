@@ -730,6 +730,157 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
     return MB_SUCCESS;
 }
 
+ErrorCode assemble_target_incidence_operator( Interface* mb,
+                                              const EdgeDofTopology& target_topology,
+                                              TargetIncidenceOperator& op )
+{
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble target incidence operator with a null MOAB interface" );
+    const std::vector< CellEdgeIncidence >& incidence = target_topology.incidences();
+    Tag gid = mb->globalId_tag();
+    std::map< int, EntityHandle > cells_by_gid;
+    for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
+    {
+        int cell_gid = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( gid, &( it->cell ), 1, &cell_gid ), "Failed to read target cell global ID" );
+        if( cell_gid <= 0 ) MB_CHK_SET_ERR( MB_FAILURE, "Target cell has a nonpositive global ID" );
+        cells_by_gid[cell_gid] = it->cell;
+    }
+
+    op.target_cell_gids.clear();
+    std::map< EntityHandle, int > row_by_cell;
+    for( std::map< int, EntityHandle >::const_iterator it = cells_by_gid.begin(); it != cells_by_gid.end(); ++it )
+    {
+        row_by_cell[it->second] = static_cast< int >( op.target_cell_gids.size() );
+        op.target_cell_gids.push_back( it->first );
+    }
+    std::map< int, int > column_by_edge_gid;
+    for( size_t i = 0; i < target_topology.edges().size(); ++i )
+        column_by_edge_gid[target_topology.edges()[i].global_id] = static_cast< int >( i );
+
+    std::vector< Eigen::Triplet< double > > triplets;
+    triplets.reserve( incidence.size() );
+    for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
+    {
+        const std::map< EntityHandle, int >::const_iterator row_it = row_by_cell.find( it->cell );
+        const std::map< int, int >::const_iterator col_it           = column_by_edge_gid.find( it->edge_global_id );
+        if( row_it == row_by_cell.end() || col_it == column_by_edge_gid.end() )
+            MB_CHK_SET_ERR( MB_FAILURE, "Target incidence references an unknown cell or edge" );
+        triplets.push_back(
+            Eigen::Triplet< double >( row_it->second, col_it->second, static_cast< double >( it->orientation ) ) );
+    }
+    op.A.resize( static_cast< Eigen::Index >( op.target_cell_gids.size() ),
+                static_cast< Eigen::Index >( target_topology.edges().size() ) );
+    op.A.setFromTriplets( triplets.begin(), triplets.end() );
+    op.A.makeCompressed();
+    return MB_SUCCESS;
+}
+
+ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topology, Eigen::VectorXd& multiplicity )
+{
+    multiplicity = Eigen::VectorXd::Zero( static_cast< Eigen::Index >( target_topology.edges().size() ) );
+    std::map< int, size_t > column_by_edge_gid;
+    for( size_t i = 0; i < target_topology.edges().size(); ++i ) column_by_edge_gid[target_topology.edges()[i].global_id] = i;
+
+    const std::vector< CellEdgeIncidence >& incidence = target_topology.incidences();
+    for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
+    {
+        const std::map< int, size_t >::const_iterator col_it = column_by_edge_gid.find( it->edge_global_id );
+        if( col_it == column_by_edge_gid.end() ) MB_CHK_SET_ERR( MB_FAILURE, "Target incidence references an unknown edge" );
+        multiplicity( static_cast< Eigen::Index >( col_it->second ) ) += 1.0;
+    }
+    for( Eigen::Index i = 0; i < multiplicity.size(); ++i )
+        if( multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Target edge has no incident cells" );
+    return MB_SUCCESS;
+}
+
+ErrorCode assemble_target_divergence_operator( Interface* mb,
+                                               const EdgeDofTopology& source_topology,
+                                               const EdgeDofTopology& target_topology,
+                                               const std::vector< CellOverlapRecord >& overlaps,
+                                               Eigen::SparseMatrix< double, Eigen::RowMajor >& D,
+                                               std::vector< int >& target_cell_gids )
+{
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble target divergence operator with a null MOAB interface" );
+    Tag gid = mb->globalId_tag();
+
+    std::map< int, EntityHandle > source_cells;
+    const std::vector< CellEdgeIncidence >& source_incidence = source_topology.incidences();
+    for( std::vector< CellEdgeIncidence >::const_iterator it = source_incidence.begin(); it != source_incidence.end(); ++it )
+    {
+        int cell_gid = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( gid, &( it->cell ), 1, &cell_gid ), "Failed to read source cell global ID" );
+        if( cell_gid <= 0 ) MB_CHK_SET_ERR( MB_FAILURE, "Source cell has a nonpositive global ID" );
+        source_cells[cell_gid] = it->cell;
+    }
+    std::map< int, SphericalP0Reconstruction > reconstructions;
+    for( std::map< int, EntityHandle >::const_iterator it = source_cells.begin(); it != source_cells.end(); ++it )
+        MB_CHK_SET_ERR( build_spherical_p0_reconstruction( mb, it->second, source_topology, reconstructions[it->first] ),
+                        "Failed to reconstruct source cell global ID " << it->first );
+
+    std::map< int, EntityHandle > target_cells;
+    const std::vector< CellEdgeIncidence >& target_incidence = target_topology.incidences();
+    for( std::vector< CellEdgeIncidence >::const_iterator it = target_incidence.begin(); it != target_incidence.end(); ++it )
+    {
+        int cell_gid = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( gid, &( it->cell ), 1, &cell_gid ), "Failed to read target cell global ID" );
+        if( cell_gid <= 0 ) MB_CHK_SET_ERR( MB_FAILURE, "Target cell has a nonpositive global ID" );
+        target_cells[cell_gid] = it->cell;
+    }
+    target_cell_gids.clear();
+    std::map< EntityHandle, int > row_by_cell;
+    for( std::map< int, EntityHandle >::const_iterator it = target_cells.begin(); it != target_cells.end(); ++it )
+    {
+        row_by_cell[it->second] = static_cast< int >( target_cell_gids.size() );
+        target_cell_gids.push_back( it->first );
+    }
+
+    std::map< std::pair< int, int >, double > entries;
+    for( size_t i = 0; i < overlaps.size(); ++i )
+    {
+        const CellOverlapRecord& overlap = overlaps[i];
+        const std::map< EntityHandle, int >::const_iterator row_it = row_by_cell.find( overlap.target_cell );
+        if( row_it == row_by_cell.end() ) MB_CHK_SET_ERR( MB_FAILURE, "Overlap record references an unknown target cell" );
+        const std::map< int, SphericalP0Reconstruction >::const_iterator source_it =
+            reconstructions.find( overlap.source_cell_gid );
+        if( source_it == reconstructions.end() )
+            MB_CHK_SET_ERR( MB_FAILURE,
+                            "Overlap record references an unknown source cell global ID " << overlap.source_cell_gid );
+        if( overlap.overlap_area <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Overlap record has a nonpositive area" );
+        const Eigen::RowVectorXd divergence_row = source_it->second.coefficients.row( 0 );
+        for( Eigen::Index column = 0; column < divergence_row.size(); ++column )
+        {
+            if( divergence_row( column ) == 0.0 ) continue;
+            entries[std::make_pair( row_it->second, static_cast< int >( column ) )] +=
+                overlap.overlap_area * divergence_row( column );
+        }
+    }
+
+    std::vector< Eigen::Triplet< double > > triplets;
+    for( std::map< std::pair< int, int >, double >::const_iterator it = entries.begin(); it != entries.end(); ++it )
+        if( it->second != 0.0 ) triplets.push_back( Eigen::Triplet< double >( it->first.first, it->first.second, it->second ) );
+    D.resize( static_cast< Eigen::Index >( target_cell_gids.size() ), static_cast< Eigen::Index >( source_topology.edges().size() ) );
+    D.setFromTriplets( triplets.begin(), triplets.end() );
+    D.makeCompressed();
+    return MB_SUCCESS;
+}
+
+ErrorCode enforce_closed_sphere_compatibility( Eigen::VectorXd& rhs,
+                                               double tolerance,
+                                               bool apply_projection,
+                                               double& residual )
+{
+    residual = rhs.sum();
+    if( apply_projection )
+    {
+        if( rhs.size() > 0 ) rhs.array() -= rhs.mean();
+        return MB_SUCCESS;
+    }
+    if( std::abs( residual ) > tolerance )
+        MB_CHK_SET_ERR( MB_FAILURE, "Closed-sphere divergence compatibility residual "
+                                        << residual << " exceeds tolerance " << tolerance );
+    return MB_SUCCESS;
+}
+
 #ifdef MOAB_HAVE_MPI
 ErrorCode validate_shared_edge_global_ids( Interface* mb, ParallelComm* pcomm, const EdgeDofTopology& topology )
 {

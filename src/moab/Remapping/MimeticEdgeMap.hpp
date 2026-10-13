@@ -122,6 +122,64 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         RawUniqueEdgeMap& map,
                                         double tolerance = 5.0e-13 );
 
+/** One target-cell/source-cell geometric overlap, with area measured in the
+ * source cell's own gnomonic chart (the same chart/area convention used by
+ * `SphericalP0Reconstruction`, so that `coefficients.row(0) * overlap_area`
+ * integrates that source cell's constant divergence exactly over the
+ * overlap region). Populated by the caller from a cell-cell overlap mesh
+ * (e.g. TempestRemap's existing intersection mesh); this module assembles
+ * operators from these records but does not compute polygon overlaps. */
+struct CellOverlapRecord
+{
+    EntityHandle target_cell;
+    int source_cell_gid;
+    double overlap_area;
+};
+
+/** Target cell-to-edge incidence operator A. A(row, col) is the orientation
+ * sign of target cell `target_cell_gids[row]`'s local edge relative to
+ * unique target edge `target_topology.edges()[col]`'s global direction. */
+struct TargetIncidenceOperator
+{
+    Eigen::SparseMatrix< double, Eigen::RowMajor > A;
+    std::vector< int > target_cell_gids;
+};
+
+ErrorCode assemble_target_incidence_operator( Interface* mb,
+                                              const EdgeDofTopology& target_topology,
+                                              TargetIncidenceOperator& op );
+
+/** Diagonal edge-multiplicity metric M: M[edge] is the number of target
+ * cells incident to that unique edge (1 for a boundary edge, 2 for an
+ * interior edge of a manifold 2D mesh). This matches the Mimetic-SphPoly
+ * reference's H(div)-conforming-projection metric exactly (a topological
+ * multiplicity count, not an edge-length weighting, despite this module's
+ * own design notes using "edge-length metric" as a working title). */
+ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topology, Eigen::VectorXd& multiplicity );
+
+/** Target-cell divergence integrals D u_s = `rhs`, assembled by summing, for
+ * every (target_cell, source_cell) overlap record, that source cell's
+ * constant divergence (`SphericalP0Reconstruction::coefficients` row 0,
+ * already expressed in the shared global source-edge column space) times
+ * the overlap area. `target_cell_gids[row]` gives the row ordering. */
+ErrorCode assemble_target_divergence_operator( Interface* mb,
+                                               const EdgeDofTopology& source_topology,
+                                               const EdgeDofTopology& target_topology,
+                                               const std::vector< CellOverlapRecord >& overlaps,
+                                               Eigen::SparseMatrix< double, Eigen::RowMajor >& D,
+                                               std::vector< int >& target_cell_gids );
+
+/** Enforce the closed-sphere compatibility constraint sum(rhs) == 0, matching
+ * the reference prototype's spherical mean-centering step. If
+ * `apply_projection` is true, `rhs` is mean-centered in place unconditionally.
+ * If false, `rhs` is left unmodified and the pre-projection residual
+ * (sum(rhs)) is reported via `residual`, failing with MB_FAILURE if
+ * `std::abs(residual) > tolerance`. */
+ErrorCode enforce_closed_sphere_compatibility( Eigen::VectorXd& rhs,
+                                               double tolerance,
+                                               bool apply_projection,
+                                               double& residual );
+
 #ifdef MOAB_HAVE_MPI
 /** \brief Validate that every target edge shared with another rank carries the
  * same edge-ID-tag value on every sharing proc.
