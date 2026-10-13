@@ -303,3 +303,11 @@ tools/vtkMOABReaderNew/vtkMoabReaderPlugin_Plugin.h
 tools/vtkMOABReaderNew/vtkSMvtkMoabReaderPluginInstantiator.cxx
 tools/vtkMOABReaderNew/vtkSMvtkMoabReaderPluginInstantiator.h
 build
+
+# Session handoff/plan docs: useful locally, never committed to the repo.
+*HANDOFF*.md
+*handoff*.md
+*-PLAN.md
+*_PLAN.md
+*_plan.md
+*implementation_plan.md
