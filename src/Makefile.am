@@ -330,6 +330,7 @@ if HAVE_TEMPESTREMAP
      Remapping/TempestLinearRemap.cpp \
      Remapping/LinearRemapDualMesh.cpp \
      Remapping/TempestOnlineMap.cpp \
+     Remapping/TempestOnlineMapMimetic.cpp \
      Remapping/TempestOnlineMapIO.cpp \
      Remapping/IntegerReprosum.cpp \
      Remapping/SharedDofDirectory.cpp \

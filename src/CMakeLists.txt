@@ -270,6 +270,7 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/ApplyWeights.cpp
                         Remapping/TempestRemapper.cpp
                         Remapping/TempestOnlineMap.cpp
+                        Remapping/TempestOnlineMapMimetic.cpp
                         Remapping/TempestLinearRemap.cpp
                         Remapping/LinearRemapDualMesh.cpp
                         Remapping/TempestOnlineMapIO.cpp

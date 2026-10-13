@@ -1,0 +1,226 @@
+/*
+ * =====================================================================================
+ *
+ *       Filename:  TempestOnlineMapMimetic.cpp
+ *
+ *    Description:  GenerateMimeticEdgeWeights / ApplyMimeticEdgeWeights -- integrates the
+ *                  H(div)-conforming mimetic edge-flux map (MimeticEdgeMap.hpp) into
+ *                  TempestOnlineMap, using MOAB's native Intx2MeshEdges intersection
+ *                  pipeline directly (never TempestRemap's own Mesh/OverlapMesh
+ *                  ComputeOverlapMesh pipeline) so that a single intersection pass
+ *                  supplies both the raw-map edge decomposition (Tasks 3/4) and the
+ *                  target-cell divergence overlap areas (Task 6).
+ *
+ * =====================================================================================
+ */
+
+#include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/IntxMesh/Intx2MeshEdges.hpp"
+
+#include <map>
+#include <vector>
+
+moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaTolerance,
+                                                                     bool closedSphereTarget,
+                                                                     const std::string& srcDofTagName,
+                                                                     const std::string& tgtDofTagName )
+{
+    moab::EntityHandle coveringSet = m_remapper->GetMeshSet( moab::Remapper::CoveringMesh );
+    moab::EntityHandle targetSet   = m_remapper->GetMeshSet( moab::Remapper::TargetMesh );
+
+    MB_CHK_SET_ERR( m_mimeticSourceTopology.build( m_interface, coveringSet, srcDofTagName, srcDofTagName ),
+                    "Failed to build mimetic source edge topology" );
+    MB_CHK_SET_ERR( m_mimeticTargetTopology.build( m_interface, targetSet, tgtDofTagName, tgtDofTagName ),
+                    "Failed to build mimetic target edge topology" );
+
+    // Run MOAB's native intersection pipeline exactly once: both the edge decomposition
+    // (EdgeSplits) and the overlap polygons used for the divergence operator below come
+    // from this same pass. TempestRemap's own ComputeOverlapMesh/Mesh/OverlapMesh pipeline
+    // is deliberately never invoked for this method.
+    moab::Intx2MeshEdges worker( m_interface );
+    worker.set_error_tolerance( 1.0e-12 );
+    worker.set_box_error( 1.0e-4 );
+    worker.set_radius_source_mesh( 1.0 );
+    worker.set_radius_destination_mesh( 1.0 );
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm ) worker.set_parallel_comm( m_pcomm );
+#endif
+    MB_CHK_SET_ERR( worker.FindMaxEdges( coveringSet, targetSet ),
+                    "Failed to determine max edges for mimetic intersection" );
+
+    moab::EntityHandle overlapSet;
+    MB_CHK_SET_ERR( m_interface->create_meshset( moab::MESHSET_SET, overlapSet ),
+                    "Failed to create mimetic overlap meshset" );
+    MB_CHK_SET_ERR( worker.intersect_meshes( coveringSet, targetSet, overlapSet ),
+                    "Failed to compute mimetic overlap intersection" );
+
+    // EdgeSplits looks these diagnostic tags up by name (without MB_TAG_CREAT) and fails
+    // if they do not already exist; mirror mbedgesplit.cpp's own precondition exactly.
+    moab::Tag fractionTag, numSubTag, areaDiffTag, areaTag;
+    double defVal = 0.0;
+    MB_CHK_SET_ERR( m_interface->tag_get_handle( "edge_recovery_fraction", 1, moab::MB_TYPE_DOUBLE, fractionTag,
+                                                 moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
+                    "Failed to create edge_recovery_fraction tag" );
+    MB_CHK_SET_ERR( m_interface->tag_get_handle( "num_sub_ents", 1, moab::MB_TYPE_DOUBLE, numSubTag,
+                                                 moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
+                    "Failed to create num_sub_ents tag" );
+    MB_CHK_SET_ERR( m_interface->tag_get_handle( "area_diff", 1, moab::MB_TYPE_DOUBLE, areaDiffTag,
+                                                 moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
+                    "Failed to create area_diff tag" );
+    MB_CHK_SET_ERR( m_interface->tag_get_handle( "area", 1, moab::MB_TYPE_DOUBLE, areaTag,
+                                                 moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
+                    "Failed to create area tag" );
+
+    MB_CHK_SET_ERR( worker.EdgeSplits( areaTolerance ), "Failed to compute mimetic edge splits" );
+
+    // Build source/target cell GLOBAL_ID -> EntityHandle maps for overlap-record attribution.
+    moab::Range sourceCells, targetCells;
+    MB_CHK_SET_ERR( m_interface->get_entities_by_dimension( coveringSet, 2, sourceCells ),
+                    "Failed to get mimetic source cells" );
+    MB_CHK_SET_ERR( m_interface->get_entities_by_dimension( targetSet, 2, targetCells ),
+                    "Failed to get mimetic target cells" );
+
+    moab::Tag gidTag = m_interface->globalId_tag();
+    std::map< int, moab::EntityHandle > sourceCellByGid, targetCellByGid;
+    {
+        std::vector< int > gids( sourceCells.size() );
+        if( !gids.empty() )
+            MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, sourceCells, &gids[0] ),
+                            "Failed to read mimetic source cell GLOBAL_IDs" );
+        size_t idx = 0;
+        for( moab::Range::const_iterator it = sourceCells.begin(); it != sourceCells.end(); ++it, ++idx )
+            sourceCellByGid[gids[idx]] = *it;
+    }
+    {
+        std::vector< int > gids( targetCells.size() );
+        if( !gids.empty() )
+            MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, targetCells, &gids[0] ),
+                            "Failed to read mimetic target cell GLOBAL_IDs" );
+        size_t idx = 0;
+        for( moab::Range::const_iterator it = targetCells.begin(); it != targetCells.end(); ++it, ++idx )
+            targetCellByGid[gids[idx]] = *it;
+    }
+
+    // Build CellOverlapRecords (Task 6) from the intersection mesh's SourceParent/TargetParent
+    // tags, computing each overlap polygon's area in its own source cell's gnomonic chart
+    // (overlap_area_in_source_chart) rather than any spherical/geodesic area convention.
+    moab::Tag sourceParentTag, targetParentTag;
+    MB_CHK_SET_ERR(
+        m_interface->tag_get_handle( "SourceParent", 1, moab::MB_TYPE_INTEGER, sourceParentTag ),
+        "Failed to get mimetic overlap SourceParent tag" );
+    MB_CHK_SET_ERR(
+        m_interface->tag_get_handle( "TargetParent", 1, moab::MB_TYPE_INTEGER, targetParentTag ),
+        "Failed to get mimetic overlap TargetParent tag" );
+
+    moab::Range overlapCells;
+    MB_CHK_SET_ERR( m_interface->get_entities_by_dimension( overlapSet, 2, overlapCells ),
+                    "Failed to get mimetic overlap cells" );
+
+    std::map< int, moab::SphericalP0Reconstruction > reconstructions;
+    std::vector< moab::CellOverlapRecord > overlaps;
+    overlaps.reserve( overlapCells.size() );
+    for( moab::Range::const_iterator it = overlapCells.begin(); it != overlapCells.end(); ++it )
+    {
+        int sourceGid = 0, targetGid = 0;
+        MB_CHK_SET_ERR( m_interface->tag_get_data( sourceParentTag, &( *it ), 1, &sourceGid ),
+                        "Failed to read mimetic overlap SourceParent" );
+        MB_CHK_SET_ERR( m_interface->tag_get_data( targetParentTag, &( *it ), 1, &targetGid ),
+                        "Failed to read mimetic overlap TargetParent" );
+
+        const std::map< int, moab::EntityHandle >::const_iterator sourceIt = sourceCellByGid.find( sourceGid );
+        const std::map< int, moab::EntityHandle >::const_iterator targetIt = targetCellByGid.find( targetGid );
+        if( sourceIt == sourceCellByGid.end() || targetIt == targetCellByGid.end() )
+            MB_CHK_SET_ERR( moab::MB_FAILURE,
+                            "Mimetic overlap polygon references an unknown source or target cell" );
+
+        std::map< int, moab::SphericalP0Reconstruction >::iterator reconstructionIt = reconstructions.find( sourceGid );
+        if( reconstructionIt == reconstructions.end() )
+        {
+            moab::SphericalP0Reconstruction reconstruction;
+            MB_CHK_SET_ERR( moab::build_spherical_p0_reconstruction( m_interface, sourceIt->second,
+                                                                      m_mimeticSourceTopology, reconstruction ),
+                            "Failed to reconstruct mimetic source cell " << sourceGid );
+            reconstructionIt = reconstructions.insert( std::make_pair( sourceGid, reconstruction ) ).first;
+        }
+
+        const moab::EntityHandle* connectivity = NULL;
+        int count                              = 0;
+        MB_CHK_SET_ERR( m_interface->get_connectivity( *it, connectivity, count ),
+                        "Failed to get mimetic overlap polygon connectivity" );
+        std::vector< double > coordinates( 3 * count );
+        MB_CHK_SET_ERR( m_interface->get_coords( connectivity, count, &coordinates[0] ),
+                        "Failed to get mimetic overlap polygon coordinates" );
+        std::vector< moab::CartVect > vertices( count );
+        for( int i = 0; i < count; ++i ) vertices[i] = moab::CartVect( &coordinates[3 * i] );
+
+        moab::CellOverlapRecord record;
+        record.target_cell     = targetIt->second;
+        record.source_cell_gid = sourceGid;
+        MB_CHK_SET_ERR( moab::overlap_area_in_source_chart( reconstructionIt->second, vertices, record.overlap_area ),
+                        "Failed to compute mimetic overlap area for source cell " << sourceGid );
+        overlaps.push_back( record );
+    }
+
+    // Assemble the raw unique-edge map (Tasks 3/4) directly from this single intersection
+    // pass's edge decomposition.
+    moab::RawUniqueEdgeMap rawMap;
+    MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology,
+                                                        m_mimeticTargetTopology, worker.edge_decompositions(),
+                                                        rawMap ),
+                    "Failed to assemble mimetic raw unique-edge map" );
+
+    // Incidence (A), metric (M), and divergence (D) operators (Task 6).
+    moab::TargetIncidenceOperator incidence;
+    MB_CHK_SET_ERR( moab::assemble_target_incidence_operator( m_interface, m_mimeticTargetTopology, incidence ),
+                    "Failed to assemble mimetic incidence operator" );
+    Eigen::VectorXd multiplicity;
+    MB_CHK_SET_ERR( moab::assemble_edge_multiplicity_metric( m_mimeticTargetTopology, multiplicity ),
+                    "Failed to assemble mimetic edge multiplicity metric" );
+
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergenceOperator;
+    std::vector< int > divergenceTargetCellGids;
+    MB_CHK_SET_ERR( moab::assemble_target_divergence_operator( m_interface, m_mimeticSourceTopology,
+                                                               m_mimeticTargetTopology, overlaps, divergenceOperator,
+                                                               divergenceTargetCellGids ),
+                    "Failed to assemble mimetic target divergence operator" );
+
+    // Materialize the full H(div)-conforming map W_c (Tasks 7/8).
+    MB_CHK_SET_ERR( moab::materialize_hdiv_conforming_map( rawMap, incidence, multiplicity, divergenceOperator,
+                                                           divergenceTargetCellGids, closedSphereTarget,
+                                                           areaTolerance, m_mimeticEdgeMap ),
+                    "Failed to materialize mimetic H(div)-conforming map" );
+
+    m_mimeticEdgeMapGenerated = true;
+    return moab::MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyMimeticEdgeWeights( moab::Tag srcSolutionTag,
+                                                                  moab::Tag tgtSolutionTag )
+{
+    if( !m_mimeticEdgeMapGenerated )
+        MB_CHK_SET_ERR( moab::MB_FAILURE,
+                        "Mimetic edge map has not been generated; call GenerateMimeticEdgeWeights first" );
+
+    const std::vector< moab::EdgeDof >& sourceEdges = m_mimeticSourceTopology.edges();
+    const std::vector< moab::EdgeDof >& targetEdges = m_mimeticTargetTopology.edges();
+
+    Eigen::VectorXd colVector( static_cast< Eigen::Index >( sourceEdges.size() ) );
+    for( size_t i = 0; i < sourceEdges.size(); ++i )
+    {
+        double value = 0.0;
+        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, &sourceEdges[i].edge, 1, &value ),
+                        "Failed to read mimetic source edge flux tag" );
+        colVector( static_cast< Eigen::Index >( i ) ) = value;
+    }
+
+    const Eigen::VectorXd rowVector = m_mimeticEdgeMap.matrix * colVector;
+
+    for( size_t i = 0; i < targetEdges.size(); ++i )
+    {
+        const double value = rowVector( static_cast< Eigen::Index >( i ) );
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, &targetEdges[i].edge, 1, &value ),
+                        "Failed to write mimetic target edge flux tag" );
+    }
+
+    return moab::MB_SUCCESS;
+}

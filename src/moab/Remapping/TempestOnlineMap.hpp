@@ -15,6 +15,7 @@
 
 #include "moab/Remapping/TempestRemapper.hpp"
 #include <map>
+#include "moab/Remapping/MimeticEdgeMap.hpp"
 
 // Tempest includes
 #pragma GCC diagnostic push
@@ -117,6 +118,54 @@ class TempestOnlineMap : public OfflineMap
     ///		Generate the metadata associated with the offline map.
     ///	</summary>
     // moab::ErrorCode GenerateMetaData();
+
+    ///	<summary>
+    ///		Generate the H(div)-conforming mimetic edge-flux map between the covering source
+    ///     mesh and target mesh, using MOAB's native Intx2MeshEdges intersection pipeline
+    ///     directly -- this entry point does NOT use TempestRemap's own Mesh/OverlapMesh
+    ///     ComputeOverlapMesh pipeline (m_meshOverlap, vecFaceArea, etc.) at all, and must not
+    ///     be preceded by a call to ComputeOverlapMesh for the same source/target pair: it
+    ///     computes its own single intersection pass, both for the target-edge decomposition
+    ///     (Tasks 3/4) and the target-cell divergence integrals (Task 6), avoiding a second,
+    ///     redundant geometric intersection computation.
+    ///
+    ///     Preconditions: m_remapper->ConstructCoveringSet(..., include_edges=true) must
+    ///     already have been called (so the covering source meshset carries migrated explicit
+    ///     edges), and both the covering source meshset and target meshset must have explicit
+    ///     1D edges with a positive, unique srcDofTagName/tgtDofTagName value and spherical
+    ///     vertex coordinates on the unit sphere (radius 1.0 -- the same assumption every
+    ///     other function in MimeticEdgeMap.hpp makes).
+    ///
+    ///     closedSphereTarget selects whether the target-cell divergence right-hand side is
+    ///     mean-centered (enforce_closed_sphere_compatibility) before the conforming solve: set
+    ///     true only when the target mesh is a closed (global) sphere, false for a regional/open
+    ///     target mesh.
+    ///
+    ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
+    ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
+    ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
+    ///     a serial run or a target mesh with no rank-shared edges.
+    ///	</summary>
+    moab::ErrorCode GenerateMimeticEdgeWeights( double areaTolerance        = 5.0e-12,
+                                                bool closedSphereTarget    = true,
+                                                const std::string& srcDofTagName = "GLOBAL_ID",
+                                                const std::string& tgtDofTagName = "GLOBAL_ID" );
+
+    ///	<summary>
+    ///		Apply the materialized mimetic H(div)-conforming map built by
+    ///     GenerateMimeticEdgeWeights, transferring directed edge-flux data from
+    ///     srcSolutionTag (read off the covering source mesh's explicit MBEDGE entities) to
+    ///     tgtSolutionTag (written to the target mesh's explicit MBEDGE entities). Mirrors
+    ///     ApplyWeights(Tag, Tag, ...)'s tag-driven read/apply/write pattern, but for edge DOFs
+    ///     instead of cell DOFs. Fails with MB_FAILURE if GenerateMimeticEdgeWeights has not
+    ///     been called successfully first.
+    ///	</summary>
+    moab::ErrorCode ApplyMimeticEdgeWeights( moab::Tag srcSolutionTag, moab::Tag tgtSolutionTag );
+
+    /// Read-only access to the materialized mimetic map built by
+    /// GenerateMimeticEdgeWeights, for diagnostics/testing. Empty/default-constructed if
+    /// GenerateMimeticEdgeWeights has not been called successfully.
+    const moab::MaterializedConformingMap& GetMimeticEdgeMap() const { return m_mimeticEdgeMap; }
 
     ///	<summary>
     ///		Read the OfflineMap from a NetCDF file.
@@ -829,6 +878,15 @@ class TempestOnlineMap : public OfflineMap
     std::vector< int > m_src_edge_gdofmap;           // Global edge DoF IDs for source mesh
     std::map< int, int > m_src_edge_dof_to_local;    // Global to local edge DoF mapping
     int m_nSrcEdgeDofs;                              // Total number of source edge DoFs
+
+    // Mimetic H(div)-conforming edge map state (GenerateMimeticEdgeWeights /
+    // ApplyMimeticEdgeWeights). Independent of the (currently unpopulated)
+    // m_src_edge_gdofmap scaffolding above, which is a separate, NetCDF
+    // round-trip-oriented mechanism (see iMOAB_LoadMapFile's edge-entity path).
+    bool m_mimeticEdgeMapGenerated;
+    moab::EdgeDofTopology m_mimeticSourceTopology;
+    moab::EdgeDofTopology m_mimeticTargetTopology;
+    moab::MaterializedConformingMap m_mimeticEdgeMap;
 
     // Key details about the current map
     int m_nDofsPEl_Src, m_nDofsPEl_Dest;
