@@ -361,6 +361,15 @@ include(../config/CleanLibraryList.cmake)
 clean_library_list(MOAB_ALL_LIBS)
 target_link_libraries(MOAB ${MOAB_ALL_LIBS})
 
+# Linked directly on the target (not routed through MOAB_ALL_LIBS/filter_link_libraries
+# above), since OpenMP::OpenMP_CXX is a CMake imported-target name, not a plain library
+# name/path/flag that FILTER_LINK_LIBRARIES's keep-pattern table recognizes.
+if (MOAB_HAVE_OPENMP)
+  # Plain (non-keyword) signature to match target_link_libraries(MOAB ...) above --
+  # CMake disallows mixing keyword and plain signatures for the same target.
+  target_link_libraries(MOAB OpenMP::OpenMP_CXX)
+endif (MOAB_HAVE_OPENMP)
+
 # If using clang-tidy, set the target property so that
 # reformatting code does not use full fledged C++11 semantics
 # set_property(TARGET MOAB PROPERTY CXX_STANDARD 98)

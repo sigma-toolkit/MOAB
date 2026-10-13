@@ -149,6 +149,7 @@ option( ENABLE_TEMPESTREMAP "Should enable TempestRemap dependency?"            
 option( ENABLE_FORTRAN      "Should enable FORTRAN?"                                      ON  ) #
 option( ENABLE_PYMOAB       "Build python interface to MOAB?"                             OFF ) #
 option( ENABLE_TESTING      "Enable Testing"                                              ON  ) #
+option( ENABLE_OPENMP       "Should MOAB be compiled with OpenMP support?"                                ON  ) #
 option( MOAB_BUILD_MBTEMPEST_TESTS  "Build mbtempest regression test suite (requires TempestRemap)" OFF ) #
 option( MOAB_FORCE_32_BIT_HANDLES "Force MBEntityHandle to be 32 bits (uint32_t)"         OFF ) #
 option( MOAB_FORCE_64_BIT_HANDLES "Force MBEntityHandle to be 64 bits (uint64_t)"         ON  ) #
@@ -453,6 +454,20 @@ if ( ENABLE_EIGEN )
     EIGEN3_INCLUDE_DIR )
 
 endif ( ENABLE_EIGEN )
+
+# Check for OpenMP availability. Unlike the required TPLs above, this is a soft
+# dependency even though it defaults ON: a platform/compiler without OpenMP support
+# just builds without it rather than failing the configure step.
+if ( ENABLE_OPENMP )
+  find_package(OpenMP QUIET COMPONENTS CXX)
+  if (OpenMP_CXX_FOUND)
+    set (MOAB_HAVE_OPENMP ON CACHE INTERNAL "Found OpenMP support. Configure MOAB with it.")
+    message (STATUS "   OpenMP Configuration :: Found")
+  else (OpenMP_CXX_FOUND)
+    set (MOAB_HAVE_OPENMP OFF CACHE INTERNAL "Did not find OpenMP support. Configure MOAB without it.")
+    message (STATUS "   OpenMP Configuration :: Not found; building without multi-threading")
+  endif (OpenMP_CXX_FOUND)
+endif ( ENABLE_OPENMP )
 
 # Check for Fortran language support
 if ( ENABLE_FORTRAN )

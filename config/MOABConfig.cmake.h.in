@@ -181,6 +181,9 @@
 /* Define to 1 if you have the <netcdf_par.h> header file. */
 #cmakedefine MOAB_HAVE_NETCDF_PAR_H @MOAB_HAVE_NETCDF_PAR_H@
 
+/* Define if configured with OpenMP multi-threading support */
+#cmakedefine MOAB_HAVE_OPENMP @MOAB_HAVE_OPENMP@
+
 /* Define if configured with ParMetis partitioner support */
 #cmakedefine MOAB_HAVE_PARMETIS @MOAB_HAVE_PARMETIS@
 
