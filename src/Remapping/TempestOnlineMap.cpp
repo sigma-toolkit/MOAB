@@ -98,6 +98,8 @@ moab::TempestOnlineMap::TempestOnlineMap( moab::TempestRemapper* remapper ) : Of
     // unknown until a map file is read (ReadParallelMap sets it to n_a)
     m_nTotDofs_SrcGlobal = -1;
 
+    m_mimeticEdgeMapGenerated = false;
+
     // Initialize dimension information from file
     this->setup_sizes_dimensions();
 }
