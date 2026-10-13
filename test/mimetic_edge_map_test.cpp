@@ -1451,12 +1451,12 @@ void test_edge_splits_public_identity_workflow()
 
     const double default_value = 0.0;
     Tag tag;
-    CHECK_ERR( core.tag_get_handle( "EdgeRecoveryFraction", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT,
+    CHECK_ERR( core.tag_get_handle( "edge_recovery_fraction", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT,
                                     &default_value ) );
     CHECK_ERR(
-        core.tag_get_handle( "NumSubEnts", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
-    CHECK_ERR( core.tag_get_handle( "AreaDiff", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
-    CHECK_ERR( core.tag_get_handle( "Area", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+        core.tag_get_handle( "num_sub_ents", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+    CHECK_ERR( core.tag_get_handle( "area_diff", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
+    CHECK_ERR( core.tag_get_handle( "area", 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &default_value ) );
 
     TestIntx2MeshEdges worker( &core );
     worker.set_edge_split_sets( target_set, overlap_set );
