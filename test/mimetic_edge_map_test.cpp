@@ -832,14 +832,15 @@ void test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged()
     Eigen::VectorXd multiplicity;
     CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
 
-    // The solve's KKT stationarity condition is M*u + A^T*lambda == g (not a
-    // M-weighted *projection* of g onto the constraint set), so construct u0
-    // so that lambda == 0 already satisfies both KKT equations exactly: set
-    // g := M*u0 (stationarity with lambda=0) and divergence_rhs := A*u0
-    // (the constraint, already satisfied by u0 itself).
+    // The solve's KKT stationarity condition is u + A^T*lambda == g (an unweighted
+    // minimum-norm correction; edge_multiplicity is validated but not used to scale this
+    // solve -- see solve_hdiv_conforming_projection's comment), so construct u0 so that
+    // lambda == 0 already satisfies both KKT equations exactly: set g := u0 (stationarity
+    // with lambda=0) and divergence_rhs := A*u0 (the constraint, already satisfied by u0
+    // itself).
     Eigen::VectorXd u0( 7 );
     u0 << 0.12, -0.08, 0.33, -0.19, 0.27, -0.05, 0.21;
-    const Eigen::VectorXd g = multiplicity.cwiseProduct( u0 );
+    const Eigen::VectorXd g = u0;
     const Eigen::MatrixXd dense_A( op.A );
     const Eigen::VectorXd divergence_rhs = dense_A * u0;
 
