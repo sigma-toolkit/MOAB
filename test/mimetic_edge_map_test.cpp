@@ -3,7 +3,7 @@
 #include "moab/IntxMesh/Intx2MeshEdges.hpp"
 #include "moab/Remapping/MimeticEdgeMap.hpp"
 #include "TestUtil.hpp"
-#include "mimetic_convergence_fields.hpp"
+#include "moab/Remapping/MimeticConvergenceFields.hpp"
 
 #include <algorithm>
 #include <cmath>

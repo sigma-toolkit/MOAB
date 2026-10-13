@@ -51,7 +51,7 @@
 
 #include "Internals.hpp"
 #include "TestRunner.hpp"
-#include "mimetic_convergence_fields.hpp"
+#include "moab/Remapping/MimeticConvergenceFields.hpp"
 
 using namespace moab;
 

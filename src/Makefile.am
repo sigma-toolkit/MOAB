@@ -221,6 +221,7 @@ nobase_libMOAB_la_include_HEADERS = \
   moab/PartitionerBase.hpp \
   moab/ProgOptions.hpp \
   moab/Remapping/MimeticEdgeMap.hpp \
+  moab/Remapping/MimeticConvergenceFields.hpp \
   moab/Range.hpp \
   moab/RangeMap.hpp \
   moab/ReadUtilIface.hpp \

@@ -1,15 +1,17 @@
-#ifndef MOAB_TEST_MIMETIC_CONVERGENCE_FIELDS_HPP
-#define MOAB_TEST_MIMETIC_CONVERGENCE_FIELDS_HPP
+#ifndef MOAB_REMAPPING_MIMETIC_CONVERGENCE_FIELDS_HPP
+#define MOAB_REMAPPING_MIMETIC_CONVERGENCE_FIELDS_HPP
 
 #include "moab/CartVect.hpp"
 #include <cmath>
 #include <functional>
 
-// Ground-truth helpers for the mimetic edge-flux convergence tests: analytical tangential
+// Ground-truth helpers for the mimetic edge-flux scheme: analytical tangential
 // vector fields on the unit sphere with known surface divergence, and a chart-independent
 // evaluator for the textbook RT0/H(div) edge-flux DOF (the geodesic line integral of a
 // field's normal component along an edge), used to build "exact" edge-flux tags without
-// going through any of the gnomonic-chart machinery under test.
+// going through any of the gnomonic-chart machinery under test. Shared between the
+// mimetic convergence tests and the mbtempest `--verify` CLI path so both use identical,
+// already-validated ground truth.
 
 namespace moab_test
 {
