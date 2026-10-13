@@ -760,6 +760,171 @@ void test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_me
     CHECK_EQUAL( MB_FAILURE,
                 solve_hdiv_conforming_projection( op, nonpositive_metric, raw_fluxes, divergence_rhs, result ) );
 }
+
+/** Hand-built raw map (7 target edges x 3 source edges) and divergence
+ * operator (2 target cells x 3 source edges) over an arbitrary source-edge
+ * space, decoupled from any real source mesh. This exercises
+ * `materialize_hdiv_conforming_map`'s linear-algebra contract -- that its
+ * column-by-column factorized solve reproduces dense matrix application --
+ * independent of Tasks 3/4/6's own geometric assembly (covered by their own
+ * tests). */
+void build_materialize_test_fixtures( const EdgeDofTopology& topology, RawUniqueEdgeMap& raw_map,
+                                      Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator )
+{
+    raw_map.weights.resize( 7, 3 );
+    std::vector< Eigen::Triplet< double > > raw_triplets;
+    raw_triplets.push_back( Eigen::Triplet< double >( 0, 0, 1.0 ) );
+    raw_triplets.push_back( Eigen::Triplet< double >( 1, 0, -0.5 ) );
+    raw_triplets.push_back( Eigen::Triplet< double >( 2, 1, 0.8 ) );
+    raw_triplets.push_back( Eigen::Triplet< double >( 3, 1, 0.2 ) );
+    raw_triplets.push_back( Eigen::Triplet< double >( 4, 2, 1.2 ) );
+    raw_triplets.push_back( Eigen::Triplet< double >( 5, 2, -0.3 ) );
+    raw_triplets.push_back( Eigen::Triplet< double >( 6, 0, 0.4 ) );
+    raw_map.weights.setFromTriplets( raw_triplets.begin(), raw_triplets.end() );
+    raw_map.weights.makeCompressed();
+    for( size_t i = 0; i < topology.edges().size(); ++i )
+        raw_map.target_edge_gids.push_back( topology.edges()[i].global_id );
+    raw_map.source_edge_gids.push_back( 901 );
+    raw_map.source_edge_gids.push_back( 902 );
+    raw_map.source_edge_gids.push_back( 903 );
+
+    divergence_operator.resize( 2, 3 );
+    std::vector< Eigen::Triplet< double > > divergence_triplets;
+    divergence_triplets.push_back( Eigen::Triplet< double >( 0, 0, 0.6 ) );
+    divergence_triplets.push_back( Eigen::Triplet< double >( 0, 1, -0.1 ) );
+    divergence_triplets.push_back( Eigen::Triplet< double >( 1, 1, 0.3 ) );
+    divergence_triplets.push_back( Eigen::Triplet< double >( 1, 2, -0.6 ) );
+    divergence_operator.setFromTriplets( divergence_triplets.begin(), divergence_triplets.end() );
+    divergence_operator.makeCompressed();
+}
+
+void test_materialized_conforming_map_matches_factorized_application()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+
+    MaterializedConformingMap materialized;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, false, 5.0e-13, materialized ) );
+    CHECK_EQUAL( 7, static_cast< int >( materialized.matrix.rows() ) );
+    CHECK_EQUAL( 3, static_cast< int >( materialized.matrix.cols() ) );
+    CHECK_EQUAL( static_cast< size_t >( raw_map.weights.nonZeros() ), materialized.raw_nonzeros );
+    CHECK( materialized.corrected_nonzeros > 0 );
+    CHECK( materialized.fill_ratio > 0.0 );
+    CHECK( materialized.estimated_bytes > 0.0 );
+    CHECK( materialized.assembly_seconds >= 0.0 );
+    CHECK_EQUAL( raw_map.target_edge_gids.size(), materialized.target_edge_gids.size() );
+    CHECK_EQUAL( raw_map.source_edge_gids.size(), materialized.source_edge_gids.size() );
+
+    const Eigen::MatrixXd dense_Wc( materialized.matrix );
+    const double test_vectors[3][3] = { { 1.0, 0.0, 0.0 }, { 0.3, -0.7, 1.1 }, { -0.4, 0.9, 0.2 } };
+    for( int t = 0; t < 3; ++t )
+    {
+        Eigen::VectorXd u_s( 3 );
+        u_s << test_vectors[t][0], test_vectors[t][1], test_vectors[t][2];
+        const Eigen::VectorXd materialized_result = dense_Wc * u_s;
+
+        const Eigen::VectorXd g = raw_map.weights * u_s;
+        const Eigen::VectorXd b = divergence_operator * u_s;
+        ConformingProjectionResult factorized;
+        CHECK_ERR( solve_hdiv_conforming_projection( incidence, multiplicity, g, b, factorized ) );
+
+        CHECK_EQUAL( 7, static_cast< int >( factorized.unique_edge_fluxes.size() ) );
+        for( int row = 0; row < 7; ++row )
+            CHECK_REAL_EQUAL( factorized.unique_edge_fluxes( row ), materialized_result( row ), 5.0e-13 );
+    }
+}
+
+void test_materialized_conforming_map_applies_closed_sphere_projection_per_column()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+
+    MaterializedConformingMap materialized;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, true, 5.0e-13, materialized ) );
+    const Eigen::MatrixXd dense_Wc( materialized.matrix );
+
+    Eigen::VectorXd u_s( 3 );
+    u_s << 0.3, -0.7, 1.1;
+    const Eigen::VectorXd materialized_result = dense_Wc * u_s;
+
+    const Eigen::VectorXd g = raw_map.weights * u_s;
+    Eigen::VectorXd b       = divergence_operator * u_s;
+    double residual         = 0.0;
+    CHECK_ERR( enforce_closed_sphere_compatibility( b, 5.0e-13, true, residual ) );
+    ConformingProjectionResult factorized;
+    CHECK_ERR( solve_hdiv_conforming_projection( incidence, multiplicity, g, b, factorized ) );
+
+    for( int row = 0; row < 7; ++row )
+        CHECK_REAL_EQUAL( factorized.unique_edge_fluxes( row ), materialized_result( row ), 5.0e-13 );
+}
+
+void test_materialized_conforming_map_rejects_incompatible_operators()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+    MaterializedConformingMap materialized;
+
+    RawUniqueEdgeMap wrong_row_count_map  = raw_map;
+    wrong_row_count_map.weights.resize( 6, 3 );
+    wrong_row_count_map.weights.setZero();
+    CHECK_EQUAL( MB_FAILURE,
+                materialize_hdiv_conforming_map( wrong_row_count_map, incidence, multiplicity, divergence_operator,
+                                                 incidence.target_cell_gids, false, 5.0e-13, materialized ) );
+
+    Eigen::SparseMatrix< double, Eigen::RowMajor > wrong_col_divergence( 2, 2 );
+    CHECK_EQUAL( MB_FAILURE,
+                materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, wrong_col_divergence,
+                                                 incidence.target_cell_gids, false, 5.0e-13, materialized ) );
+
+    Eigen::SparseMatrix< double, Eigen::RowMajor > wrong_row_divergence( 3, 3 );
+    CHECK_EQUAL( MB_FAILURE,
+                materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, wrong_row_divergence,
+                                                 incidence.target_cell_gids, false, 5.0e-13, materialized ) );
+
+    std::vector< int > reordered_gids = incidence.target_cell_gids;
+    std::reverse( reordered_gids.begin(), reordered_gids.end() );
+    CHECK_EQUAL( MB_FAILURE,
+                materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                 reordered_gids, false, 5.0e-13, materialized ) );
+}
 #endif
 
 void check_invalid_tag_schema( Core& core,
@@ -1286,6 +1451,9 @@ int main()
     failures += RUN_TEST( test_hdiv_conforming_projection_enforces_divergence_constraint );
     failures += RUN_TEST( test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged );
     failures += RUN_TEST( test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric );
+    failures += RUN_TEST( test_materialized_conforming_map_matches_factorized_application );
+    failures += RUN_TEST( test_materialized_conforming_map_applies_closed_sphere_projection_per_column );
+    failures += RUN_TEST( test_materialized_conforming_map_rejects_incompatible_operators );
 #endif
     return failures;
 }
