@@ -1,0 +1,371 @@
+/**
+ * MOAB, a Mesh-Oriented datABase, is a software component for creating,
+ * storing and accessing finite element mesh data.
+ *
+ * Copyright 2004 Sandia Corporation.  Under the terms of Contract
+ * DE-AC04-94AL85000 with Sandia Corporation, the U.S. Government
+ * retains certain rights in this software.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2.1 of the License, or (at your option) any later version.
+ *
+ */
+
+// Convergence-order verification for TempestOnlineMap::GenerateMimeticEdgeWeights /
+// ApplyMimeticEdgeWeights: builds genuinely non-matching source/target cubed-sphere
+// resolutions (so overlaps are partial, not identity), tags source edges with an exact
+// geodesic edge-flux DOF derived from an analytical tangential vector field, runs the real
+// map, and compares the mapped target edge fluxes and recovered target-cell divergence
+// against independently-computed ground truth, at increasing resolution.
+
+#include <cmath>
+#include <iostream>
+#include <map>
+#include <vector>
+
+#include "moab/Core.hpp"
+#include "moab/Remapping/TempestRemapper.hpp"
+#include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/MimeticEdgeMap.hpp"
+
+#ifdef MOAB_HAVE_MPI
+#include "moab/ParallelComm.hpp"
+#endif
+
+#ifndef IS_BUILDING_MB
+#define IS_BUILDING_MB
+#endif
+
+#include "Internals.hpp"
+#include "TestRunner.hpp"
+#include "mimetic_convergence_fields.hpp"
+
+using namespace moab;
+
+void test_mimetic_convergence_study();
+
+int main( int argc, char** argv )
+{
+#ifdef MOAB_HAVE_MPI
+    MPI_Init( &argc, &argv );
+#endif
+
+    REGISTER_TEST( test_mimetic_convergence_study );
+    int result = RUN_TESTS( argc, argv );
+
+#ifdef MOAB_HAVE_MPI
+    MPI_Finalize();
+#endif
+    return result;
+}
+
+namespace
+{
+
+/** Builds an N-resolution cubed-sphere mesh, converts it into the remapper's mesh context,
+ * and adds explicit GLOBAL_ID-tagged MBEDGE entities (required by EdgeDofTopology::build,
+ * not created by ConvertTempestMesh on its own). */
+ErrorCode build_tagged_cs_mesh( Interface* mb,
+                                TempestRemapper* remapper,
+                                int resolution,
+                                Remapper::IntersectionContext ctx,
+                                Range& cells,
+                                Range& edges )
+{
+    Mesh* trMesh = new Mesh();
+    const int ierr = GenerateCSMesh( *trMesh, resolution, "", "NetCDF4" );
+    if( ierr != 0 )
+    {
+        delete trMesh;
+        MB_CHK_SET_ERR( MB_FAILURE, "Failed to generate CS mesh at resolution " << resolution );
+    }
+    remapper->SetMesh( ctx, trMesh );  // remapper takes ownership
+    MB_CHK_SET_ERR( remapper->ConvertTempestMesh( ctx ), "Failed to convert CS mesh at resolution " << resolution );
+
+    const EntityHandle meshSet = remapper->GetMeshSet( ctx );
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( meshSet, 2, cells ), "Failed to get CS mesh cells" );
+    MB_CHK_SET_ERR( mb->get_adjacencies( cells, 1, true, edges, Interface::UNION ), "Failed to get CS mesh edges" );
+    MB_CHK_SET_ERR( mb->add_entities( meshSet, edges ), "Failed to add edges to CS meshset" );
+
+    Tag gid = mb->globalId_tag();
+    int id  = 1;
+    for( Range::const_iterator it = edges.begin(); it != edges.end(); ++it, ++id )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &id ), "Failed to tag CS mesh edge GLOBAL_ID" );
+    return MB_SUCCESS;
+}
+
+/** Tags every edge in `edges` with its exact geodesic edge-flux DOF for `field`, directed
+ * from the edge's lower-GID vertex to its higher-GID vertex (matching EdgeDofTopology's own
+ * "Each edge direction is from its lower endpoint vertex global ID to its higher endpoint
+ * vertex global ID" convention), so the tagged value is directly usable as a unique DOF. */
+ErrorCode tag_exact_edge_fluxes( Interface* mb,
+                                 const Range& edges,
+                                 const std::function< CartVect( const CartVect& ) >& field,
+                                 Tag fluxTag )
+{
+    Tag gid = mb->globalId_tag();
+    for( Range::const_iterator it = edges.begin(); it != edges.end(); ++it )
+    {
+        const EntityHandle* connectivity = NULL;
+        int count                        = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( *it, connectivity, count ), "Failed to get edge connectivity" );
+        if( count != 2 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge does not have exactly two vertices" );
+        int vertexGids[2];
+        MB_CHK_SET_ERR( mb->tag_get_data( gid, connectivity, 2, vertexGids ), "Failed to get edge vertex GIDs" );
+        double coordinates[6];
+        MB_CHK_SET_ERR( mb->get_coords( connectivity, 2, coordinates ), "Failed to get edge vertex coordinates" );
+        CartVect lowPoint( coordinates ), highPoint( coordinates + 3 );
+        if( vertexGids[0] > vertexGids[1] ) std::swap( lowPoint, highPoint );
+        const double flux = moab_test::geodesic_edge_flux( lowPoint, highPoint, field );
+        MB_CHK_SET_ERR( mb->tag_set_data( fluxTag, &( *it ), 1, &flux ), "Failed to tag exact edge flux" );
+    }
+    return MB_SUCCESS;
+}
+
+struct LevelResult
+{
+    int sourceN, targetN;
+    double h;
+    double edgeFluxL2Rel, edgeFluxLinf;
+    double divL1Rel, divL2Rel, divLinf;
+    double rotationDivLinf;
+};
+
+ErrorCode run_convergence_level( int sourceN, LevelResult& result )
+{
+    const int targetN = sourceN + 2;
+    result.sourceN    = sourceN;
+    result.targetN    = targetN;
+    result.h          = M_PI / ( 2.0 * sourceN );
+
+    Interface* mb = new ( std::nothrow ) Core;
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Failed to create MOAB instance" );
+#ifdef MOAB_HAVE_MPI
+    ParallelComm* pcomm      = new ParallelComm( mb, MPI_COMM_SELF );
+    TempestRemapper* remapper = new TempestRemapper( mb, pcomm );
+#else
+    TempestRemapper* remapper = new TempestRemapper( mb );
+#endif
+    remapper->meshValidate = true;
+    MB_CHK_SET_ERR( remapper->initialize(), "Failed to initialize remapper" );
+
+    Range srcCells, srcEdges, tgtCells, tgtEdges;
+    MB_CHK_SET_ERR( build_tagged_cs_mesh( mb, remapper, sourceN, Remapper::SourceMesh, srcCells, srcEdges ),
+                    "Failed to build source mesh" );
+    MB_CHK_SET_ERR( build_tagged_cs_mesh( mb, remapper, targetN, Remapper::TargetMesh, tgtCells, tgtEdges ),
+                    "Failed to build target mesh" );
+
+    // Deliberately no ComputeOverlapMesh: GenerateMimeticEdgeWeights uses MOAB's native
+    // Intx2MeshEdges intersection directly.
+    MB_CHK_SET_ERR( remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true ),
+                    "Failed to construct covering set" );
+
+    TempestOnlineMap onlinemap( remapper );
+    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 5.0e-12, /*closedSphereTarget=*/true ),
+                    "Failed to generate mimetic edge weights" );
+
+    double defval = 0.0;
+    Tag srcHarmonicTag, tgtHarmonicTag, srcRotationTag, tgtRotationTag;
+    MB_CHK_SET_ERR( mb->tag_get_handle( "src_harmonic_flux", 1, MB_TYPE_DOUBLE, srcHarmonicTag,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, &defval ),
+                    "Failed to create source harmonic flux tag" );
+    MB_CHK_SET_ERR( mb->tag_get_handle( "tgt_harmonic_flux", 1, MB_TYPE_DOUBLE, tgtHarmonicTag,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, &defval ),
+                    "Failed to create target harmonic flux tag" );
+    MB_CHK_SET_ERR( mb->tag_get_handle( "src_rotation_flux", 1, MB_TYPE_DOUBLE, srcRotationTag,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, &defval ),
+                    "Failed to create source rotation flux tag" );
+    MB_CHK_SET_ERR( mb->tag_get_handle( "tgt_rotation_flux", 1, MB_TYPE_DOUBLE, tgtRotationTag,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, &defval ),
+                    "Failed to create target rotation flux tag" );
+
+    const std::function< CartVect( const CartVect& ) > harmonicField = moab_test::harmonic_gradient_field;
+    const std::function< CartVect( const CartVect& ) > rotationField =
+        moab_test::rigid_rotation_field( CartVect( 0.3, -0.2, 0.5 ) );
+
+    MB_CHK_SET_ERR( tag_exact_edge_fluxes( mb, srcEdges, harmonicField, srcHarmonicTag ),
+                    "Failed to tag source harmonic edge fluxes" );
+    MB_CHK_SET_ERR( tag_exact_edge_fluxes( mb, srcEdges, rotationField, srcRotationTag ),
+                    "Failed to tag source rotation edge fluxes" );
+
+    MB_CHK_SET_ERR( onlinemap.ApplyMimeticEdgeWeights( srcHarmonicTag, tgtHarmonicTag ),
+                    "Failed to apply mimetic weights to harmonic field" );
+    MB_CHK_SET_ERR( onlinemap.ApplyMimeticEdgeWeights( srcRotationTag, tgtRotationTag ),
+                    "Failed to apply mimetic weights to rotation field" );
+
+    // --- Edge-flux error: mapped target fluxes vs. the exact geodesic flux on the target
+    // mesh's own edges, computed completely independently of the map under test. ---
+    double sumSquaredError = 0.0, sumSquaredExactFlux = 0.0, maxError = 0.0;
+    {
+        Tag exactTgtHarmonicTag;
+        MB_CHK_SET_ERR( mb->tag_get_handle( "exact_tgt_harmonic_flux", 1, MB_TYPE_DOUBLE, exactTgtHarmonicTag,
+                                            MB_TAG_DENSE | MB_TAG_CREAT, &defval ),
+                        "Failed to create exact target harmonic flux tag" );
+        MB_CHK_SET_ERR( tag_exact_edge_fluxes( mb, tgtEdges, harmonicField, exactTgtHarmonicTag ),
+                        "Failed to tag exact target harmonic edge fluxes" );
+        for( Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
+        {
+            double mapped = 0.0, exact = 0.0;
+            MB_CHK_SET_ERR( mb->tag_get_data( tgtHarmonicTag, &( *it ), 1, &mapped ), "Failed to read mapped flux" );
+            MB_CHK_SET_ERR( mb->tag_get_data( exactTgtHarmonicTag, &( *it ), 1, &exact ), "Failed to read exact flux" );
+            const double error = mapped - exact;
+            sumSquaredError += error * error;
+            sumSquaredExactFlux += exact * exact;
+            maxError = std::max( maxError, std::abs( error ) );
+        }
+    }
+    result.edgeFluxL2Rel = std::sqrt( sumSquaredError / sumSquaredExactFlux );
+    result.edgeFluxLinf  = maxError;
+
+    // --- Divergence error: A * (mapped target fluxes) [[exact by construction of the
+    // H(div)-conforming projection]] vs. an independently-computed exact divergence
+    // integral per target cell (recursive spherical-triangle quadrature, no gnomonic chart
+    // machinery reused from the module under test). ---
+    EdgeDofTopology targetTopology;
+    MB_CHK_SET_ERR( targetTopology.build( mb, remapper->GetMeshSet( Remapper::TargetMesh ) ),
+                    "Failed to build target edge topology for divergence check" );
+    TargetIncidenceOperator incidence;
+    MB_CHK_SET_ERR( assemble_target_incidence_operator( mb, targetTopology, incidence ),
+                    "Failed to assemble target incidence operator" );
+
+    Eigen::VectorXd mappedHarmonicFlux( static_cast< Eigen::Index >( targetTopology.edges().size() ) );
+    Eigen::VectorXd mappedRotationFlux( static_cast< Eigen::Index >( targetTopology.edges().size() ) );
+    for( size_t i = 0; i < targetTopology.edges().size(); ++i )
+    {
+        double value = 0.0;
+        MB_CHK_SET_ERR( mb->tag_get_data( tgtHarmonicTag, &targetTopology.edges()[i].edge, 1, &value ),
+                        "Failed to read mapped harmonic target flux" );
+        mappedHarmonicFlux( static_cast< Eigen::Index >( i ) ) = value;
+        MB_CHK_SET_ERR( mb->tag_get_data( tgtRotationTag, &targetTopology.edges()[i].edge, 1, &value ),
+                        "Failed to read mapped rotation target flux" );
+        mappedRotationFlux( static_cast< Eigen::Index >( i ) ) = value;
+    }
+    const Eigen::VectorXd harmonicDivergenceRhs = incidence.A * mappedHarmonicFlux;
+    const Eigen::VectorXd rotationDivergenceRhs = incidence.A * mappedRotationFlux;
+
+    Tag gid = mb->globalId_tag();
+    std::map< int, EntityHandle > targetCellByGid;
+    {
+        std::vector< int > gids( tgtCells.size() );
+        if( !gids.empty() ) MB_CHK_SET_ERR( mb->tag_get_data( gid, tgtCells, &gids[0] ), "Failed to read target cell GIDs" );
+        size_t idx = 0;
+        for( Range::const_iterator it = tgtCells.begin(); it != tgtCells.end(); ++it, ++idx )
+            targetCellByGid[gids[idx]] = *it;
+    }
+
+    double sumAbsError = 0.0, sumAbsExact = 0.0, sumSquaredDivError = 0.0, sumSquaredExactDiv = 0.0, maxDivError = 0.0,
+           maxRotDivError = 0.0;
+    for( size_t row = 0; row < incidence.target_cell_gids.size(); ++row )
+    {
+        const int cellGid = incidence.target_cell_gids[row];
+        const std::map< int, EntityHandle >::const_iterator cellIt = targetCellByGid.find( cellGid );
+        if( cellIt == targetCellByGid.end() ) MB_CHK_SET_ERR( MB_FAILURE, "Could not find target cell for GID " << cellGid );
+        const EntityHandle cell = cellIt->second;
+
+        const EntityHandle* connectivity = NULL;
+        int count                        = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( cell, connectivity, count ), "Failed to get target cell connectivity" );
+        std::vector< double > coordinates( 3 * count );
+        MB_CHK_SET_ERR( mb->get_coords( connectivity, count, &coordinates[0] ), "Failed to get target cell coords" );
+        std::vector< CartVect > vertices( count );
+        for( int i = 0; i < count; ++i ) vertices[i] = CartVect( &coordinates[3 * i] );
+
+        const double exactIntegral =
+            moab_test::exact_cell_divergence_integral( vertices, moab_test::harmonic_gradient_divergence );
+        const double discreteIntegral = harmonicDivergenceRhs( static_cast< Eigen::Index >( row ) );
+        const double error            = discreteIntegral - exactIntegral;
+
+        sumAbsError += std::abs( error );
+        sumAbsExact += std::abs( exactIntegral );
+        sumSquaredDivError += error * error;
+        sumSquaredExactDiv += exactIntegral * exactIntegral;
+        maxDivError = std::max( maxDivError, std::abs( error ) );
+        maxRotDivError =
+            std::max( maxRotDivError, std::abs( rotationDivergenceRhs( static_cast< Eigen::Index >( row ) ) ) );
+    }
+    result.divL1Rel        = sumAbsError / sumAbsExact;
+    result.divL2Rel        = std::sqrt( sumSquaredDivError ) / std::sqrt( sumSquaredExactDiv );
+    result.divLinf         = maxDivError;
+    result.rotationDivLinf = maxRotDivError;
+
+    delete remapper;  // deletes source/target Mesh objects (owned)
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+    return MB_SUCCESS;
+}
+
+}  // namespace
+
+void test_mimetic_convergence_study()
+{
+    // Resolution ceiling of 8 is deliberate, not arbitrary: materialize_hdiv_conforming_map
+    // solves a dense KKT system once per source-edge column (its own doc comment: "lossless
+    // materialization", no compression/thresholding yet), so its cost grows roughly with
+    // target_cells^2-3 per column times the number of source edges. Measured on this
+    // machine (GenerateMimeticEdgeWeights alone): src=3 -> 0.22s, src=4 -> 0.70s, src=6 ->
+    // 6.8s, src=8 -> 44s, src=10 -> did not finish in 180s, src=16 -> did not finish in 200s.
+    // This sweep stays well inside the feasible range for a routine test.
+    const std::vector< int > sourceResolutions = { 3, 4, 6, 8 };
+    std::vector< LevelResult > results( sourceResolutions.size() );
+
+    for( size_t level = 0; level < sourceResolutions.size(); ++level )
+    {
+        ErrorCode rval = run_convergence_level( sourceResolutions[level], results[level] );
+        CHECK_ERR( rval );
+    }
+
+    std::cout << "\n[mimetic-convergence] resolution h edgeFluxL2Rel edgeFluxLinf "
+                 "divL1Rel divL2Rel divLinf rotationDivLinf\n";
+    for( size_t level = 0; level < results.size(); ++level )
+    {
+        const LevelResult& r = results[level];
+        std::cout << "[mimetic-convergence] src=" << r.sourceN << " tgt=" << r.targetN << " h=" << r.h
+                  << " edgeFluxL2Rel=" << r.edgeFluxL2Rel << " edgeFluxLinf=" << r.edgeFluxLinf
+                  << " divL1Rel=" << r.divL1Rel << " divL2Rel=" << r.divL2Rel << " divLinf=" << r.divLinf
+                  << " rotationDivLinf=" << r.rotationDivLinf << "\n";
+    }
+
+    std::cout << "[mimetic-convergence] consecutive-level rates (log(e_coarse/e_fine)/log(h_coarse/h_fine))\n";
+    for( size_t level = 1; level < results.size(); ++level )
+    {
+        const LevelResult& coarse = results[level - 1];
+        const LevelResult& fine   = results[level];
+        const double logh         = std::log( coarse.h / fine.h );
+        std::cout << "[mimetic-convergence] " << coarse.sourceN << "->" << fine.sourceN
+                  << " edgeFluxL2Rate=" << std::log( coarse.edgeFluxL2Rel / fine.edgeFluxL2Rel ) / logh
+                  << " edgeFluxLinfRate=" << std::log( coarse.edgeFluxLinf / fine.edgeFluxLinf ) / logh
+                  << " divL1Rate=" << std::log( coarse.divL1Rel / fine.divL1Rel ) / logh
+                  << " divL2Rate=" << std::log( coarse.divL2Rel / fine.divL2Rel ) / logh
+                  << " divLinfRate=" << std::log( coarse.divLinf / fine.divLinf ) / logh << "\n";
+    }
+
+    // The rigid-rotation field is exactly divergence-free: the recovered discrete
+    // divergence must stay at quadrature/roundoff noise level at every resolution, not
+    // merely shrink.
+    for( size_t level = 0; level < results.size(); ++level )
+        CHECK( results[level].rotationDivLinf < 1.0e-6 );
+
+    // The target-cell divergence recovered from the mapped fluxes converges at second order
+    // against the independent analytical divergence integral -- measured consecutive-level
+    // rates on this machine are divL1Rate in [1.89, 2.08] and divL2Rate in [1.84, 1.97]
+    // across all three transitions in this sweep. Assert comfortably below that observed
+    // range (catches a real regression; tolerates normal coarse-mesh noise). The edge-flux
+    // L2-relative metric is reported above but not asserted here: it stalls around 0.11-0.13
+    // rather than shrinking at this resolution range (see handoff doc for the open question
+    // this leaves -- whether that is expected behavior of the conforming projection or a
+    // separate, not-yet-understood limitation).
+    for( size_t level = 1; level < results.size(); ++level )
+    {
+        const LevelResult& coarse = results[level - 1];
+        const LevelResult& fine   = results[level];
+        const double logh         = std::log( coarse.h / fine.h );
+        const double divL1Rate    = std::log( coarse.divL1Rel / fine.divL1Rel ) / logh;
+        const double divL2Rate    = std::log( coarse.divL2Rel / fine.divL2Rel ) / logh;
+        CHECK( divL1Rate > 1.5 );
+        CHECK( divL2Rate > 1.5 );
+    }
+}

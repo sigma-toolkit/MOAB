@@ -89,7 +89,7 @@ foreach( fname ${TESTS} )
 endforeach()
 
 if(MOAB_HAVE_TEMPESTREMAP)
-  set( MBTR_TESTS imoab_remap.cpp test_remapping.cpp )
+  set( MBTR_TESTS imoab_remap.cpp test_remapping.cpp mimetic_edge_map_convergence_test.cpp )
   
   foreach( fname ${MBTR_TESTS} )
     string( REPLACE ".cpp" "" base ${fname} )
