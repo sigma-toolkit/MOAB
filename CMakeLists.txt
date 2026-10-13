@@ -478,6 +478,18 @@ if ( ENABLE_HDF5 )
   endif( MOAB_HAVE_MPI )
   set(HDF5_FIND_DEBUG true)
 
+  # Prefer the shared HDF5 libraries over static ones (some HDF5 installs'
+  # h5cc/h5pcc wrapper scripts report static .a paths via `-show` even when
+  # shared .dylib/.so siblings also exist). TempestRemap's NetCDF-4 I/O
+  # dynamically links its own shared libhdf5 (via libnetcdf); if MOAB's own
+  # mhdf layer statically links a second, independently-initialized copy of
+  # HDF5 into libMOAB, the two copies' conflicting global state silently
+  # corrupts HDF5 file creation through the dynamic one -- e.g. TempestRemap's
+  # NetCDF-4 writes throw "Unable to open grid file" even though no MOAB
+  # code ran. Forcing the shared library keeps a single HDF5 instance in
+  # the process.
+  set(HDF5_USE_STATIC_LIBRARIES OFF)
+
   # Call CMake-native FindHDF5 module and specify the components to check
   find_package( HDF5 REQUIRED COMPONENTS C HL )
 
