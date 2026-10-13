@@ -363,11 +363,13 @@ int main( int argc, char* argv[] )
             int src_disc_type = 3;  // FV cell
             int tgt_disc_type = 3;  // FV cell
             int arearead      = 3;  // read all areas
+            int src_ent       = IMOAB_FACE_ENTITY;
+            int tgt_ent       = IMOAB_FACE_ENTITY;
 
             PUSH_TIMER( "Load low-order map from disk" )
             CHECKIERR( iMOAB_LoadMapFile( cplAtmPID, cplOcnPID, cplDualMapPID,
                                           &src_disc_type, &tgt_disc_type, &arearead,
-                                          "scalar", loMapFile.c_str() ),
+                                          "scalar", loMapFile.c_str(), &src_ent, &tgt_ent ),
                        "Cannot load low-order map file" )
             POP_TIMER( couComm, rankInCouComm )
 
@@ -375,7 +377,7 @@ int main( int argc, char* argv[] )
             PUSH_TIMER( "Load high-order map from disk" )
             CHECKIERR( iMOAB_LoadMapFile( cplAtmPID, cplOcnPID, cplDualMapPID,
                                           &src_disc_type, &tgt_disc_type, &arearead,
-                                          "ho_scalar", hiMapFile.c_str() ),
+                                          "ho_scalar", hiMapFile.c_str(), &src_ent, &tgt_ent ),
                        "Cannot load high-order map file" )
             POP_TIMER( couComm, rankInCouComm )
 
@@ -477,7 +479,7 @@ int main( int argc, char* argv[] )
     // so we migrate the source tag once.
     if( couComm != MPI_COMM_NULL )
     {
-        int tagType = DENSE_DOUBLE, atmCompNDoFs = 1, tagIndex_ = -1;
+        int tagType = IMOAB_DENSE_DOUBLE_TAG, atmCompNDoFs = 1, tagIndex_ = -1;
         CHECKIERR( iMOAB_DefineTagStorage( cplAtmPID, srcField, &tagType, &atmCompNDoFs, &tagIndex_ ),
                    "Cannot define src tag on cplAtm" )
     }
@@ -543,14 +545,14 @@ int main( int argc, char* argv[] )
         //    Note: we check stencil bounds (not global source range) because the CAAS
         //    algorithm guarantees per-row bounds, not global bounds.
         int nOcnElems[3];
-        CHECKIERR( iMOAB_GetMeshInfo( cplOcnPID, nullptr, nOcnElems, nullptr, nullptr, nullptr ),
+        CHECKIERR( iMOAB_GetMeshInfo( cplOcnPID, nullptr, nOcnElems, nullptr, nullptr, nullptr, nullptr, nullptr ),
                    "Cannot get OCN mesh info" )
         int nDualElems[3];
-        CHECKIERR( iMOAB_GetMeshInfo( cplDualMapPID, nullptr, nDualElems, nullptr, nullptr, nullptr ),
+        CHECKIERR( iMOAB_GetMeshInfo( cplDualMapPID, nullptr, nDualElems, nullptr, nullptr, nullptr, nullptr, nullptr ),
                    "Cannot get DualMap mesh info" )
 
         std::vector< double > hiVals( nOcnElems[2] ), dualVals( nOcnElems[2] ), loVals( nOcnElems[2] );
-        int entity_type = 1;
+        int entity_type = IMOAB_TAGSTORAGE_ELEMENT;
 
         CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, tgtFieldHi, &nOcnElems[2], &entity_type, hiVals.data() ),
                    "Cannot get hi-order values" )
@@ -652,10 +654,10 @@ int main( int argc, char* argv[] )
         //    is bit-identical.
         if( !digestPrefix.empty() )
         {
-            int gidTagType = DENSE_INTEGER;
+            int gidTagType = IMOAB_DENSE_INTEGER_TAG;
             int gidNDoFs   = 1;
             int gidIndex   = -1;
-            int entType    = 1;
+            int entType    = IMOAB_TAGSTORAGE_ELEMENT;
             CHECKIERR( iMOAB_DefineTagStorage( cplOcnPID, "GLOBAL_ID", &gidTagType, &gidNDoFs, &gidIndex ),
                        "Cannot define GLOBAL_ID tag on cplOcn" )
             const int nOwned = nOcnElems[0];

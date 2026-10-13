@@ -92,6 +92,20 @@ enum iMOAB_EntityType
     IMOAB_VOLUME_ENTITY = 3   /**< 3D volume/element */
 };
 
+/**
+ * @brief Entity-type selector for the per-entity tag storage accessors
+ * (iMOAB_GetIntTagStorage, iMOAB_SetIntTagStorage, iMOAB_GetDoubleTagStorage,
+ * iMOAB_SetDoubleTagStorage, iMOAB_SetDoubleTagStorageWithGid). This is a
+ * distinct, coarser convention from iMOAB_EntityType: it only distinguishes
+ * vertices from primary elements (the mesh's dimension-governing element
+ * type), not edges/faces/volumes individually.
+ */
+enum iMOAB_TagStorageEntityType
+{
+    IMOAB_TAGSTORAGE_VERTEX  = 0, /**< Vertices */
+    IMOAB_TAGSTORAGE_ELEMENT = 1  /**< Primary elements */
+};
+
 #ifdef MOAB_HAVE_TEMPESTREMAP
 /**
  * @brief iMOAB discretization type identifiers
@@ -746,7 +760,7 @@ ErrCode iMOAB_DefineTagStorage( iMOAB_AppID pid,
  * \param[in]  tag_storage_name (iMOAB_String)         The tag name to store/retreive the data in MOAB.
  * \param[in]  num_tag_storage_length (int*)           The size of tag storage data (e.g., num_visible_vertices*components_per_entity or
  *                                                     num_visible_elements*components_per_entity).
- * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
+ * \param[in]  entity_type (int*)                      See iMOAB_TagStorageEntityType (Type=0 for vertices, Type=1 for primary elements).
  * \param[out] tag_storage_data (int*)                 The array data of type *int* to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible entities
  *                                                     (either vertices or elements).
@@ -767,7 +781,7 @@ ErrCode iMOAB_SetIntTagStorage( iMOAB_AppID pid,
  * \param[in]  tag_storage_name (iMOAB_String)         The tag name to store/retreive the data in MOAB.
  * \param[in]  num_tag_storage_length (int*)           The size of tag storage data (e.g., num_visible_vertices*components_per_entity or
  *                                                     num_visible_elements*components_per_entity).
- * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
+ * \param[in]  entity_type (int*)                      See iMOAB_TagStorageEntityType (Type=0 for vertices, Type=1 for primary elements).
  * \param[out] tag_storage_data (int*)                 The array data of type *int* to be copied from the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements).
@@ -788,7 +802,7 @@ ErrCode iMOAB_GetIntTagStorage( iMOAB_AppID pid,
  * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated by ":", to store the data.
  * \param[in]  num_tag_storage_length (int*)           The size of total tag storage data (e.g., num_visible_vertices*components_per_entity
  *                                                     or num_visible_elements*components_per_entity*num_tags).
- * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
+ * \param[in]  entity_type (int*)                      See iMOAB_TagStorageEntityType (Type=0 for vertices, Type=1 for primary elements).
  * \param[in]  tag_storage_data (double*)              The array data of type *double* to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
@@ -809,7 +823,7 @@ ErrCode iMOAB_SetDoubleTagStorage( iMOAB_AppID pid,
  * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated by ":", to store the data.
  * \param[in]  num_tag_storage_length (int*)           The size of total tag storage data (e.g., num_visible_vertices*components_per_entity
  *                                                     or num_visible_elements*components_per_entity*num_tags).
- * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
+ * \param[in]  entity_type (int*)                      See iMOAB_TagStorageEntityType (Type=0 for vertices, Type=1 for primary elements).
  * \param[in]  tag_storage_data (double*)              The array data of type *double* to replace the internal tag memory;
  *                                                     The data is assumed to be permuted over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
@@ -873,7 +887,7 @@ ErrCode iMOAB_SetDoubleTagStorageOnCoverage( iMOAB_AppID pid,
  * \param[in]  tag_storage_name (iMOAB_String)         The tag names to retrieve the data in MOAB.
  * \param[in]  num_tag_storage_length (int)            The size of total tag storage data (e.g., num_visible_vertices*components_per_entity*num_tags
  *                                                     or num_visible_elements*components_per_entity*num_tags)
- * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
+ * \param[in]  entity_type (int*)                      See iMOAB_TagStorageEntityType (Type=0 for vertices, Type=1 for primary elements).
  * \param[out] tag_storage_data (double*)              The array data of type *double* to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
