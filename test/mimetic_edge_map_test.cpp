@@ -76,6 +76,14 @@ const EdgeDof* find_edge( const EdgeDofTopology& topology, int low_gid, int high
     return NULL;
 }
 
+int edge_column_index( const EdgeDofTopology& topology, int edge_global_id )
+{
+    const std::vector< EdgeDof >& edges = topology.edges();
+    for( size_t i = 0; i < edges.size(); ++i )
+        if( edges[i].global_id == edge_global_id ) return static_cast< int >( i );
+    return -1;
+}
+
 #ifdef MOAB_HAVE_EIGEN3
 struct SphericalQuad
 {
@@ -159,6 +167,58 @@ std::vector< double > unique_fluxes( const EdgeDofTopology& topology,
         values[column] = it->orientation * directed[it->local_edge];
     }
     return values;
+}
+
+struct TwoQuadMesh
+{
+    EntityHandle set;
+    EntityHandle vertices[6];
+    EntityHandle cells[2];
+    Range edges;
+};
+
+/** Two quads sharing one edge (vertices 1 and 2), used to test incidence
+ * orientation and edge multiplicity against a hand-verified shared edge. */
+ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
+{
+    const double xy[12] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3, 0.4, -0.3, 0.4, 0.3 };
+    MB_CHK_SET_ERR( mb->create_meshset( MESHSET_SET, mesh.set ), "Failed to create two-quad test meshset" );
+    for( int i = 0; i < 6; ++i )
+    {
+        const CartVect point = sphere_point( xy[2 * i], xy[2 * i + 1] );
+        MB_CHK_SET_ERR( mb->create_vertex( point.array(), mesh.vertices[i] ), "Failed to create two-quad vertex" );
+    }
+    EntityHandle quad_a[4] = { mesh.vertices[0], mesh.vertices[1], mesh.vertices[2], mesh.vertices[3] };
+    EntityHandle quad_b[4] = { mesh.vertices[1], mesh.vertices[4], mesh.vertices[5], mesh.vertices[2] };
+    MB_CHK_SET_ERR( mb->create_element( MBQUAD, quad_a, 4, mesh.cells[0] ), "Failed to create quad A" );
+    MB_CHK_SET_ERR( mb->create_element( MBQUAD, quad_b, 4, mesh.cells[1] ), "Failed to create quad B" );
+    MB_CHK_SET_ERR( mb->get_adjacencies( mesh.cells, 2, 1, true, mesh.edges, Interface::UNION ),
+                    "Failed to create two-quad edges" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.vertices, 6 ), "Failed to add two-quad vertices" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.edges ), "Failed to add two-quad edges" );
+    MB_CHK_SET_ERR( mb->add_entities( mesh.set, mesh.cells, 2 ), "Failed to add two-quad cells" );
+
+    Tag gid            = mb->globalId_tag();
+    int vertex_gids[6] = { 301, 302, 303, 304, 305, 306 };
+    MB_CHK_SET_ERR( mb->tag_set_data( gid, mesh.vertices, 6, vertex_gids ), "Failed to set two-quad vertex IDs" );
+    int cell_gids[2] = { 71, 72 };
+    MB_CHK_SET_ERR( mb->tag_set_data( gid, mesh.cells, 2, cell_gids ), "Failed to set two-quad cell IDs" );
+    int edge_gid = 401;
+    for( Range::const_iterator it = mesh.edges.begin(); it != mesh.edges.end(); ++it, ++edge_gid )
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &edge_gid ), "Failed to set two-quad edge ID" );
+    return MB_SUCCESS;
+}
+
+double chart_polygon_area( const std::vector< Eigen::Vector2d >& chart_vertices )
+{
+    double area = 0.0;
+    for( size_t i = 0; i < chart_vertices.size(); ++i )
+    {
+        const Eigen::Vector2d& p = chart_vertices[i];
+        const Eigen::Vector2d& q = chart_vertices[( i + 1 ) % chart_vertices.size()];
+        area += p.x() * q.y() - q.x() * p.y();
+    }
+    return 0.5 * std::abs( area );
 }
 
 void test_spherical_p0_reintegrates_constant_and_harmonic_patches()
@@ -411,6 +471,201 @@ void test_multi_segment_raw_map_accumulates_across_source_cells()
         direct *= target_orientation;
         CHECK_REAL_EQUAL( direct, sparse( row ), 5.0e-13 );
     }
+}
+
+void test_target_incidence_operator_signs()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator op;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, op ) );
+    CHECK_EQUAL( 2, static_cast< int >( op.target_cell_gids.size() ) );
+    CHECK_EQUAL( 71, op.target_cell_gids[0] );
+    CHECK_EQUAL( 72, op.target_cell_gids[1] );
+    CHECK_EQUAL( 7, static_cast< int >( topology.edges().size() ) );
+    CHECK_EQUAL( 2, static_cast< int >( op.A.rows() ) );
+    CHECK_EQUAL( 7, static_cast< int >( op.A.cols() ) );
+
+    const Eigen::MatrixXd dense( op.A );
+    const EdgeDof* shared = find_edge( topology, 302, 303 );
+    CHECK( shared != NULL );
+    const int shared_column = edge_column_index( topology, shared->global_id );
+    CHECK( shared_column >= 0 );
+    // Quad A traverses the shared edge 302->303 (matches the global low->high
+    // direction); quad B traverses it 303->302 (reversed).
+    CHECK_REAL_EQUAL( 1.0, dense( 0, shared_column ), 1.0e-13 );
+    CHECK_REAL_EQUAL( -1.0, dense( 1, shared_column ), 1.0e-13 );
+
+    const EdgeDof* boundary = find_edge( topology, 301, 302 );
+    CHECK( boundary != NULL );
+    const int boundary_column = edge_column_index( topology, boundary->global_id );
+    CHECK( boundary_column >= 0 );
+    CHECK_REAL_EQUAL( 1.0, dense( 0, boundary_column ), 1.0e-13 );
+    CHECK_REAL_EQUAL( 0.0, dense( 1, boundary_column ), 1.0e-13 );
+
+    for( int row = 0; row < 2; ++row )
+    {
+        int nonzero = 0;
+        for( int col = 0; col < dense.cols(); ++col )
+        {
+            if( dense( row, col ) == 0.0 ) continue;
+            ++nonzero;
+            CHECK_REAL_EQUAL( 1.0, std::abs( dense( row, col ) ), 1.0e-13 );
+        }
+        CHECK_EQUAL( 4, nonzero );
+    }
+}
+
+void test_edge_multiplicity_metric_counts_incident_cells()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    CHECK_EQUAL( 7, static_cast< int >( multiplicity.size() ) );
+
+    const EdgeDof* shared = find_edge( topology, 302, 303 );
+    CHECK( shared != NULL );
+    const int shared_column = edge_column_index( topology, shared->global_id );
+    CHECK( shared_column >= 0 );
+    CHECK_REAL_EQUAL( 2.0, multiplicity( shared_column ), 1.0e-13 );
+
+    double total = 0.0;
+    for( Eigen::Index i = 0; i < multiplicity.size(); ++i )
+    {
+        total += multiplicity( i );
+        if( static_cast< int >( i ) != shared_column ) CHECK_REAL_EQUAL( 1.0, multiplicity( i ), 1.0e-13 );
+    }
+    CHECK_REAL_EQUAL( 8.0, total, 1.0e-13 );
+}
+
+void test_target_divergence_operator_exact_for_identity_overlap()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad mesh;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cell, topology, reconstruction ) );
+    const double area = chart_polygon_area( reconstruction.chart_vertices );
+    CHECK( area > 0.0 );
+
+    std::vector< CellOverlapRecord > overlaps( 1 );
+    overlaps[0].target_cell      = mesh.cell;
+    overlaps[0].source_cell_gid  = 71;
+    overlaps[0].overlap_area     = area;
+
+    Eigen::SparseMatrix< double, Eigen::RowMajor > D;
+    std::vector< int > target_cell_gids;
+    CHECK_ERR( assemble_target_divergence_operator( &core, topology, topology, overlaps, D, target_cell_gids ) );
+    CHECK_EQUAL( 1, static_cast< int >( target_cell_gids.size() ) );
+    CHECK_EQUAL( 71, target_cell_gids[0] );
+    CHECK_EQUAL( 1, static_cast< int >( D.rows() ) );
+    CHECK_EQUAL( static_cast< int >( topology.edges().size() ), static_cast< int >( D.cols() ) );
+
+    const Eigen::MatrixXd dense( D );
+    for( int col = 0; col < dense.cols(); ++col )
+        CHECK_REAL_EQUAL( area * reconstruction.coefficients( 0, col ), dense( 0, col ), 5.0e-13 );
+}
+
+void test_target_divergence_operator_accumulates_across_source_cells()
+{
+    Core core;
+    const double a_xy[8] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3 };
+    const double b_xy[8] = { 0.0, -0.3, 0.4, -0.3, 0.4, 0.3, 0.0, 0.3 };
+    SphericalQuad a, b;
+    CHECK_ERR( make_spherical_quad( &core, a_xy, 71, 101, 201, a ) );
+    CHECK_ERR( make_spherical_quad( &core, b_xy, 72, 111, 211, b ) );
+
+    EntityHandle source_set;
+    CHECK_ERR( core.create_meshset( MESHSET_SET, source_set ) );
+    CHECK_ERR( core.add_entities( source_set, a.vertices, 4 ) );
+    CHECK_ERR( core.add_entities( source_set, b.vertices, 4 ) );
+    CHECK_ERR( core.add_entities( source_set, a.edges ) );
+    CHECK_ERR( core.add_entities( source_set, b.edges ) );
+    CHECK_ERR( core.add_entities( source_set, &a.cell, 1 ) );
+    CHECK_ERR( core.add_entities( source_set, &b.cell, 1 ) );
+
+    EdgeDofTopology source_topology;
+    CHECK_ERR( source_topology.build( &core, source_set ) );
+    // A single target cell (reusing quad A's own topology) straddles both
+    // source cells, exercising row-wise accumulation across source parents.
+    EdgeDofTopology target_topology;
+    CHECK_ERR( target_topology.build( &core, a.set ) );
+
+    SphericalP0Reconstruction reconstruction_a, reconstruction_b;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, a.cell, source_topology, reconstruction_a ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, b.cell, source_topology, reconstruction_b ) );
+    // Source cell A's overlap with the target is split into two polygon
+    // fragments (as a real overlap mesh might produce for a non-convex
+    // intersection), so its two records must accumulate onto the *same*
+    // divergence-row columns rather than overwrite one another.
+    const double area_a1 = 0.45 * chart_polygon_area( reconstruction_a.chart_vertices );
+    const double area_a2 = 0.25 * chart_polygon_area( reconstruction_a.chart_vertices );
+    const double area_b  = 0.3 * chart_polygon_area( reconstruction_b.chart_vertices );
+
+    std::vector< CellOverlapRecord > overlaps( 3 );
+    overlaps[0].target_cell     = a.cell;
+    overlaps[0].source_cell_gid = 71;
+    overlaps[0].overlap_area    = area_a1;
+    overlaps[1].target_cell     = a.cell;
+    overlaps[1].source_cell_gid = 71;
+    overlaps[1].overlap_area    = area_a2;
+    overlaps[2].target_cell     = a.cell;
+    overlaps[2].source_cell_gid = 72;
+    overlaps[2].overlap_area    = area_b;
+
+    Eigen::SparseMatrix< double, Eigen::RowMajor > D;
+    std::vector< int > target_cell_gids;
+    CHECK_ERR(
+        assemble_target_divergence_operator( &core, source_topology, target_topology, overlaps, D, target_cell_gids ) );
+    CHECK_EQUAL( 1, static_cast< int >( target_cell_gids.size() ) );
+    CHECK_EQUAL( 71, target_cell_gids[0] );
+    CHECK_EQUAL( static_cast< int >( source_topology.edges().size() ), static_cast< int >( D.cols() ) );
+
+    const Eigen::MatrixXd dense( D );
+    for( int col = 0; col < dense.cols(); ++col )
+    {
+        const double expected = ( area_a1 + area_a2 ) * reconstruction_a.coefficients( 0, col ) +
+                                 area_b * reconstruction_b.coefficients( 0, col );
+        CHECK_REAL_EQUAL( expected, dense( 0, col ), 5.0e-13 );
+    }
+}
+
+void test_closed_sphere_compatibility_mean_centers_divergence_residual()
+{
+    Eigen::VectorXd rhs( 4 );
+    rhs << 1.0, 2.0, 3.0, 4.0;
+    double residual = 0.0;
+    CHECK_ERR( enforce_closed_sphere_compatibility( rhs, 1.0e-10, true, residual ) );
+    CHECK_REAL_EQUAL( 10.0, residual, 1.0e-13 );
+    CHECK_REAL_EQUAL( 0.0, rhs.sum(), 1.0e-13 );
+    CHECK_REAL_EQUAL( -1.5, rhs( 0 ), 1.0e-13 );
+    CHECK_REAL_EQUAL( 1.5, rhs( 3 ), 1.0e-13 );
+
+    Eigen::VectorXd tolerant( 3 );
+    tolerant << 1.0, -1.0, 1.0e-12;
+    double tolerant_residual = 0.0;
+    CHECK_ERR( enforce_closed_sphere_compatibility( tolerant, 1.0e-10, false, tolerant_residual ) );
+    CHECK_REAL_EQUAL( 1.0e-12, tolerant_residual, 1.0e-13 );
+    CHECK_REAL_EQUAL( 1.0e-12, tolerant( 2 ), 1.0e-13 );
+
+    Eigen::VectorXd incompatible( 2 );
+    incompatible << 1.0, 2.0;
+    double incompatible_residual = 0.0;
+    CHECK_EQUAL( MB_FAILURE,
+                enforce_closed_sphere_compatibility( incompatible, 1.0e-10, false, incompatible_residual ) );
 }
 #endif
 
@@ -930,6 +1185,11 @@ int main()
     failures += RUN_TEST( test_raw_unique_edge_identity_map );
     failures += RUN_TEST( test_nonmatching_raw_map_matches_direct_segment_transfer );
     failures += RUN_TEST( test_multi_segment_raw_map_accumulates_across_source_cells );
+    failures += RUN_TEST( test_target_incidence_operator_signs );
+    failures += RUN_TEST( test_edge_multiplicity_metric_counts_incident_cells );
+    failures += RUN_TEST( test_target_divergence_operator_exact_for_identity_overlap );
+    failures += RUN_TEST( test_target_divergence_operator_accumulates_across_source_cells );
+    failures += RUN_TEST( test_closed_sphere_compatibility_mean_centers_divergence_residual );
 #endif
     return failures;
 }
