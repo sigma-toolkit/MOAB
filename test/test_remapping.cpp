@@ -64,6 +64,7 @@ void test_map_normalize();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
 void test_pnetcdf_parallel_read();
+void test_mimetic_edge_weights_generate_and_apply();
 #endif
 
 int main( int argc, char** argv )
@@ -92,6 +93,7 @@ int main( int argc, char** argv )
 #ifdef MOAB_HAVE_PNETCDF
     REGISTER_TEST( test_pnetcdf_map_roundtrip );
     REGISTER_TEST( test_pnetcdf_parallel_read );
+    REGISTER_TEST( test_mimetic_edge_weights_generate_and_apply );
 #endif
 
     int result = RUN_TESTS( argc, argv );
@@ -910,5 +912,107 @@ void test_pnetcdf_parallel_read()
 #endif
     delete mb;
     if( wrank == 0 ) remove( mapfile.c_str() );
+}
+
+// Integration test for Task 9 (TempestOnlineMap::GenerateMimeticEdgeWeights /
+// ApplyMimeticEdgeWeights). Builds two independently-generated but structurally identical
+// CS3 cubed-sphere meshes (source and target) in memory, creates explicit GLOBAL_ID-tagged
+// MBEDGE entities on both (a precondition GenerateCSMesh/ConvertTempestMesh do not satisfy
+// on their own), and exercises the full real-geometry pipeline: ConstructCoveringSet(...,
+// include_edges=true) -- deliberately WITHOUT ComputeOverlapMesh, since this method uses
+// MOAB's native Intx2MeshEdges intersection directly and must never invoke TempestRemap's
+// own Mesh/OverlapMesh pipeline -- then GenerateMimeticEdgeWeights and
+// ApplyMimeticEdgeWeights. Runs on MPI_COMM_SELF like test_pnetcdf_map_roundtrip, so it is
+// correct for any number of MPI ranks (each performs an independent round-trip).
+void test_mimetic_edge_weights_generate_and_apply()
+{
+    moab::ErrorCode rval;
+
+    Mesh* srcMesh = new Mesh();
+    Mesh* tgtMesh = new Mesh();
+    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 3, "", "NetCDF4" ) );
+    CHECK_EQUAL( 0, GenerateCSMesh( *tgtMesh, 3, "", "NetCDF4" ) );
+
+    moab::Interface* mb = new( std::nothrow ) moab::Core;
+    CHECK( NULL != mb );
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->meshValidate = true;
+    rval                   = remapper->initialize();CHECK_ERR( rval );
+
+    remapper->SetMesh( moab::Remapper::SourceMesh, srcMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::SourceMesh );CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::TargetMesh, tgtMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::TargetMesh );CHECK_ERR( rval );
+
+    // Create explicit, GLOBAL_ID-tagged edges on both meshes -- EdgeDofTopology::build
+    // requires them, and ConvertTempestMesh does not create them on its own.
+    moab::EntityHandle srcSet = remapper->GetMeshSet( moab::Remapper::SourceMesh );
+    moab::EntityHandle tgtSet = remapper->GetMeshSet( moab::Remapper::TargetMesh );
+    moab::Range srcCells, tgtCells, srcEdges, tgtEdges;
+    rval = mb->get_entities_by_dimension( srcSet, 2, srcCells );CHECK_ERR( rval );
+    rval = mb->get_entities_by_dimension( tgtSet, 2, tgtCells );CHECK_ERR( rval );
+    rval = mb->get_adjacencies( srcCells, 1, true, srcEdges, moab::Interface::UNION );CHECK_ERR( rval );
+    rval = mb->get_adjacencies( tgtCells, 1, true, tgtEdges, moab::Interface::UNION );CHECK_ERR( rval );
+    rval = mb->add_entities( srcSet, srcEdges );CHECK_ERR( rval );
+    rval = mb->add_entities( tgtSet, tgtEdges );CHECK_ERR( rval );
+
+    moab::Tag gid = mb->globalId_tag();
+    int id        = 1;
+    for( moab::Range::const_iterator it = srcEdges.begin(); it != srcEdges.end(); ++it, ++id )
+    {
+        rval = mb->tag_set_data( gid, &( *it ), 1, &id );CHECK_ERR( rval );
+    }
+    id = 1;
+    for( moab::Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it, ++id )
+    {
+        rval = mb->tag_set_data( gid, &( *it ), 1, &id );CHECK_ERR( rval );
+    }
+
+    // Deliberately no ComputeOverlapMesh call: GenerateMimeticEdgeWeights uses MOAB's
+    // native Intx2MeshEdges intersection directly, never TempestRemap's own overlap pipeline.
+    rval = remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true );CHECK_ERR( rval );
+
+    moab::TempestOnlineMap* onlinemap = new moab::TempestOnlineMap( remapper );
+    rval = onlinemap->GenerateMimeticEdgeWeights( 5.0e-12, /*closedSphereTarget=*/true );CHECK_ERR( rval );
+
+    const moab::MaterializedConformingMap& Wc = onlinemap->GetMimeticEdgeMap();
+    CHECK_EQUAL( static_cast< int >( tgtEdges.size() ), static_cast< int >( Wc.matrix.rows() ) );
+    CHECK_EQUAL( static_cast< int >( srcEdges.size() ), static_cast< int >( Wc.matrix.cols() ) );
+    CHECK( Wc.raw_nonzeros > 0 );
+    CHECK( Wc.corrected_nonzeros > 0 );
+    std::cout << "[mimetic] target edges=" << tgtEdges.size() << " source edges=" << srcEdges.size()
+              << " raw_nnz=" << Wc.raw_nonzeros << " corrected_nnz=" << Wc.corrected_nonzeros
+              << " fill_ratio=" << Wc.fill_ratio << "\n";
+
+    // Exercise the full apply path against real MOAB edge entities with a nontrivial,
+    // deterministic synthetic source field.
+    moab::Tag srcEdgeTag, tgtEdgeTag;
+    double defval = 0.0;
+    rval          = mb->tag_get_handle( "src_edge_flux", 1, moab::MB_TYPE_DOUBLE, srcEdgeTag,
+                                        moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defval );CHECK_ERR( rval );
+    rval = mb->tag_get_handle( "tgt_edge_flux", 1, moab::MB_TYPE_DOUBLE, tgtEdgeTag,
+                               moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defval );CHECK_ERR( rval );
+
+    std::vector< double > srcVals( srcEdges.size() );
+    for( size_t i = 0; i < srcVals.size(); ++i ) srcVals[i] = 0.3 * static_cast< double >( ( i % 7 ) ) - 1.0;
+    rval = mb->tag_set_data( srcEdgeTag, srcEdges, srcVals.data() );CHECK_ERR( rval );
+
+    rval = onlinemap->ApplyMimeticEdgeWeights( srcEdgeTag, tgtEdgeTag );CHECK_ERR( rval );
+
+    std::vector< double > tgtVals( tgtEdges.size(), 0.0 );
+    rval = mb->tag_get_data( tgtEdgeTag, tgtEdges, tgtVals.data() );CHECK_ERR( rval );
+    for( size_t i = 0; i < tgtVals.size(); ++i ) CHECK( std::isfinite( tgtVals[i] ) );
+
+    delete onlinemap;
+    delete remapper;  // deletes srcMesh and tgtMesh (owned)
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
 }
 #endif  // MOAB_HAVE_PNETCDF
