@@ -22,9 +22,11 @@
 //-------------------------------------------------------------------------
 #include "moab/Util.hpp"
 #include "moab/Interface.hpp"
+#include "moab/Range.hpp"
 #include <cassert>
 #include <algorithm>
 #include <limits>
+#include <vector>
 #if defined( _MSC_VER ) || defined( __MINGW32__ )
 #include <float.h>
 #define finite( A ) _finite( A )
@@ -172,6 +174,56 @@ sub_elements
   }
 }
 */
+
+ErrorCode Util::tag_duplicate( Interface* MB, Tag source_tag, const char* new_tag_name, Tag& new_tag )
+{
+    DataType dataType;
+    MB_CHK_SET_ERR( MB->tag_get_data_type( source_tag, dataType ), "Failed to get source tag data type" );
+    TagType storageType;
+    MB_CHK_SET_ERR( MB->tag_get_type( source_tag, storageType ), "Failed to get source tag storage type" );
+
+    int length          = 0;
+    ErrorCode rval      = MB->tag_get_length( source_tag, length );
+    bool variableLength = ( rval == MB_VARIABLE_DATA_LENGTH );
+    if( !variableLength ) MB_CHK_SET_ERR( rval, "Failed to get source tag length" );
+
+    const void* defaultValue = NULL;
+    int defaultSize          = 0;
+    rval                     = MB->tag_get_default_value( source_tag, defaultValue, defaultSize );
+    if( rval != MB_SUCCESS && rval != MB_ENTITY_NOT_FOUND )
+        MB_CHK_SET_ERR( rval, "Failed to get source tag default value" );
+    const bool hasDefault = ( rval == MB_SUCCESS );
+
+    unsigned flags = storageType | MB_TAG_CREAT;
+    if( variableLength ) flags |= MB_TAG_VARLEN;
+
+    MB_CHK_SET_ERR( MB->tag_get_handle( new_tag_name, variableLength ? defaultSize : length, dataType, new_tag, flags,
+                                         hasDefault ? defaultValue : NULL ),
+                     "Failed to create duplicate tag \"" << new_tag_name << "\"" );
+    return MB_SUCCESS;
+}
+
+ErrorCode Util::tag_copy( Interface* MB, Tag source_tag, Tag target_tag, const Range& entities )
+{
+    int sourceBytes = 0, targetBytes = 0;
+    ErrorCode rval = MB->tag_get_bytes( source_tag, sourceBytes );
+    if( rval == MB_VARIABLE_DATA_LENGTH )
+        MB_SET_ERR( MB_VARIABLE_DATA_LENGTH, "tag_copy does not support variable-length source tags" );
+    MB_CHK_SET_ERR( rval, "Failed to get source tag size" );
+    rval = MB->tag_get_bytes( target_tag, targetBytes );
+    if( rval == MB_VARIABLE_DATA_LENGTH )
+        MB_SET_ERR( MB_VARIABLE_DATA_LENGTH, "tag_copy does not support variable-length target tags" );
+    MB_CHK_SET_ERR( rval, "Failed to get target tag size" );
+    if( sourceBytes != targetBytes )
+        MB_SET_ERR( MB_TYPE_OUT_OF_RANGE, "Source and target tags for tag_copy have different byte sizes" );
+
+    if( entities.empty() ) return MB_SUCCESS;
+
+    std::vector< unsigned char > buffer( static_cast< size_t >( sourceBytes ) * entities.size() );
+    MB_CHK_SET_ERR( MB->tag_get_data( source_tag, entities, buffer.data() ), "Failed to read source tag data" );
+    MB_CHK_SET_ERR( MB->tag_set_data( target_tag, entities, buffer.data() ), "Failed to write target tag data" );
+    return MB_SUCCESS;
+}
 
 // Explicit template specializations
 template bool Util::is_finite< double >( double value );

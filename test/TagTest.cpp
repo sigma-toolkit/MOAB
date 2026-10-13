@@ -1,8 +1,10 @@
 #include "moab/Core.hpp"
 #include "moab/Range.hpp"
+#include "moab/Util.hpp"
 #include "TestUtil.hpp"
 #include <cstdlib>
 #include <algorithm>
+#include <vector>
 
 using namespace moab;
 
@@ -42,6 +44,8 @@ void test_tag_iterate_dense();
 void test_tag_iterate_sparse_default();
 void test_tag_iterate_dense_default();
 void test_tag_iterate_invalid();
+void test_util_tag_duplicate();
+void test_util_tag_copy();
 
 void regression_one_entity_by_var_tag();
 void regression_tag_on_nonexistent_entity();
@@ -88,6 +92,8 @@ int main()
     failures += RUN_TEST( test_tag_iterate_sparse_default );
     failures += RUN_TEST( test_tag_iterate_dense_default );
     failures += RUN_TEST( test_tag_iterate_invalid );
+    failures += RUN_TEST( test_util_tag_duplicate );
+    failures += RUN_TEST( test_util_tag_copy );
 
     if( failures ) std::cerr << "<<<< " << failures << " TESTS FAILED >>>>" << std::endl;
 
@@ -2179,5 +2185,104 @@ void test_tag_iterate_invalid()
 
     rval = mb.tag_get_handle( "vspr", 1, MB_TYPE_INTEGER, tag, MB_TAG_VARLEN | MB_TAG_SPARSE | MB_TAG_EXCL, &zero );CHECK_ERR( rval );
     rval = mb.tag_iterate( tag, verts.begin(), verts.end(), count, ptr );
+    CHECK_EQUAL( MB_VARIABLE_DATA_LENGTH, rval );
+}
+
+void test_util_tag_duplicate()
+{
+    Core moab;
+    Interface& mb = moab;
+
+    const double defaultval[] = { 0.11, 0.22 };
+    Tag source;
+    ErrorCode rval = mb.tag_get_handle( "dup_source", 2, MB_TYPE_DOUBLE, source,
+                                        MB_TAG_DENSE | MB_TAG_EXCL, defaultval );CHECK_ERR( rval );
+
+    Tag dup;
+    rval = Util::tag_duplicate( &mb, source, "dup_target", dup );CHECK_ERR( rval );
+    CHECK( source != dup );
+
+    DataType sourceType, dupType;
+    rval = mb.tag_get_data_type( source, sourceType );CHECK_ERR( rval );
+    rval = mb.tag_get_data_type( dup, dupType );CHECK_ERR( rval );
+    CHECK_EQUAL( sourceType, dupType );
+
+    TagType sourceStorage, dupStorage;
+    rval = mb.tag_get_type( source, sourceStorage );CHECK_ERR( rval );
+    rval = mb.tag_get_type( dup, dupStorage );CHECK_ERR( rval );
+    CHECK_EQUAL( sourceStorage, dupStorage );
+
+    int sourceLength, dupLength;
+    rval = mb.tag_get_length( source, sourceLength );CHECK_ERR( rval );
+    rval = mb.tag_get_length( dup, dupLength );CHECK_ERR( rval );
+    CHECK_EQUAL( sourceLength, dupLength );
+
+    double dupDef[2];
+    rval = mb.tag_get_default_value( dup, dupDef );CHECK_ERR( rval );
+    CHECK_REAL_EQUAL( defaultval[0], dupDef[0], 1e-15 );
+    CHECK_REAL_EQUAL( defaultval[1], dupDef[1], 1e-15 );
+
+    // the new tag starts with no values explicitly set, so dense storage
+    // reports the default value everywhere until something is set.
+    Range verts;
+    std::vector< double > coords( 3, 0.0 );
+    rval = mb.create_vertices( &coords[0], 1, verts );CHECK_ERR( rval );
+    EntityHandle h = *verts.begin();
+    double val[2];
+    rval = mb.tag_get_data( dup, &h, 1, val );CHECK_ERR( rval );
+    CHECK_REAL_EQUAL( defaultval[0], val[0], 1e-15 );
+    CHECK_REAL_EQUAL( defaultval[1], val[1], 1e-15 );
+
+    // re-requesting the same name with the same layout is idempotent
+    Tag dupAgain;
+    rval = Util::tag_duplicate( &mb, source, "dup_target", dupAgain );CHECK_ERR( rval );
+    CHECK_EQUAL( dup, dupAgain );
+
+    // a different source tag colliding on the same target name must fail
+    Tag otherSource;
+    rval = mb.tag_get_handle( "dup_source_int", 1, MB_TYPE_INTEGER, otherSource,
+                              MB_TAG_DENSE | MB_TAG_EXCL );CHECK_ERR( rval );
+    Tag collision;
+    rval = Util::tag_duplicate( &mb, otherSource, "dup_target", collision );
+    CHECK_EQUAL( MB_TYPE_OUT_OF_RANGE, rval );
+}
+
+void test_util_tag_copy()
+{
+    Core moab;
+    Interface& mb = moab;
+
+    const int NUM_VTX = 10;
+    std::vector< double > coords( 3 * NUM_VTX, 0.0 );
+    Range verts;
+    ErrorCode rval = mb.create_vertices( &coords[0], NUM_VTX, verts );CHECK_ERR( rval );
+
+    Tag source, target;
+    rval = mb.tag_get_handle( "copy_source", 1, MB_TYPE_DOUBLE, source, MB_TAG_DENSE | MB_TAG_EXCL );CHECK_ERR( rval );
+    rval = mb.tag_get_handle( "copy_target", 1, MB_TYPE_DOUBLE, target, MB_TAG_DENSE | MB_TAG_EXCL );CHECK_ERR( rval );
+
+    std::vector< double > values( verts.size() );
+    for( size_t i = 0; i < values.size(); ++i ) values[i] = 1.5 * (double)i + 0.25;
+    rval = mb.tag_set_data( source, verts, values.data() );CHECK_ERR( rval );
+
+    rval = Util::tag_copy( &mb, source, target, verts );CHECK_ERR( rval );
+
+    std::vector< double > copied( verts.size() );
+    rval = mb.tag_get_data( target, verts, copied.data() );CHECK_ERR( rval );
+    for( size_t i = 0; i < values.size(); ++i )
+        CHECK_REAL_EQUAL( values[i], copied[i], 1e-15 );
+
+    // mismatched byte sizes between source and target tags must fail
+    Tag intTarget;
+    rval = mb.tag_get_handle( "copy_target_int", 1, MB_TYPE_INTEGER, intTarget,
+                              MB_TAG_DENSE | MB_TAG_EXCL );CHECK_ERR( rval );
+    rval = Util::tag_copy( &mb, source, intTarget, verts );
+    CHECK_EQUAL( MB_TYPE_OUT_OF_RANGE, rval );
+
+    // variable-length source tags are rejected outright
+    Tag varSource;
+    rval = mb.tag_get_handle( "copy_var_source", 0, MB_TYPE_DOUBLE, varSource,
+                              MB_TAG_SPARSE | MB_TAG_VARLEN | MB_TAG_EXCL );CHECK_ERR( rval );
+    rval = Util::tag_copy( &mb, varSource, target, verts );
     CHECK_EQUAL( MB_VARIABLE_DATA_LENGTH, rval );
 }
