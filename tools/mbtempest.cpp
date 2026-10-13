@@ -82,6 +82,7 @@
 #include "moab/IntxMesh/IntxUtils.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/MimeticConvergenceFields.hpp"
 #include "moab/ProgOptions.hpp"
 #include "moab/CpuTimer.hpp"
 #include "DebugOutput.hpp"
@@ -1905,7 +1906,88 @@ int main( int argc, char* argv[] )
                                 "Failed writing the parallel map to disk" );
             }
 
-            if( runCtx->verifyWeights )
+            if( runCtx->verifyWeights && isMimeticMethod )
+            {
+                // The usual scalar/cell-centered verify machinery below (DefineAnalyticalSolution /
+                // ComputeMetrics) has no analog for edge-flux DOFs. Reuse the same ground-truth
+                // helpers the mimetic convergence test already validates: tag every source edge with
+                // its exact geodesic edge-flux DOF for a fixed tangential field with known surface
+                // divergence, apply the real map, and compare against the independently-computed
+                // exact target edge fluxes.
+                moab::Range srcEdges, tgtEdges;
+                MB_CHK_SET_ERR( mbCore->get_entities_by_dimension( runCtx->meshsets[0], 1, srcEdges ),
+                                "Failed to get source mesh edges for mimetic verification" );
+                MB_CHK_SET_ERR( mbCore->get_entities_by_dimension( runCtx->meshsets[1], 1, tgtEdges ),
+                                "Failed to get target mesh edges for mimetic verification" );
+
+                moab::Tag gidTag = mbCore->globalId_tag();
+                moab::Tag srcFluxTag, tgtProjectedTag, tgtExactTag;
+                double defVal = 0.0;
+                MB_CHK_SET_ERR( mbCore->tag_get_handle( "MimeticSrcExactFlux", 1, moab::MB_TYPE_DOUBLE, srcFluxTag,
+                                                        moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
+                                "Failed to create mimetic source exact-flux tag" );
+                MB_CHK_SET_ERR( mbCore->tag_get_handle( "MimeticTgtProjectedFlux", 1, moab::MB_TYPE_DOUBLE,
+                                                        tgtProjectedTag, moab::MB_TAG_DENSE | moab::MB_TAG_CREAT,
+                                                        &defVal ),
+                                "Failed to create mimetic target projected-flux tag" );
+                MB_CHK_SET_ERR( mbCore->tag_get_handle( "MimeticTgtExactFlux", 1, moab::MB_TYPE_DOUBLE, tgtExactTag,
+                                                        moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
+                                "Failed to create mimetic target exact-flux tag" );
+
+                auto tagExactEdgeFlux = [&]( const moab::Range& edges, moab::Tag fluxTag ) -> moab::ErrorCode {
+                    for( moab::Range::const_iterator it = edges.begin(); it != edges.end(); ++it )
+                    {
+                        const moab::EntityHandle* connectivity = NULL;
+                        int count                              = 0;
+                        MB_CHK_SET_ERR( mbCore->get_connectivity( *it, connectivity, count ),
+                                        "Failed to get edge connectivity" );
+                        if( count != 2 )
+                            MB_CHK_SET_ERR( moab::MB_FAILURE, "Edge does not have exactly two vertices" );
+                        int vertexGids[2];
+                        MB_CHK_SET_ERR( mbCore->tag_get_data( gidTag, connectivity, 2, vertexGids ),
+                                        "Failed to get edge vertex GIDs" );
+                        double coordinates[6];
+                        MB_CHK_SET_ERR( mbCore->get_coords( connectivity, 2, coordinates ),
+                                        "Failed to get edge vertex coordinates" );
+                        moab::CartVect lowPoint( coordinates ), highPoint( coordinates + 3 );
+                        if( vertexGids[0] > vertexGids[1] ) std::swap( lowPoint, highPoint );
+                        const double flux = moab_test::geodesic_edge_flux( lowPoint, highPoint,
+                                                                           moab_test::harmonic_gradient_field );
+                        MB_CHK_SET_ERR( mbCore->tag_set_data( fluxTag, &( *it ), 1, &flux ),
+                                        "Failed to tag exact edge flux" );
+                    }
+                    return moab::MB_SUCCESS;
+                };
+                MB_CHK_SET_ERR( tagExactEdgeFlux( srcEdges, srcFluxTag ), "Failed to tag source exact edge fluxes" );
+                MB_CHK_SET_ERR( tagExactEdgeFlux( tgtEdges, tgtExactTag ), "Failed to tag target exact edge fluxes" );
+
+                runCtx->timer_push( "compute solution projection on target grid (mimetic)" );
+                MB_CHK_SET_ERR( weightMap->ApplyMimeticEdgeWeights( srcFluxTag, tgtProjectedTag ),
+                                "Failed to apply mimetic edge weights" );
+                runCtx->timer_pop();
+
+                double sumSqDiff = 0.0, sumSqExact = 0.0, maxAbsDiff = 0.0, maxAbsExact = 0.0;
+                for( moab::Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
+                {
+                    double projected = 0.0, exact = 0.0;
+                    MB_CHK_SET_ERR( mbCore->tag_get_data( tgtProjectedTag, &( *it ), 1, &projected ),
+                                    "Failed to read projected target edge flux" );
+                    MB_CHK_SET_ERR( mbCore->tag_get_data( tgtExactTag, &( *it ), 1, &exact ),
+                                    "Failed to read exact target edge flux" );
+                    const double diff = projected - exact;
+                    sumSqDiff += diff * diff;
+                    sumSqExact += exact * exact;
+                    maxAbsDiff  = std::max( maxAbsDiff, std::fabs( diff ) );
+                    maxAbsExact = std::max( maxAbsExact, std::fabs( exact ) );
+                }
+                const double edgeFluxL2Rel  = ( sumSqExact > 0.0 ) ? std::sqrt( sumSqDiff / sumSqExact ) : 0.0;
+                const double edgeFluxLinfRel = ( maxAbsExact > 0.0 ) ? ( maxAbsDiff / maxAbsExact ) : 0.0;
+                if( !proc_id )
+                    outputFormatter.printf(
+                        0, "[mimetic-verify] edge-flux L2 relative error = %12.6e, Linf relative error = %12.6e\n",
+                        edgeFluxL2Rel, edgeFluxLinfRel );
+            }
+            else if( runCtx->verifyWeights )
             {
                 // Let us pick a sampling test function for solution evaluation
                 // SH, SV, FH, C, USERVAR
