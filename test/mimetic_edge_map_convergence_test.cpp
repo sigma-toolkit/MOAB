@@ -168,6 +168,7 @@ struct LevelResult
     int sourceN, targetN;
     double h;
     double edgeFluxL2Rel, edgeFluxLinf;
+    double rotationFluxL2Rel, rotationFluxLinf;
     double divL1Rel, divL2Rel, divLinf;
     double rotationDivLinf;
 };
@@ -279,6 +280,37 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
     result.edgeFluxL2Rel = std::sqrt( sumSquaredError / sumSquaredExactFlux );
     result.edgeFluxLinf  = maxError;
 
+    // --- Same edge-flux L2/Linf check, but for the rigid-rotation field instead of the
+    // degree-2 harmonic field. Rotation is exactly divergence-free everywhere, so the
+    // divergence constraint in the H(div)-conforming correction gives the solver nothing to
+    // push against for it -- this independently exercises the correction step's behavior
+    // when that constraint is nearly vacuous, which the harmonic-field check above cannot
+    // (its non-trivial divergence masks a corresponding class of bug; see Task 18 in the
+    // handoff doc for the real bug this caught: a spurious edge-multiplicity scaling that
+    // silently halved an already-correct raw flux whenever the divergence constraint was
+    // too weak to force a compensating correction). ---
+    double sumSqErrRot = 0.0, sumSqExactRot = 0.0, maxErrRot = 0.0;
+    {
+        Tag exactTgtRotationTag;
+        MB_CHK_SET_ERR( mb->tag_get_handle( "exact_tgt_rotation_flux", 1, MB_TYPE_DOUBLE, exactTgtRotationTag,
+                                            MB_TAG_DENSE | MB_TAG_CREAT, &defval ),
+                        "Failed to create exact target rotation flux tag" );
+        MB_CHK_SET_ERR( tag_exact_edge_fluxes( mb, tgtEdges, rotationField, exactTgtRotationTag ),
+                        "Failed to tag exact target rotation edge fluxes" );
+        for( Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
+        {
+            double mapped = 0.0, exact = 0.0;
+            MB_CHK_SET_ERR( mb->tag_get_data( tgtRotationTag, &( *it ), 1, &mapped ), "Failed to read mapped rotation flux" );
+            MB_CHK_SET_ERR( mb->tag_get_data( exactTgtRotationTag, &( *it ), 1, &exact ), "Failed to read exact rotation flux" );
+            const double error = mapped - exact;
+            sumSqErrRot += error * error;
+            sumSqExactRot += exact * exact;
+            maxErrRot = std::max( maxErrRot, std::abs( error ) );
+        }
+    }
+    result.rotationFluxL2Rel = std::sqrt( sumSqErrRot / sumSqExactRot );
+    result.rotationFluxLinf  = maxErrRot;
+
     // --- Divergence error: A * (mapped target fluxes) [[exact by construction of the
     // H(div)-conforming projection]] vs. an independently-computed exact divergence
     // integral per target cell (recursive spherical-triangle quadrature, no gnomonic chart
@@ -382,12 +414,13 @@ void test_mimetic_convergence_study()
     }
 
     std::cout << "\n[mimetic-convergence] resolution h edgeFluxL2Rel edgeFluxLinf "
-                 "divL1Rel divL2Rel divLinf rotationDivLinf\n";
+                 "rotationFluxL2Rel rotationFluxLinf divL1Rel divL2Rel divLinf rotationDivLinf\n";
     for( size_t level = 0; level < results.size(); ++level )
     {
         const LevelResult& r = results[level];
         std::cout << "[mimetic-convergence] src=" << r.sourceN << " tgt=" << r.targetN << " h=" << r.h
                   << " edgeFluxL2Rel=" << r.edgeFluxL2Rel << " edgeFluxLinf=" << r.edgeFluxLinf
+                  << " rotationFluxL2Rel=" << r.rotationFluxL2Rel << " rotationFluxLinf=" << r.rotationFluxLinf
                   << " divL1Rel=" << r.divL1Rel << " divL2Rel=" << r.divL2Rel << " divLinf=" << r.divLinf
                   << " rotationDivLinf=" << r.rotationDivLinf << "\n";
     }
@@ -401,6 +434,7 @@ void test_mimetic_convergence_study()
         std::cout << "[mimetic-convergence] " << coarse.sourceN << "->" << fine.sourceN
                   << " edgeFluxL2Rate=" << std::log( coarse.edgeFluxL2Rel / fine.edgeFluxL2Rel ) / logh
                   << " edgeFluxLinfRate=" << std::log( coarse.edgeFluxLinf / fine.edgeFluxLinf ) / logh
+                  << " rotationFluxL2Rate=" << std::log( coarse.rotationFluxL2Rel / fine.rotationFluxL2Rel ) / logh
                   << " divL1Rate=" << std::log( coarse.divL1Rel / fine.divL1Rel ) / logh
                   << " divL2Rate=" << std::log( coarse.divL2Rel / fine.divL2Rel ) / logh
                   << " divLinfRate=" << std::log( coarse.divLinf / fine.divLinf ) / logh << "\n";
@@ -461,12 +495,13 @@ void test_mimetic_convergence_study_icosahedral_dual()
     }
 
     std::cout << "\n[mimetic-convergence-icod] resolution h edgeFluxL2Rel edgeFluxLinf "
-                 "divL1Rel divL2Rel divLinf rotationDivLinf\n";
+                 "rotationFluxL2Rel rotationFluxLinf divL1Rel divL2Rel divLinf rotationDivLinf\n";
     for( size_t level = 0; level < results.size(); ++level )
     {
         const LevelResult& r = results[level];
         std::cout << "[mimetic-convergence-icod] src=" << r.sourceN << " tgt=" << r.targetN << " h=" << r.h
                   << " edgeFluxL2Rel=" << r.edgeFluxL2Rel << " edgeFluxLinf=" << r.edgeFluxLinf
+                  << " rotationFluxL2Rel=" << r.rotationFluxL2Rel << " rotationFluxLinf=" << r.rotationFluxLinf
                   << " divL1Rel=" << r.divL1Rel << " divL2Rel=" << r.divL2Rel << " divLinf=" << r.divLinf
                   << " rotationDivLinf=" << r.rotationDivLinf << "\n";
     }
@@ -480,6 +515,7 @@ void test_mimetic_convergence_study_icosahedral_dual()
         std::cout << "[mimetic-convergence-icod] " << coarse.sourceN << "->" << fine.sourceN
                   << " edgeFluxL2Rate=" << std::log( coarse.edgeFluxL2Rel / fine.edgeFluxL2Rel ) / logh
                   << " edgeFluxLinfRate=" << std::log( coarse.edgeFluxLinf / fine.edgeFluxLinf ) / logh
+                  << " rotationFluxL2Rate=" << std::log( coarse.rotationFluxL2Rel / fine.rotationFluxL2Rel ) / logh
                   << " divL1Rate=" << std::log( coarse.divL1Rel / fine.divL1Rel ) / logh
                   << " divL2Rate=" << std::log( coarse.divL2Rel / fine.divL2Rel ) / logh
                   << " divLinfRate=" << std::log( coarse.divLinf / fine.divLinf ) / logh << "\n";

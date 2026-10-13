@@ -937,14 +937,22 @@ ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incid
         if( edge_multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity must be strictly positive" );
 
     const Eigen::MatrixXd A( incidence.A );
-    const Eigen::VectorXd hinv = edge_multiplicity.cwiseInverse();
-    Eigen::MatrixXd AHinv = A;
-    for( Eigen::Index j = 0; j < AHinv.cols(); ++j ) AHinv.col( j ) *= hinv( j );
-
-    const Eigen::MatrixXd schur     = AHinv * A.transpose();
-    const Eigen::VectorXd schur_rhs = AHinv * raw_unique_fluxes - divergence_rhs;
+    // edge_multiplicity is validated above but deliberately NOT used to scale this solve.
+    // The Mimetic-SphPoly reference this was ported from builds its raw flux by summing
+    // two independent, cell-local directed estimates per interior edge, so it needs
+    // hinv = 1/multiplicity to average them back into one value. This module's raw map
+    // (assemble_raw_unique_edge_map) already resolves that ambiguity itself (see the
+    // "Coincident Edge Ownership Rule") and produces exactly one value per unique edge, so
+    // there is nothing left to average -- applying hinv here would silently halve an
+    // already-single-valued, already-correct raw flux on every closed-sphere interior edge
+    // (confirmed empirically: it reduces a divergence-free field's mapped flux to ~50% of
+    // its correct value, since the Lagrange term below has nothing to compensate with when
+    // the divergence constraint is already ~0). This is an ordinary, unweighted minimum-norm
+    // correction: minimize ||x - raw_unique_fluxes||^2 subject to A*x = divergence_rhs.
+    const Eigen::MatrixXd schur     = A * A.transpose();
+    const Eigen::VectorXd schur_rhs = A * raw_unique_fluxes - divergence_rhs;
     result.lambda                  = schur.completeOrthogonalDecomposition().solve( schur_rhs );
-    result.unique_edge_fluxes      = hinv.cwiseProduct( raw_unique_fluxes - A.transpose() * result.lambda );
+    result.unique_edge_fluxes      = raw_unique_fluxes - A.transpose() * result.lambda;
 
     result.max_divergence_residual = 0.0;
     if( num_cells > 0 )
@@ -988,18 +996,21 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     const Eigen::MatrixXd dense_raw( raw_map.weights );
     const Eigen::MatrixXd dense_divergence( divergence_operator );
 
-    // The incidence operator, its edge-multiplicity scaling, and the Schur complement built
-    // from them (and that complement's factorization) are invariant across every
-    // source-edge column -- solve_hdiv_conforming_projection used to rebuild and
-    // re-factorize all of this from scratch on every call. Hoisting it out here turns the
-    // dominant cost from O(num_source_edges * num_target_cells^3) into a one-time
-    // O(num_target_cells^3) factorization plus an O(num_target_cells^2) solve per column.
+    // The incidence operator and the Schur complement built from it (and that complement's
+    // factorization) are invariant across every source-edge column -- solve_hdiv_conforming_
+    // projection used to rebuild and re-factorize all of this from scratch on every call.
+    // Hoisting it out here turns the dominant cost from O(num_source_edges *
+    // num_target_cells^3) into a one-time O(num_target_cells^3) factorization plus an
+    // O(num_target_cells^2) solve per column.
+    //
+    // edge_multiplicity is validated above but deliberately NOT used to scale this solve;
+    // see solve_hdiv_conforming_projection's comment for why (this module's raw map already
+    // produces one value per unique edge, so there is nothing left for a 1/multiplicity
+    // average to do -- applying it anyway silently halves an already-correct raw flux on
+    // every closed-sphere interior edge).
     const Eigen::MatrixXd A( incidence.A );
     const Eigen::MatrixXd At = A.transpose();
-    const Eigen::VectorXd hinv = edge_multiplicity.cwiseInverse();
-    Eigen::MatrixXd AHinv = A;
-    for( Eigen::Index j = 0; j < AHinv.cols(); ++j ) AHinv.col( j ) *= hinv( j );
-    const Eigen::MatrixXd schur = AHinv * At;
+    const Eigen::MatrixXd schur = A * At;
     const Eigen::CompleteOrthogonalDecomposition< Eigen::MatrixXd > schur_factorization( schur );
 
     // Every column below is independent given the shared, already-factorized
@@ -1043,9 +1054,9 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
                 }
             }
 
-            const Eigen::VectorXd schur_rhs          = AHinv * g - b;
+            const Eigen::VectorXd schur_rhs          = A * g - b;
             const Eigen::VectorXd lambda             = schur_factorization.solve( schur_rhs );
-            const Eigen::VectorXd unique_edge_fluxes = hinv.cwiseProduct( g - At * lambda );
+            const Eigen::VectorXd unique_edge_fluxes = g - At * lambda;
 
             for( Eigen::Index row = 0; row < num_target_edges; ++row )
             {
