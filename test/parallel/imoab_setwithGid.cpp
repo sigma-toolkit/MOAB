@@ -49,7 +49,7 @@ int main( int argc, char* argv[] )
     std::string lndMoab = TestDir + "unittest/recLand.h5m";
     std::string lndMct  = TestDir + "unittest/WHOLE_cx_lnd.h5m";
     std::string tagname( "frac" );
-    int entType = 0;
+    int entType = IMOAB_TAGSTORAGE_VERTEX;
     int ntags   = 1;
     int nghlay  = 0;  // no ghosts
 
@@ -64,7 +64,7 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "tags,g", "list of tags, colon separated", &tagname );
 
     opts.addOpt< int >( "enttype,e", "entity type for source mesh (0 point cloud, 1 cells)", &entType );
-    int mctEntType = 0;  // vertex
+    int mctEntType = IMOAB_TAGSTORAGE_VERTEX;
 
     opts.addOpt< int >( "tenttype,m", "entity type for target mesh (0 point cloud, 1 cells)", &mctEntType );
 
@@ -89,12 +89,12 @@ int main( int argc, char* argv[] )
                                       cplLnd2PID );  // mesh on coupler pes, MCT distr, point cloud
     CHECKIERR( ierr, "Cannot register LNDX2 over coupler PEs" )
 
-    ierr = iMOAB_LoadMesh( cplLndPID, lndMoab.c_str(), entType == 1 ? readopts.c_str() : readoptsLnd.c_str(),
+    ierr = iMOAB_LoadMesh( cplLndPID, lndMoab.c_str(), entType == IMOAB_TAGSTORAGE_ELEMENT ? readopts.c_str() : readoptsLnd.c_str(),
                            &nghlay );  // moab mesh can be cells
     CHECKIERR( ierr, "Cannot load moab mesh on coupler pes" )
 
     ierr =
-        iMOAB_LoadMesh( cplLnd2PID, lndMct.c_str(), mctEntType == 0 ? readoptsLnd.c_str() : readopts.c_str(), &nghlay );
+        iMOAB_LoadMesh( cplLnd2PID, lndMct.c_str(), mctEntType == IMOAB_TAGSTORAGE_VERTEX ? readoptsLnd.c_str() : readopts.c_str(), &nghlay );
     CHECKIERR( ierr, "Cannot load second mesh on coupler pes" )
 
     int nverts[3], nelem[3];
@@ -110,7 +110,7 @@ int main( int argc, char* argv[] )
     ierr = iMOAB_GetMeshInfo( cplLnd2PID, nverts, nelem, 0, 0, 0, 0, 0 );
     CHECKIERR( ierr, "Cannot get info on mct mesh on coupler pes" )
 
-    int nvals = ntags * ( ( mctEntType == 1 ) ? nelem[0] : nverts[0] );
+    int nvals = ntags * ( ( mctEntType == IMOAB_TAGSTORAGE_ELEMENT ) ? nelem[0] : nverts[0] );
     std::vector< double > fracts( nvals );
     ierr = iMOAB_DefineTagStorage( cplLnd2PID, tagname.c_str(), &tagType[0], &sizeTag, &tagIndex );
     CHECKIERR( ierr, "Cannot define frac tag" )
@@ -121,7 +121,7 @@ int main( int argc, char* argv[] )
     ierr = iMOAB_GetDoubleTagStorage( cplLnd2PID, tagname.c_str(), &nvals, &mctEntType, &fracts[0] );
     CHECKIERR( ierr, "Cannot get tag on lnd2 on coupler pes" )
 
-    int ngids = ( mctEntType == 1 ) ? nelem[0] : nverts[0];
+    int ngids = ( mctEntType == IMOAB_TAGSTORAGE_ELEMENT ) ? nelem[0] : nverts[0];
     std::vector< int > gids( ngids );
     ierr = iMOAB_GetIntTagStorage( cplLnd2PID, "GLOBAL_ID", &ngids, &mctEntType, &gids[0] );
     CHECKIERR( ierr, "Cannot get global id tag on lnd2 on coupler pes" )

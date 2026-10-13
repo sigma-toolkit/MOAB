@@ -125,15 +125,15 @@ int gather_and_write_proj_tag( MPI_Comm comm,
                                const std::string& tagName,
                                const std::string& outFilename )
 {
-    int nverts[3], nelem[3];
-    int ierr = iMOAB_GetMeshInfo( pid, nverts, nelem, 0, 0, 0 );
+    int nverts[3], nelem[3], nedges[3], nfaces[3];
+    int ierr = iMOAB_GetMeshInfo( pid, nverts, nelem, nullptr, nullptr, nullptr, nedges, nfaces );
     if( ierr ) return 1;
 
-    int tag_type = DENSE_INTEGER, ncomp = 1, tagInd = 0;
+    int tag_type = IMOAB_DENSE_INTEGER_TAG, ncomp = 1, tagInd = 0;
     ierr = iMOAB_DefineTagStorage( pid, "GLOBAL_ID", &tag_type, &ncomp, &tagInd );
     if( ierr ) return 1;
 
-    int ent_type = 1;  // elements
+    int ent_type = IMOAB_TAGSTORAGE_ELEMENT;
     int sz       = nelem[2];
     std::vector< int > gids( sz, 0 );
     std::vector< double > vals( sz, 0.0 );

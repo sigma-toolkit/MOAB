@@ -334,18 +334,20 @@ int main( int argc, char* argv[] )
                                     // areas without recomputing from geometry
                                     // (non-BFB w.r.t. MCT, hard-failed)
             int arearead_hi   = 0;  // second load: areas already populated
+            int src_ent       = IMOAB_FACE_ENTITY;
+            int tgt_ent       = IMOAB_FACE_ENTITY;
 
             PUSH_TIMER( "Load low-order map from disk" )
             CHECKIERR( iMOAB_LoadMapFile( cplAtmPID, cplOcnPID, cplDualMapPID,
                                           &src_disc_type, &tgt_disc_type, &arearead_lo,
-                                          "scalar", loMapFile.c_str() ),
+                                          "scalar", loMapFile.c_str(), &src_ent, &tgt_ent ),
                        "Cannot load low-order map file" )
             POP_TIMER( couComm, rankInCouComm )
 
             PUSH_TIMER( "Load high-order map from disk" )
             CHECKIERR( iMOAB_LoadMapFile( cplAtmPID, cplOcnPID, cplDualMapPID,
                                           &src_disc_type, &tgt_disc_type, &arearead_hi,
-                                          "ho_scalar", hiMapFile.c_str() ),
+                                          "ho_scalar", hiMapFile.c_str(), &src_ent, &tgt_ent ),
                        "Cannot load high-order map file" )
             POP_TIMER( couComm, rankInCouComm )
 
@@ -408,7 +410,7 @@ int main( int argc, char* argv[] )
 
         // Define source tag on dual-map app, on cpl ATM (for the two-hop tag
         // migration), and the three target tags on cpl OCN.
-        int tagType = DENSE_DOUBLE;
+        int tagType = IMOAB_DENSE_DOUBLE_TAG;
         int tagIndex_;
         int compNDoFs = 1;
         CHECKIERR( iMOAB_DefineTagStorage( cplDualMapPID, srcField, &tagType, &compNDoFs, &tagIndex_ ),
@@ -432,21 +434,21 @@ int main( int argc, char* argv[] )
     // ranks. The SpMV itself is therefore the only thing varying under test.
     if( atmComm != MPI_COMM_NULL )
     {
-        int tagType = DENSE_DOUBLE, atmCompNDoFs = 1, srcTagIdx = -1;
+        int tagType = IMOAB_DENSE_DOUBLE_TAG, atmCompNDoFs = 1, srcTagIdx = -1;
         CHECKIERR( iMOAB_DefineTagStorage( cmpAtmPID, srcField, &tagType, &atmCompNDoFs, &srcTagIdx ),
                    "Cannot define source tag on cmp ATM" )
 
         int nAtmElems[3] = { 0, 0, 0 };
-        CHECKIERR( iMOAB_GetMeshInfo( cmpAtmPID, nullptr, nAtmElems, nullptr, nullptr, nullptr ),
+        CHECKIERR( iMOAB_GetMeshInfo( cmpAtmPID, nullptr, nAtmElems, nullptr, nullptr, nullptr, nullptr, nullptr ),
                    "Cannot get cmp ATM mesh info" )
         const int nLocalAtm = nAtmElems[2];  // all cells (owned + ghost)
 
-        int gidTagType = DENSE_INTEGER, gidNDoFs = 1, gidIndex = -1;
+        int gidTagType = IMOAB_DENSE_INTEGER_TAG, gidNDoFs = 1, gidIndex = -1;
         CHECKIERR( iMOAB_DefineTagStorage( cmpAtmPID, "GLOBAL_ID", &gidTagType, &gidNDoFs, &gidIndex ),
                    "Cannot define GLOBAL_ID tag on cmp ATM" )
         std::vector< int > atmGids( nLocalAtm );
         int nQueryAtm = nLocalAtm;
-        int entType   = 1;  // elements
+        int entType   = IMOAB_TAGSTORAGE_ELEMENT;
         CHECKIERR( iMOAB_GetIntTagStorage( cmpAtmPID, "GLOBAL_ID", &nQueryAtm, &entType, atmGids.data() ),
                    "Cannot read GLOBAL_ID on cmp ATM" )
 
@@ -513,13 +515,13 @@ int main( int argc, char* argv[] )
 
         // ----- Pull the projected target tags + GLOBAL_ID, write digests -----
         int nOcnElems[3] = { 0, 0, 0 };
-        CHECKIERR( iMOAB_GetMeshInfo( cplOcnPID, nullptr, nOcnElems, nullptr, nullptr, nullptr ),
+        CHECKIERR( iMOAB_GetMeshInfo( cplOcnPID, nullptr, nOcnElems, nullptr, nullptr, nullptr, nullptr, nullptr ),
                    "Cannot get OCN mesh info" )
 
         const int nOwned = nOcnElems[0];  // owned cells (excludes ghosts)
-        int entType      = 1;             // primary elements
+        int entType      = IMOAB_TAGSTORAGE_ELEMENT;
         int gidTagSz     = 1;
-        int gidTagType   = DENSE_INTEGER;
+        int gidTagType   = IMOAB_DENSE_INTEGER_TAG;
         int gidTagIndex  = -1;
         CHECKIERR( iMOAB_DefineTagStorage( cplOcnPID, "GLOBAL_ID", &gidTagType, &gidTagSz, &gidTagIndex ),
                    "Cannot define GLOBAL_ID tag on cplOCN" )
