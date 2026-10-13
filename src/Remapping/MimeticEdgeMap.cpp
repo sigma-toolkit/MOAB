@@ -710,7 +710,13 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                 const double scale = delta.norm();
                 const Eigen::Vector2d probe = 0.5 * ( a + b ) +
                     ( 1.0e-11 * ( 1.0 + scale ) / scale ) * Eigen::Vector2d( -delta.y(), delta.x() );
-                if( point_in_cell( probe, candidate->second.chart_vertices, 0.0 ) )
+                // A strict zero tolerance rejects a probe that floating-point roundoff in the
+                // gnomonic projection chain pushes a few numerical_tolerance past a cell's
+                // boundary -- observed in practice when source and target meshes have
+                // different resolutions, so segments more often probe near a vertex shared by
+                // three or more source cells. Use a tolerance comfortably larger than that
+                // roundoff but far smaller than any real cell size.
+                if( point_in_cell( probe, candidate->second.chart_vertices, 1.0e-9 ) )
                 {
                     selected_gid = candidate->first;
                     selected = &( candidate->second );
