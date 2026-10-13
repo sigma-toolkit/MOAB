@@ -611,6 +611,30 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
     return MB_SUCCESS;
 }
 
+ErrorCode overlap_area_in_source_chart( const SphericalP0Reconstruction& source_reconstruction,
+                                        const std::vector< CartVect >& polygon_vertices,
+                                        double& area )
+{
+    if( polygon_vertices.size() < 3 )
+        MB_CHK_SET_ERR( MB_FAILURE, "Overlap polygon must have at least three vertices" );
+
+    std::vector< Eigen::Vector2d > chart( polygon_vertices.size() );
+    for( size_t i = 0; i < polygon_vertices.size(); ++i )
+        MB_CHK_SET_ERR( project_point( polygon_vertices[i], source_reconstruction.frame_center,
+                                       source_reconstruction.frame_x, source_reconstruction.frame_y, chart[i] ),
+                        "Failed to project overlap polygon vertex " << i << " into the source cell's gnomonic chart" );
+
+    double signed_area = 0.0;
+    for( size_t i = 0; i < chart.size(); ++i )
+    {
+        const Eigen::Vector2d& p = chart[i];
+        const Eigen::Vector2d& q = chart[( i + 1 ) % chart.size()];
+        signed_area += p.x() * q.y() - q.x() * p.y();
+    }
+    area = 0.5 * std::abs( signed_area );
+    return MB_SUCCESS;
+}
+
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
