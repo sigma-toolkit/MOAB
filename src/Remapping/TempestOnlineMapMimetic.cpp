@@ -166,7 +166,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::RawUniqueEdgeMap rawMap;
     MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology,
                                                         m_mimeticTargetTopology, worker.edge_decompositions(),
-                                                        rawMap ),
+                                                        rawMap, areaTolerance ),
                     "Failed to assemble mimetic raw unique-edge map" );
 
     // Incidence (A), metric (M), and divergence (D) operators (Task 6).
