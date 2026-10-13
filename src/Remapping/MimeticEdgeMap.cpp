@@ -6,6 +6,7 @@
 #include "moab/Range.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <set>
@@ -14,6 +15,10 @@
 #ifdef MOAB_HAVE_EIGEN3
 #include <cmath>
 #include <complex>
+#endif
+
+#ifdef MOAB_HAVE_OPENMP
+#include <omp.h>
 #endif
 
 #ifdef MOAB_HAVE_MPI
@@ -969,6 +974,10 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     if( divergence_target_cell_gids != incidence.target_cell_gids )
         MB_CHK_SET_ERR( MB_FAILURE,
                         "Divergence operator's target cell ordering does not match the incidence operator's" );
+    if( edge_multiplicity.size() != incidence.A.cols() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity size does not match the incidence operator's edge count" );
+    for( Eigen::Index i = 0; i < edge_multiplicity.size(); ++i )
+        if( edge_multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity must be strictly positive" );
 
     const std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
 
@@ -979,30 +988,80 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     const Eigen::MatrixXd dense_raw( raw_map.weights );
     const Eigen::MatrixXd dense_divergence( divergence_operator );
 
-    std::vector< Eigen::Triplet< double > > triplets;
-    for( Eigen::Index column = 0; column < num_source_edges; ++column )
+    // The incidence operator, its edge-multiplicity scaling, and the Schur complement built
+    // from them (and that complement's factorization) are invariant across every
+    // source-edge column -- solve_hdiv_conforming_projection used to rebuild and
+    // re-factorize all of this from scratch on every call. Hoisting it out here turns the
+    // dominant cost from O(num_source_edges * num_target_cells^3) into a one-time
+    // O(num_target_cells^3) factorization plus an O(num_target_cells^2) solve per column.
+    const Eigen::MatrixXd A( incidence.A );
+    const Eigen::MatrixXd At = A.transpose();
+    const Eigen::VectorXd hinv = edge_multiplicity.cwiseInverse();
+    Eigen::MatrixXd AHinv = A;
+    for( Eigen::Index j = 0; j < AHinv.cols(); ++j ) AHinv.col( j ) *= hinv( j );
+    const Eigen::MatrixXd schur = AHinv * At;
+    const Eigen::CompleteOrthogonalDecomposition< Eigen::MatrixXd > schur_factorization( schur );
+
+    // Every column below is independent given the shared, already-factorized
+    // schur_factorization above (only the right-hand side varies), so the loop is split
+    // across threads with each thread writing to its own triplet buffer -- no locking, no
+    // shared mutable state, and the merged result is bit-for-bit identical to a single
+    // thread running the whole loop, since each column's arithmetic is unchanged and only
+    // which thread performs it differs. The omp pragmas below are harmless no-ops (ordinary
+    // serial loop) when built without OpenMP.
+    const int saved_eigen_threads = Eigen::nbThreads();
+    Eigen::setNbThreads( 1 );  // avoid oversubscription/nondeterminism from nesting Eigen's
+                               // own internal parallelism inside our explicit thread split
+#ifdef MOAB_HAVE_OPENMP
+    const int num_threads = omp_get_max_threads();
+#else
+    const int num_threads = 1;
+#endif
+    std::vector< std::vector< Eigen::Triplet< double > > > thread_triplets( static_cast< size_t >( num_threads ) );
+    std::atomic< bool > had_error{ false };
+#pragma omp parallel
     {
-        const Eigen::VectorXd g = dense_raw.col( column );
-        Eigen::VectorXd b       = dense_divergence.col( column );
-        if( apply_closed_sphere_projection )
+#ifdef MOAB_HAVE_OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        std::vector< Eigen::Triplet< double > >& local = thread_triplets[static_cast< size_t >( tid )];
+#pragma omp for schedule( static )
+        for( Eigen::Index column = 0; column < num_source_edges; ++column )
         {
-            double residual = 0.0;
-            MB_CHK_SET_ERR( enforce_closed_sphere_compatibility( b, closed_sphere_tolerance, true, residual ),
-                            "Failed to enforce closed-sphere compatibility for source edge column "
-                                << column );
-        }
+            const Eigen::VectorXd g = dense_raw.col( column );
+            Eigen::VectorXd b       = dense_divergence.col( column );
+            if( apply_closed_sphere_projection )
+            {
+                double residual = 0.0;
+                if( MB_SUCCESS !=
+                    enforce_closed_sphere_compatibility( b, closed_sphere_tolerance, true, residual ) )
+                {
+                    had_error = true;
+                    continue;
+                }
+            }
 
-        ConformingProjectionResult result;
-        MB_CHK_SET_ERR( solve_hdiv_conforming_projection( incidence, edge_multiplicity, g, b, result ),
-                        "Failed to solve H(div)-conforming projection for source edge column " << column );
+            const Eigen::VectorXd schur_rhs          = AHinv * g - b;
+            const Eigen::VectorXd lambda             = schur_factorization.solve( schur_rhs );
+            const Eigen::VectorXd unique_edge_fluxes = hinv.cwiseProduct( g - At * lambda );
 
-        for( Eigen::Index row = 0; row < num_target_edges; ++row )
-        {
-            if( result.unique_edge_fluxes( row ) == 0.0 ) continue;
-            triplets.push_back( Eigen::Triplet< double >( static_cast< int >( row ), static_cast< int >( column ),
-                                                           result.unique_edge_fluxes( row ) ) );
+            for( Eigen::Index row = 0; row < num_target_edges; ++row )
+            {
+                if( unique_edge_fluxes( row ) == 0.0 ) continue;
+                local.push_back( Eigen::Triplet< double >( static_cast< int >( row ), static_cast< int >( column ),
+                                                            unique_edge_fluxes( row ) ) );
+            }
         }
     }
+    Eigen::setNbThreads( saved_eigen_threads );
+    if( had_error )
+        MB_CHK_SET_ERR( MB_FAILURE, "Failed to enforce closed-sphere compatibility for a source edge column" );
+
+    std::vector< Eigen::Triplet< double > > triplets;
+    for( size_t t = 0; t < thread_triplets.size(); ++t )
+        triplets.insert( triplets.end(), thread_triplets[t].begin(), thread_triplets[t].end() );
 
     materialized.matrix.resize( num_target_edges, num_source_edges );
     materialized.matrix.setFromTriplets( triplets.begin(), triplets.end() );
