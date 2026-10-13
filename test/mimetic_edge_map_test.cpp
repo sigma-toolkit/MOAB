@@ -667,6 +667,99 @@ void test_closed_sphere_compatibility_mean_centers_divergence_residual()
     CHECK_EQUAL( MB_FAILURE,
                 enforce_closed_sphere_compatibility( incompatible, 1.0e-10, false, incompatible_residual ) );
 }
+
+void test_hdiv_conforming_projection_enforces_divergence_constraint()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator op;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, op ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    CHECK_EQUAL( 7, static_cast< int >( op.A.cols() ) );
+
+    Eigen::VectorXd raw_fluxes( 7 );
+    raw_fluxes << 0.30, -0.20, 0.50, 0.10, -0.40, 0.25, 0.15;
+    Eigen::VectorXd divergence_rhs( 2 );
+    divergence_rhs << 0.05, -0.05;
+
+    ConformingProjectionResult result;
+    CHECK_ERR( solve_hdiv_conforming_projection( op, multiplicity, raw_fluxes, divergence_rhs, result ) );
+    CHECK_EQUAL( 7, static_cast< int >( result.unique_edge_fluxes.size() ) );
+    CHECK_EQUAL( 2, static_cast< int >( result.lambda.size() ) );
+    CHECK_REAL_EQUAL( 0.0, result.max_divergence_residual, 5.0e-13 );
+
+    const Eigen::MatrixXd dense_A( op.A );
+    const Eigen::VectorXd divergence_after = dense_A * result.unique_edge_fluxes;
+    for( int row = 0; row < 2; ++row ) CHECK_REAL_EQUAL( divergence_rhs( row ), divergence_after( row ), 5.0e-13 );
+}
+
+void test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator op;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, op ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+
+    // The solve's KKT stationarity condition is M*u + A^T*lambda == g (not a
+    // M-weighted *projection* of g onto the constraint set), so construct u0
+    // so that lambda == 0 already satisfies both KKT equations exactly: set
+    // g := M*u0 (stationarity with lambda=0) and divergence_rhs := A*u0
+    // (the constraint, already satisfied by u0 itself).
+    Eigen::VectorXd u0( 7 );
+    u0 << 0.12, -0.08, 0.33, -0.19, 0.27, -0.05, 0.21;
+    const Eigen::VectorXd g = multiplicity.cwiseProduct( u0 );
+    const Eigen::MatrixXd dense_A( op.A );
+    const Eigen::VectorXd divergence_rhs = dense_A * u0;
+
+    ConformingProjectionResult result;
+    CHECK_ERR( solve_hdiv_conforming_projection( op, multiplicity, g, divergence_rhs, result ) );
+    CHECK_REAL_EQUAL( 0.0, result.max_divergence_residual, 5.0e-13 );
+    CHECK_EQUAL( 2, static_cast< int >( result.lambda.size() ) );
+    for( int i = 0; i < result.lambda.size(); ++i ) CHECK_REAL_EQUAL( 0.0, result.lambda( i ), 5.0e-13 );
+    for( int i = 0; i < u0.size(); ++i ) CHECK_REAL_EQUAL( u0( i ), result.unique_edge_fluxes( i ), 5.0e-13 );
+}
+
+void test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+
+    TargetIncidenceOperator op;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, op ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+
+    Eigen::VectorXd raw_fluxes       = Eigen::VectorXd::Zero( 7 );
+    Eigen::VectorXd divergence_rhs   = Eigen::VectorXd::Zero( 2 );
+    ConformingProjectionResult result;
+
+    Eigen::VectorXd wrong_length_fluxes = Eigen::VectorXd::Zero( 6 );
+    CHECK_EQUAL( MB_FAILURE,
+                solve_hdiv_conforming_projection( op, multiplicity, wrong_length_fluxes, divergence_rhs, result ) );
+
+    Eigen::VectorXd wrong_length_rhs = Eigen::VectorXd::Zero( 3 );
+    CHECK_EQUAL( MB_FAILURE,
+                solve_hdiv_conforming_projection( op, multiplicity, raw_fluxes, wrong_length_rhs, result ) );
+
+    Eigen::VectorXd nonpositive_metric = multiplicity;
+    nonpositive_metric( 0 )            = 0.0;
+    CHECK_EQUAL( MB_FAILURE,
+                solve_hdiv_conforming_projection( op, nonpositive_metric, raw_fluxes, divergence_rhs, result ) );
+}
 #endif
 
 void check_invalid_tag_schema( Core& core,
@@ -1190,6 +1283,9 @@ int main()
     failures += RUN_TEST( test_target_divergence_operator_exact_for_identity_overlap );
     failures += RUN_TEST( test_target_divergence_operator_accumulates_across_source_cells );
     failures += RUN_TEST( test_closed_sphere_compatibility_mean_centers_divergence_residual );
+    failures += RUN_TEST( test_hdiv_conforming_projection_enforces_divergence_constraint );
+    failures += RUN_TEST( test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged );
+    failures += RUN_TEST( test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric );
 #endif
     return failures;
 }
