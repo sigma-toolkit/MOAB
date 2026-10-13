@@ -180,6 +180,41 @@ ErrorCode enforce_closed_sphere_compatibility( Eigen::VectorXd& rhs,
                                                bool apply_projection,
                                                double& residual );
 
+/** Result of the factorized H(div)-conforming projection: the minimal, metric
+ * (`M`)-weighted correction of a raw unique-edge flux vector that satisfies
+ * the target-cell divergence constraint `A * unique_edge_fluxes ==
+ * divergence_rhs` exactly. */
+struct ConformingProjectionResult
+{
+    Eigen::VectorXd unique_edge_fluxes;
+    Eigen::VectorXd lambda;
+    double max_divergence_residual;
+};
+
+/** Solve the factorized H(div)-conforming projection KKT system
+ * `[M A^T; A 0] [u_h; -lambda] = [raw_unique_fluxes; divergence_rhs]` via its
+ * Schur complement `(A M^-1 A^T) lambda = A M^-1 raw_unique_fluxes -
+ * divergence_rhs`, then `u_h = M^-1 (raw_unique_fluxes - A^T lambda)`.
+ *
+ * Matches Mimetic-SphPoly's `project_target_fluxes_to_hdiv_conforming`
+ * exactly, including using `completeOrthogonalDecomposition` for the Schur
+ * solve so that a rank-deficient Schur complement (e.g. the 1-D constant-mode
+ * nullspace induced by a closed-sphere divergence-compatible `divergence_rhs`)
+ * is resolved to its deterministic minimum-norm `lambda`.
+ *
+ * All inputs must already be fully and locally assembled for every target
+ * edge/cell referenced by `incidence`: in particular, for a distributed run
+ * `raw_unique_fluxes` must include a value for every edge incident to
+ * `incidence`'s target cells, even an edge whose row was routed away to a
+ * different rank by `route_and_deduplicate_edge_map` -- assembling that
+ * full local input from a partially-deduplicated distributed map is not yet
+ * implemented and is tracked as a known limitation, not handled here. */
+ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incidence,
+                                            const Eigen::VectorXd& edge_multiplicity,
+                                            const Eigen::VectorXd& raw_unique_fluxes,
+                                            const Eigen::VectorXd& divergence_rhs,
+                                            ConformingProjectionResult& result );
+
 #ifdef MOAB_HAVE_MPI
 /** \brief Validate that every target edge shared with another rank carries the
  * same edge-ID-tag value on every sharing proc.

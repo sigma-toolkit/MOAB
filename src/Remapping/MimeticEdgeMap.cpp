@@ -881,6 +881,44 @@ ErrorCode enforce_closed_sphere_compatibility( Eigen::VectorXd& rhs,
     return MB_SUCCESS;
 }
 
+ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incidence,
+                                            const Eigen::VectorXd& edge_multiplicity,
+                                            const Eigen::VectorXd& raw_unique_fluxes,
+                                            const Eigen::VectorXd& divergence_rhs,
+                                            ConformingProjectionResult& result )
+{
+    const Eigen::Index num_cells = incidence.A.rows();
+    const Eigen::Index num_edges = incidence.A.cols();
+    if( static_cast< size_t >( num_cells ) != incidence.target_cell_gids.size() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Incidence operator row count does not match its target_cell_gids list" );
+    if( edge_multiplicity.size() != num_edges )
+        MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity size does not match the incidence operator's edge count" );
+    if( raw_unique_fluxes.size() != num_edges )
+        MB_CHK_SET_ERR( MB_FAILURE, "Raw unique flux vector size does not match the incidence operator's edge count" );
+    if( divergence_rhs.size() != num_cells )
+        MB_CHK_SET_ERR( MB_FAILURE, "Divergence right-hand side size does not match the incidence operator's cell count" );
+    for( Eigen::Index i = 0; i < edge_multiplicity.size(); ++i )
+        if( edge_multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity must be strictly positive" );
+
+    const Eigen::MatrixXd A( incidence.A );
+    const Eigen::VectorXd hinv = edge_multiplicity.cwiseInverse();
+    Eigen::MatrixXd AHinv = A;
+    for( Eigen::Index j = 0; j < AHinv.cols(); ++j ) AHinv.col( j ) *= hinv( j );
+
+    const Eigen::MatrixXd schur     = AHinv * A.transpose();
+    const Eigen::VectorXd schur_rhs = AHinv * raw_unique_fluxes - divergence_rhs;
+    result.lambda                  = schur.completeOrthogonalDecomposition().solve( schur_rhs );
+    result.unique_edge_fluxes      = hinv.cwiseProduct( raw_unique_fluxes - A.transpose() * result.lambda );
+
+    result.max_divergence_residual = 0.0;
+    if( num_cells > 0 )
+    {
+        const Eigen::VectorXd divergence_after = A * result.unique_edge_fluxes;
+        result.max_divergence_residual         = ( divergence_after - divergence_rhs ).cwiseAbs().maxCoeff();
+    }
+    return MB_SUCCESS;
+}
+
 #ifdef MOAB_HAVE_MPI
 ErrorCode validate_shared_edge_global_ids( Interface* mb, ParallelComm* pcomm, const EdgeDofTopology& topology )
 {
