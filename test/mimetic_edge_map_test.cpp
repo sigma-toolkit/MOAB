@@ -3,6 +3,7 @@
 #include "moab/IntxMesh/Intx2MeshEdges.hpp"
 #include "moab/Remapping/MimeticEdgeMap.hpp"
 #include "TestUtil.hpp"
+#include "mimetic_convergence_fields.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -242,6 +243,61 @@ void test_spherical_p0_reintegrates_constant_and_harmonic_patches()
         CHECK_EQUAL( directed.size(), recovered.size() );
         for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 5.0e-13 );
     }
+}
+
+/** Validates moab_test::geodesic_edge_flux (a chart-independent, textbook RT0/H(div)
+ * edge-DOF evaluator built for the convergence tests) against this module's own
+ * gnomonic-chart reconstruction machinery: feeding genuinely spherical, geodesic-integral
+ * fluxes through build_spherical_p0_reconstruction + reintegrate_spherical_p0_fluxes must
+ * recover the same fluxes, exactly as the existing hand-rolled chart-local fixture above
+ * does for test_spherical_p0_reintegrates_constant_and_harmonic_patches. If this fails
+ * outright (not just at a loose quadrature tolerance), the chart-local reconstruction basis
+ * does not simply consume physical geodesic line integrals, and a chart-pushforward
+ * (Piola-style) correction would be needed before geodesic_edge_flux can be trusted as
+ * ground truth for a convergence study. */
+void test_geodesic_edge_flux_matches_reintegration()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, reconstruction ) );
+
+    double coordinates[12];
+    CHECK_ERR( core.get_coords( source.vertices, 4, coordinates ) );
+    CartVect corners[4];
+    for( int i = 0; i < 4; ++i ) corners[i] = CartVect( coordinates + 3 * i );
+
+    std::vector< std::function< CartVect( const CartVect& ) > > fields;
+    fields.push_back( moab_test::rigid_rotation_field( CartVect( 0.3, -0.2, 0.5 ) ) );
+    fields.push_back( moab_test::harmonic_gradient_field );
+
+    for( size_t f = 0; f < fields.size(); ++f )
+    {
+        std::vector< double > directed( 4 );
+        for( int i = 0; i < 4; ++i )
+            directed[i] = moab_test::geodesic_edge_flux( corners[i], corners[( i + 1 ) % 4], fields[f] );
+
+        const std::vector< double > values = unique_fluxes( topology, source.cell, directed );
+        std::vector< double > recovered;
+        CHECK_ERR( reintegrate_spherical_p0_fluxes( reconstruction, values, recovered ) );
+        CHECK_EQUAL( directed.size(), recovered.size() );
+        for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 1.0e-8 );
+    }
+
+    // The rigid-rotation field is exactly divergence-free: the boundary-flux sum of the
+    // geodesic fluxes themselves (Gauss's theorem, independent of any reconstruction
+    // machinery) must vanish to quadrature precision.
+    std::vector< double > rotationDirected( 4 );
+    for( int i = 0; i < 4; ++i )
+        rotationDirected[i] = moab_test::geodesic_edge_flux( corners[i], corners[( i + 1 ) % 4], fields[0] );
+    double boundarySum = 0.0;
+    for( int i = 0; i < 4; ++i ) boundarySum += rotationDirected[i];
+    CHECK_REAL_EQUAL( 0.0, boundarySum, 1.0e-8 );
 }
 
 void test_overlap_area_in_source_chart_matches_full_cell_and_partitions()
@@ -1505,6 +1561,7 @@ int main()
     failures += RUN_TEST( test_edge_splits_public_identity_workflow );
 #ifdef MOAB_HAVE_EIGEN3
     failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
+    failures += RUN_TEST( test_geodesic_edge_flux_matches_reintegration );
     failures += RUN_TEST( test_overlap_area_in_source_chart_matches_full_cell_and_partitions );
     failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );
     failures += RUN_TEST( test_raw_unique_edge_identity_map );
