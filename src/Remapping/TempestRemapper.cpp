@@ -346,11 +346,11 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
         std::vector< EntityHandle > conn( 16 );
 
         std::vector<int> sgids, tgids;
+        Tag gidTag = m_interface->globalId_tag();
         if( storeParentInfo )
         {
             sgids.resize(mesh->vecSourceFaceIx.size());
             tgids.resize(mesh->vecTargetFaceIx.size());
-            Tag gidTag = m_interface->globalId_tag();
             MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, m_covering_source_entities, &sgids[0] ),
                             "Can't get tag data" );
             MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, m_target_entities, &tgids[0] ),
