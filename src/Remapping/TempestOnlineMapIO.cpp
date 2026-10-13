@@ -16,6 +16,7 @@
 
 #include "FiniteElementTools.h"
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/IntxMesh/IntxUtils.hpp"
 #include "moab/TupleList.hpp"
 #include "moab/Remapping/SharedDofDirectory.hpp"
 #include "moab/Remapping/GllRowAssembler.hpp"
@@ -487,6 +488,18 @@ moab::ErrorCode moab::TempestOnlineMap::WriteParallelMap( const std::string& str
 {
     size_t lastindex      = strFilename.find_last_of( "." );
     std::string extension = strFilename.substr( lastindex + 1, strFilename.size() );
+
+    if( m_mimeticEdgeMapGenerated )
+    {
+        // The H(div)-conforming edge-flux map has no analog for WriteHDF5MapFile's
+        // element-indexed tag layout, and is not yet supported in parallel; route it to
+        // the dedicated edge-DOF SCRIP writer instead of the usual face-based dispatch.
+        if( extension != "nc" )
+            MB_CHK_SET_ERR( moab::MB_FAILURE,
+                            "The mimetic edge-flux map can only be written in SCRIP (.nc) format" );
+        MB_CHK_ERR( this->WriteSCRIPEdgeMapFile( strFilename, attrMap ) );
+        return moab::MB_SUCCESS;
+    }
 
     // Write the map file to disk in parallel
     if( extension == "nc" )
@@ -1166,6 +1179,216 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 
 ///////////////////////////////////////////////////////////////////////////////
 
+moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string& strFilename,
+                                                                const std::map< std::string, std::string >& attrMap )
+{
+#if !defined( MOAB_HAVE_NETCDF ) && !defined( MOAB_HAVE_PNETCDF )
+#error "Cannot enable SCRIP writing without NetCDF or PNetCDF interfaces"
+#endif
+    if( !m_mimeticEdgeMapGenerated )
+        MB_CHK_SET_ERR( moab::MB_FAILURE,
+                        "WriteSCRIPEdgeMapFile requires GenerateMimeticEdgeWeights to have been called first" );
+
+    if( this->size > 1 )
+        MB_CHK_SET_ERR( moab::MB_FAILURE,
+                        "Writing the mimetic edge-flux map is not yet supported in parallel (nprocs > 1)" );
+
+    const std::vector< moab::EdgeDof >& sourceEdges = m_mimeticSourceTopology.edges();
+    const std::vector< moab::EdgeDof >& targetEdges = m_mimeticTargetTopology.edges();
+    const size_t nA                                 = sourceEdges.size();
+    const size_t nB                                 = targetEdges.size();
+    if( nA != static_cast< size_t >( m_mimeticEdgeMap.matrix.cols() ) ||
+        nB != static_cast< size_t >( m_mimeticEdgeMap.matrix.rows() ) )
+        MB_CHK_SET_ERR( moab::MB_FAILURE,
+                        "Mimetic edge topology size does not match the materialized conforming map" );
+
+    // ---- per-edge midpoint/endpoint coordinates (degrees) and arc length ----
+    std::vector< double > yc_a( nA ), xc_a( nA ), area_a( nA ), yv_a( 2 * nA ), xv_a( 2 * nA );
+    std::vector< double > yc_b( nB ), xc_b( nB ), area_b( nB ), yv_b( 2 * nB ), xv_b( 2 * nB );
+
+    auto fillEdgeArrays = [this]( const std::vector< moab::EdgeDof >& edges, std::vector< double >& yc,
+                                  std::vector< double >& xc, std::vector< double >& area, std::vector< double >& yv,
+                                  std::vector< double >& xv ) -> moab::ErrorCode {
+        for( size_t i = 0; i < edges.size(); ++i )
+        {
+            const moab::EntityHandle endpoints[2] = { edges[i].low_vertex, edges[i].high_vertex };
+            double coords[6];
+            MB_CHK_SET_ERR( this->m_interface->get_coords( endpoints, 2, coords ),
+                            "Failed to get mimetic edge endpoint coordinates" );
+            moab::CartVect low( coords ), high( coords + 3 );
+            moab::CartVect lowUnit = low, highUnit = high;
+            lowUnit.normalize();
+            highUnit.normalize();
+            for( int k = 0; k < 2; ++k )
+            {
+                moab::CartVect unitPoint          = ( k == 0 ) ? lowUnit : highUnit;
+                moab::IntxUtils::SphereCoords sc = moab::IntxUtils::cart_to_spherical( unitPoint );
+                yv[2 * i + static_cast< size_t >( k )] = sc.lat * 180.0 / M_PI;
+                xv[2 * i + static_cast< size_t >( k )] = sc.lon * 180.0 / M_PI;
+            }
+            moab::CartVect mid = lowUnit + highUnit;
+            mid.normalize();
+            moab::IntxUtils::SphereCoords midSc = moab::IntxUtils::cart_to_spherical( mid );
+            yc[i]                               = midSc.lat * 180.0 / M_PI;
+            xc[i]                               = midSc.lon * 180.0 / M_PI;
+
+            const double cosOmega = std::max( -1.0, std::min( 1.0, lowUnit % highUnit ) );
+            area[i]                = std::acos( cosOmega );  // arc length (radians), in place of face area
+        }
+        return moab::MB_SUCCESS;
+    };
+    MB_CHK_SET_ERR( fillEdgeArrays( sourceEdges, yc_a, xc_a, area_a, yv_a, xv_a ),
+                    "Failed to compute source edge coordinate arrays" );
+    MB_CHK_SET_ERR( fillEdgeArrays( targetEdges, yc_b, xc_b, area_b, yv_b, xv_b ),
+                    "Failed to compute target edge coordinate arrays" );
+
+    const std::vector< int > masksA( nA, 1 ), masksB( nB, 1 );
+    const std::vector< double > fracA( nA, 1.0 ), fracB( nB, 1.0 );
+
+    // ---- sparse triplets directly from the materialized conforming map ----
+    const int nS = static_cast< int >( m_mimeticEdgeMap.matrix.nonZeros() );
+    std::vector< int > vecRow( nS ), vecCol( nS );
+    std::vector< double > vecS( nS );
+    {
+        int offset = 0;
+        for( Eigen::Index row = 0; row < m_mimeticEdgeMap.matrix.rows(); ++row )
+            for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( m_mimeticEdgeMap.matrix, row ); it;
+                 ++it, ++offset )
+            {
+                vecRow[offset] = 1 + static_cast< int >( it.row() );
+                vecCol[offset] = 1 + static_cast< int >( it.col() );
+                vecS[offset]   = it.value();
+            }
+    }
+
+    // ---- write the file through the MBNcDispatch layer ----
+    const int mapFormat = NCFMT_CLASSIC;
+    NcBackend wbackend   = mbnc_choose_backend_for_write( mapFormat, 1 );
+    if( wbackend == NCB_NONE )
+        _EXCEPTION1( "No NetCDF backend available to write SCRIP edge map \"%s\"", strFilename.c_str() );
+
+    int ncid        = -1;
+    const int cmode = NC_CLOBBER | NC_64BIT_DATA;  // CDF-5
+    ERR_MBNC( mbnc_create( strFilename.c_str(), cmode, &ncid ), "create edge map file" );
+
+    // ---- global attributes: the caller's attrMap, with dof_association_a/b hardcoded ----
+    for( std::map< std::string, std::string >::const_iterator ait = attrMap.begin(); ait != attrMap.end(); ++ait )
+    {
+        if( ait->first == "dof_association_a" || ait->first == "dof_association_b" ) continue;
+        ERR_MBNC( mbnc_put_att_text( ncid, NC_GLOBAL, ait->first.c_str(), ait->second.size(), ait->second.c_str() ),
+                  "global attribute" );
+    }
+    {
+        const std::string edgeAssoc( "edge" );
+        ERR_MBNC( mbnc_put_att_text( ncid, NC_GLOBAL, "dof_association_a", edgeAssoc.size(), edgeAssoc.c_str() ),
+                  "dof_association_a" );
+        ERR_MBNC( mbnc_put_att_text( ncid, NC_GLOBAL, "dof_association_b", edgeAssoc.size(), edgeAssoc.c_str() ),
+                  "dof_association_b" );
+    }
+
+    // ---- dimensions ----
+    int dimSrcRank, dimDstRank, dimNAp, dimNBp, dimNVAp, dimNVBp, dimNSp;
+    ERR_MBNC( mbnc_def_dim( ncid, "src_grid_rank", 1, &dimSrcRank ), "def src_grid_rank" );
+    ERR_MBNC( mbnc_def_dim( ncid, "dst_grid_rank", 1, &dimDstRank ), "def dst_grid_rank" );
+    ERR_MBNC( mbnc_def_dim( ncid, "n_a", nA, &dimNAp ), "def n_a" );
+    ERR_MBNC( mbnc_def_dim( ncid, "n_b", nB, &dimNBp ), "def n_b" );
+    ERR_MBNC( mbnc_def_dim( ncid, "nv_a", 2, &dimNVAp ), "def nv_a" );
+    ERR_MBNC( mbnc_def_dim( ncid, "nv_b", 2, &dimNVBp ), "def nv_b" );
+    ERR_MBNC( mbnc_def_dim( ncid, "n_s", (size_t)nS, &dimNSp ), "def n_s" );
+
+    // ---- variables ----
+    int vSrcGridDims, vDstGridDims, vYCA, vYCB, vXCA, vXCB, vYVA, vYVB, vXVA, vXVB, vMaskA, vMaskB, vAreaA, vAreaB,
+        vRow, vCol, vS, vFracA, vFracB;
+    int d1[1], d2[2];
+    d1[0] = dimSrcRank;
+    ERR_MBNC( mbnc_def_var( ncid, "src_grid_dims", NC_INT, 1, d1, &vSrcGridDims ), "def src_grid_dims" );
+    d1[0] = dimDstRank;
+    ERR_MBNC( mbnc_def_var( ncid, "dst_grid_dims", NC_INT, 1, d1, &vDstGridDims ), "def dst_grid_dims" );
+    d1[0] = dimNAp;
+    ERR_MBNC( mbnc_def_var( ncid, "yc_a", NC_DOUBLE, 1, d1, &vYCA ), "def yc_a" );
+    ERR_MBNC( mbnc_def_var( ncid, "xc_a", NC_DOUBLE, 1, d1, &vXCA ), "def xc_a" );
+    ERR_MBNC( mbnc_def_var( ncid, "mask_a", NC_INT, 1, d1, &vMaskA ), "def mask_a" );
+    ERR_MBNC( mbnc_def_var( ncid, "area_a", NC_DOUBLE, 1, d1, &vAreaA ), "def area_a" );
+    ERR_MBNC( mbnc_def_var( ncid, "frac_a", NC_DOUBLE, 1, d1, &vFracA ), "def frac_a" );
+    d1[0] = dimNBp;
+    ERR_MBNC( mbnc_def_var( ncid, "yc_b", NC_DOUBLE, 1, d1, &vYCB ), "def yc_b" );
+    ERR_MBNC( mbnc_def_var( ncid, "xc_b", NC_DOUBLE, 1, d1, &vXCB ), "def xc_b" );
+    ERR_MBNC( mbnc_def_var( ncid, "mask_b", NC_INT, 1, d1, &vMaskB ), "def mask_b" );
+    ERR_MBNC( mbnc_def_var( ncid, "area_b", NC_DOUBLE, 1, d1, &vAreaB ), "def area_b" );
+    ERR_MBNC( mbnc_def_var( ncid, "frac_b", NC_DOUBLE, 1, d1, &vFracB ), "def frac_b" );
+    d2[0] = dimNAp;
+    d2[1] = dimNVAp;
+    ERR_MBNC( mbnc_def_var( ncid, "yv_a", NC_DOUBLE, 2, d2, &vYVA ), "def yv_a" );
+    ERR_MBNC( mbnc_def_var( ncid, "xv_a", NC_DOUBLE, 2, d2, &vXVA ), "def xv_a" );
+    d2[0] = dimNBp;
+    d2[1] = dimNVBp;
+    ERR_MBNC( mbnc_def_var( ncid, "yv_b", NC_DOUBLE, 2, d2, &vYVB ), "def yv_b" );
+    ERR_MBNC( mbnc_def_var( ncid, "xv_b", NC_DOUBLE, 2, d2, &vXVB ), "def xv_b" );
+    d1[0] = dimNSp;
+    ERR_MBNC( mbnc_def_var( ncid, "row", NC_INT, 1, d1, &vRow ), "def row" );
+    ERR_MBNC( mbnc_def_var( ncid, "col", NC_INT, 1, d1, &vCol ), "def col" );
+    ERR_MBNC( mbnc_def_var( ncid, "S", NC_DOUBLE, 1, d1, &vS ), "def S" );
+
+    // ---- variable attributes ----
+    {
+        const std::string numElem( "num_elem" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vSrcGridDims, "name0", numElem.size(), numElem.c_str() ),
+                  "src_grid_dims name" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vDstGridDims, "name0", numElem.size(), numElem.c_str() ),
+                  "dst_grid_dims name" );
+        const std::string deg( "degrees" );
+        const int vdeg[8] = { vYCA, vYCB, vXCA, vXCB, vYVA, vYVB, vXVA, vXVB };
+        for( int k = 0; k < 8; k++ )
+            ERR_MBNC( mbnc_put_att_text( ncid, vdeg[k], "units", deg.size(), deg.c_str() ), "units" );
+        const std::string arcName( "edge arc length" ), arcUnits( "radians" ), unitless( "unitless" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vAreaA, "name", arcName.size(), arcName.c_str() ), "area_a name" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vAreaA, "units", arcUnits.size(), arcUnits.c_str() ), "area_a units" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vAreaB, "name", arcName.size(), arcName.c_str() ), "area_b name" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vAreaB, "units", arcUnits.size(), arcUnits.c_str() ), "area_b units" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vFracA, "units", unitless.size(), unitless.c_str() ), "frac_a units" );
+        ERR_MBNC( mbnc_put_att_text( ncid, vFracB, "units", unitless.size(), unitless.c_str() ), "frac_b units" );
+    }
+
+    ERR_MBNC( mbnc_enddef( ncid ), "enddef" );
+
+    // ---- data writes (single rank, full extent) ----
+    size_t sA = 0, cA = nA, sB = 0, cB = nB, sS = 0, cS = (size_t)nS;
+    ERR_MBNC( mbnc_put_vara_double( ncid, vYCA, &sA, &cA, nA ? &yc_a[0] : NULL ), "put yc_a" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vXCA, &sA, &cA, nA ? &xc_a[0] : NULL ), "put xc_a" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vYCB, &sB, &cB, nB ? &yc_b[0] : NULL ), "put yc_b" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vXCB, &sB, &cB, nB ? &xc_b[0] : NULL ), "put xc_b" );
+    ERR_MBNC( mbnc_put_vara_int( ncid, vMaskA, &sA, &cA, nA ? (int*)&masksA[0] : NULL ), "put mask_a" );
+    ERR_MBNC( mbnc_put_vara_int( ncid, vMaskB, &sB, &cB, nB ? (int*)&masksB[0] : NULL ), "put mask_b" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vAreaA, &sA, &cA, nA ? &area_a[0] : NULL ), "put area_a" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vAreaB, &sB, &cB, nB ? &area_b[0] : NULL ), "put area_b" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vFracA, &sA, &cA, nA ? (double*)&fracA[0] : NULL ), "put frac_a" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vFracB, &sB, &cB, nB ? (double*)&fracB[0] : NULL ), "put frac_b" );
+    ERR_MBNC( mbnc_put_vara_int( ncid, vRow, &sS, &cS, nS ? &vecRow[0] : NULL ), "put row" );
+    ERR_MBNC( mbnc_put_vara_int( ncid, vCol, &sS, &cS, nS ? &vecCol[0] : NULL ), "put col" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vS, &sS, &cS, nS ? &vecS[0] : NULL ), "put S" );
+    {
+        size_t s2A[2] = { 0, 0 }, c2A[2] = { nA, 2 };
+        ERR_MBNC( mbnc_put_vara_double( ncid, vYVA, s2A, c2A, nA ? &yv_a[0] : NULL ), "put yv_a" );
+        ERR_MBNC( mbnc_put_vara_double( ncid, vXVA, s2A, c2A, nA ? &xv_a[0] : NULL ), "put xv_a" );
+        size_t s2B[2] = { 0, 0 }, c2B[2] = { nB, 2 };
+        ERR_MBNC( mbnc_put_vara_double( ncid, vYVB, s2B, c2B, nB ? &yv_b[0] : NULL ), "put yv_b" );
+        ERR_MBNC( mbnc_put_vara_double( ncid, vXVB, s2B, c2B, nB ? &xv_b[0] : NULL ), "put xv_b" );
+    }
+    {
+        int srcGridDimVal = static_cast< int >( nA );
+        int dstGridDimVal = static_cast< int >( nB );
+        size_t sg = 0, cg1 = 1;
+        ERR_MBNC( mbnc_put_vara_int( ncid, vSrcGridDims, &sg, &cg1, &srcGridDimVal ), "put src_grid_dims" );
+        ERR_MBNC( mbnc_put_vara_int( ncid, vDstGridDims, &sg, &cg1, &dstGridDimVal ), "put dst_grid_dims" );
+    }
+
+    ERR_MBNC( mbnc_close( ncid ), "close" );
+
+    return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& strOutputFile )
 {
     /**
@@ -1649,6 +1872,25 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
 #else
         ERR_MBNC( mbnc_open( strSource, 0, &ncid ), "open map" );
 #endif
+
+        // Reject a mimetic edge-flux map read through this path: its rows/columns are
+        // unique-edge DOFs, not the element/vertex DOFs this reader (and everything
+        // downstream of it) assumes. Absence of the attribute means "face", exactly as
+        // every map written before this attribute existed -- so old files keep reading
+        // exactly as before.
+        for( const char* attName : { "dof_association_a", "dof_association_b" } )
+        {
+            nc_type attType;
+            size_t attLen = 0;
+            if( mbnc_inq_att( ncid, NC_GLOBAL, attName, &attType, &attLen ) != NC_NOERR ) continue;
+            std::vector< char > attValue( attLen + 1, '\0' );
+            ERR_MBNC( mbnc_get_att_text( ncid, NC_GLOBAL, attName, attValue.data() ), "read dof_association" );
+            if( std::string( attValue.data(), attLen ) == "edge" )
+                MB_CHK_SET_ERR( moab::MB_FAILURE,
+                                "Map file \"" << strSource << "\" has " << attName
+                                              << "=\"edge\"; it must be read as a mimetic edge-flux map, not "
+                                                 "through ReadParallelMap's element/vertex-DOF path" );
+        }
 
         int did     = -1;
         size_t dlen = 0;
