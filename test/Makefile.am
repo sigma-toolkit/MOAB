@@ -265,7 +265,10 @@ if HAVE_TEMPESTREMAP
   imoab_remapping_SOURCES = imoab_remap.cpp
   imoab_remapping_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/Remapping -I$(top_srcdir)/src/IntxMesh $(TEMPESTREMAP_INCLUDE)
   imoab_remapping_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
-  TESTS += test_remapping imoab_remapping
+  mimetic_edge_map_convergence_test_SOURCES = mimetic_edge_map_convergence_test.cpp
+  mimetic_edge_map_convergence_test_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/Remapping -I$(top_srcdir)/src/IntxMesh $(TEMPESTREMAP_INCLUDE)
+  mimetic_edge_map_convergence_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  TESTS += test_remapping imoab_remapping mimetic_edge_map_convergence_test
 endif
 endif
 
