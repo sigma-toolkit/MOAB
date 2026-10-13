@@ -244,6 +244,71 @@ void test_spherical_p0_reintegrates_constant_and_harmonic_patches()
     }
 }
 
+void test_overlap_area_in_source_chart_matches_full_cell_and_partitions()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, reconstruction ) );
+    const double expected_full_area = chart_polygon_area( reconstruction.chart_vertices );
+
+    double coordinates[12];
+    CHECK_ERR( core.get_coords( source.vertices, 4, coordinates ) );
+    std::vector< CartVect > full_polygon( 4 );
+    for( int i = 0; i < 4; ++i ) full_polygon[i] = CartVect( coordinates + 3 * i );
+
+    double full_area = 0.0;
+    CHECK_ERR( overlap_area_in_source_chart( reconstruction, full_polygon, full_area ) );
+    CHECK_REAL_EQUAL( expected_full_area, full_area, 5.0e-13 );
+
+    // Partition sanity check: splitting the quad along a diagonal into two
+    // triangles must recover the same total area, with no independent area
+    // oracle required.
+    std::vector< CartVect > triangle_a( 3 ), triangle_b( 3 );
+    triangle_a[0] = full_polygon[0];
+    triangle_a[1] = full_polygon[1];
+    triangle_a[2] = full_polygon[2];
+    triangle_b[0] = full_polygon[2];
+    triangle_b[1] = full_polygon[3];
+    triangle_b[2] = full_polygon[0];
+
+    double area_a = 0.0, area_b = 0.0;
+    CHECK_ERR( overlap_area_in_source_chart( reconstruction, triangle_a, area_a ) );
+    CHECK_ERR( overlap_area_in_source_chart( reconstruction, triangle_b, area_b ) );
+    CHECK( area_a > 0.0 );
+    CHECK( area_b > 0.0 );
+    CHECK_REAL_EQUAL( expected_full_area, area_a + area_b, 5.0e-13 );
+}
+
+void test_overlap_area_in_source_chart_rejects_degenerate_input()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, reconstruction ) );
+
+    std::vector< CartVect > too_few( 2 );
+    too_few[0] = CartVect( 1.0, 0.0, 0.0 );
+    too_few[1] = CartVect( 0.0, 1.0, 0.0 );
+    double area = 0.0;
+    CHECK_EQUAL( MB_FAILURE, overlap_area_in_source_chart( reconstruction, too_few, area ) );
+
+    std::vector< CartVect > antipodal( 3 );
+    antipodal[0] = -reconstruction.frame_center;
+    antipodal[1] = reconstruction.frame_x;
+    antipodal[2] = reconstruction.frame_y;
+    CHECK_EQUAL( MB_FAILURE, overlap_area_in_source_chart( reconstruction, antipodal, area ) );
+}
+
 std::vector< EdgeIntersectionRecord > whole_edge_records( const SphericalQuad& target, int source_gid )
 {
     std::vector< EdgeIntersectionRecord > records;
@@ -1440,6 +1505,8 @@ int main()
     failures += RUN_TEST( test_edge_splits_public_identity_workflow );
 #ifdef MOAB_HAVE_EIGEN3
     failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
+    failures += RUN_TEST( test_overlap_area_in_source_chart_matches_full_cell_and_partitions );
+    failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );
     failures += RUN_TEST( test_raw_unique_edge_identity_map );
     failures += RUN_TEST( test_nonmatching_raw_map_matches_direct_segment_transfer );
     failures += RUN_TEST( test_multi_segment_raw_map_accumulates_across_source_cells );
