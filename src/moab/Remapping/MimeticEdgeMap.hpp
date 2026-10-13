@@ -136,6 +136,25 @@ struct CellOverlapRecord
     double overlap_area;
 };
 
+/** Compute the area of an arbitrary spherical polygon (e.g. a target/source
+ * cell overlap polygon taken directly from an external overlap mesh, such as
+ * TempestRemap's), as measured in `source_reconstruction`'s own gnomonic
+ * chart -- the correct way to populate `CellOverlapRecord::overlap_area`
+ * for a genuine partial overlap. This is deliberately NOT the polygon's
+ * spherical/geodesic surface area (e.g. TempestRemap's own
+ * `Mesh::vecFaceArea`): for a source cell occupying a non-negligible
+ * fraction of the sphere, the two areas differ at O(cell_size^2), which
+ * would silently break this module's divergence operator's exactness
+ * guarantees if conflated. Every vertex of `polygon_vertices` must satisfy
+ * the same gnomonic-hemisphere precondition the module's reconstruction
+ * machinery already requires (each vertex's unit direction must have a
+ * strictly positive dot product with `source_reconstruction.frame_center`);
+ * fails with MB_FAILURE otherwise, or if fewer than three vertices are
+ * given. */
+ErrorCode overlap_area_in_source_chart( const SphericalP0Reconstruction& source_reconstruction,
+                                        const std::vector< CartVect >& polygon_vertices,
+                                        double& area );
+
 /** Target cell-to-edge incidence operator A. A(row, col) is the orientation
  * sign of target cell `target_cell_gids[row]`'s local edge relative to
  * unique target edge `target_topology.edges()[col]`'s global direction. */
