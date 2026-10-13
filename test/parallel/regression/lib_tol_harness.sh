@@ -15,6 +15,10 @@
 #   DEFAULT_RANKS, TOLERANCE
 # Optional:
 #   EXTRA_ARGS, EXTRA_FLAG_1/EXTRA_DEFAULT_1 (e.g. -l for land mesh)
+#   H5M_POINTCLOUD_ARTIFACTS (space-separated subset of H5M_ARTIFACTS that
+#       are point clouds, i.e. have no cells -- compared by vertex (-d 0)
+#       instead of the default cell comparison, which would otherwise find
+#       nothing to match and error out)
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib_common.sh"
 
@@ -66,9 +70,13 @@ run_tol_harness() {
     section "Phase C: mbcmpfiles tolerance compare vs serial reference"
     local fail=0
     for art in $H5M_ARTIFACTS; do
+        local dim=2
+        case " ${H5M_POINTCLOUD_ARTIFACTS:-} " in
+            *" $art "*) dim=0 ;;
+        esac
         for n in "${ranks[@]}"; do
             [ "$n" = "1" ] && continue
-            mbcmp_h5m "${TEST_NAME}_${art}.n1" "${TEST_NAME}_${art}.n${n}" "$tol" "${art} n=${n}" \
+            mbcmp_h5m "${TEST_NAME}_${art}.n1" "${TEST_NAME}_${art}.n${n}" "$tol" "${art} n=${n}" "$dim" \
                 || fail=$((fail+1))
         done
     done

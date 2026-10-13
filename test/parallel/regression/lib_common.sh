@@ -48,9 +48,12 @@ strict_cmp() {
 
 # Compare two h5m files via mbcmpfiles, asserting L2-norm of every common
 # double tag is <= tolerance. tolerance==0 enforces strict BfB.
-# Args: <ref.h5m> <cand.h5m> <tolerance> <label>
+# Args: <ref.h5m> <cand.h5m> <tolerance> <label> [dimension]
+# [dimension] (default 2/cells) selects which topological dimension's
+# entities mbcmpfiles compares -- pass 0 for point-cloud (vertex-only)
+# artifacts, which have no cells for the default to match against.
 mbcmp_h5m() {
-    local ref="$1" cand="$2" tol="$3" label="$4"
+    local ref="$1" cand="$2" tol="$3" label="$4" dim="${5:-2}"
     if [ -z "$MBCMPFILES" ] || [ ! -x "$MBCMPFILES" ]; then
         printf '  SKIP  %s: mbcmpfiles not configured (set MBCMPFILES env var)\n' "$label"
         return 0
@@ -58,7 +61,7 @@ mbcmp_h5m() {
     [ -s "$ref" ]  || { printf '  FAIL  %s: reference %s missing\n' "$label" "$ref"; return 1; }
     [ -s "$cand" ] || { printf '  FAIL  %s: candidate %s missing\n' "$label" "$cand"; return 1; }
     local out
-    out=$("$MBCMPFILES" -i "$ref" -j "$cand" 2>&1) || {
+    out=$("$MBCMPFILES" -i "$ref" -j "$cand" -d "$dim" 2>&1) || {
         printf '  FAIL  %s: mbcmpfiles errored\n' "$label"; printf '%s\n' "$out" | sed 's/^/    /' | tail -20
         return 1
     }
