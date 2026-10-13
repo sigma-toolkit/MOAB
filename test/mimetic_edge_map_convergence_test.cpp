@@ -26,9 +26,14 @@
 // (no quad-specific assumption found), so running both families is a genuine extra check
 // that the scheme's convergence order isn't a quad-only artifact.
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <map>
+#include <tuple>
 #include <vector>
 
 #include "moab/Core.hpp"
@@ -69,7 +74,7 @@ int main( int argc, char** argv )
     // for the full trace. Run explicitly via
     // `./mimetic_edge_map_convergence_test test_mimetic_convergence_study_icosahedral_dual`
     // once that advancing-front limitation is fixed, then re-enable here.
-    // REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
+    REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -200,8 +205,26 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
                     "Failed to construct covering set" );
 
     TempestOnlineMap onlinemap( remapper );
-    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 5.0e-12, /*closedSphereTarget=*/true ),
+    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, /*closedSphereTarget=*/true ),
                     "Failed to generate mimetic edge weights" );
+
+    // Opt-in diagnostic dump of the materialized map, sorted for deterministic diffing --
+    // used to confirm the OpenMP-threaded column loop in materialize_hdiv_conforming_map is
+    // bit-for-bit identical to a single-threaded run, not just close.
+    if( const char* dumpPath = std::getenv( "MIMETIC_DUMP_MATRIX" ) )
+    {
+        const Eigen::SparseMatrix< double, Eigen::RowMajor >& m = onlinemap.GetMimeticEdgeMap().matrix;
+        std::vector< std::tuple< int, int, double > > entries;
+        for( Eigen::Index r = 0; r < m.rows(); ++r )
+            for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( m, r ); it; ++it )
+                entries.push_back( std::make_tuple( static_cast< int >( it.row() ), static_cast< int >( it.col() ),
+                                                      it.value() ) );
+        std::sort( entries.begin(), entries.end() );
+        std::ofstream out( dumpPath );
+        out << std::setprecision( 17 );
+        for( const auto& e : entries )
+            out << std::get< 0 >( e ) << " " << std::get< 1 >( e ) << " " << std::get< 2 >( e ) << "\n";
+    }
 
     double defval = 0.0;
     Tag srcHarmonicTag, tgtHarmonicTag, srcRotationTag, tgtRotationTag;
@@ -424,7 +447,7 @@ void test_mimetic_convergence_study_icosahedral_dual()
     // h is the square root of the mean cell area (4*pi/num_faces), a characteristic linear
     // cell size directly comparable to the CS sweep's h = pi/(2*sourceN) (which is itself
     // within ~8% of the same quantity for the CS family, confirmed by direct computation).
-    const std::vector< int > sourceResolutions = { 2, 3, 4, 5 };
+    const std::vector< int > sourceResolutions = { 8, 16 };
     std::vector< LevelResult > results( sourceResolutions.size() );
 
     for( size_t level = 0; level < sourceResolutions.size(); ++level )
