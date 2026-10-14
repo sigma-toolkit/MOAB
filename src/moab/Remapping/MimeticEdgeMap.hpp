@@ -295,11 +295,12 @@ struct ConformingProjectionResult
  * Schur complement `(A M^-1 A^T) lambda = A M^-1 raw_unique_fluxes -
  * divergence_rhs`, then `u_h = M^-1 (raw_unique_fluxes - A^T lambda)`.
  *
- * Matches Mimetic-SphPoly's `project_target_fluxes_to_hdiv_conforming`
- * exactly, including using `completeOrthogonalDecomposition` for the Schur
- * solve so that a rank-deficient Schur complement (e.g. the 1-D constant-mode
- * nullspace induced by a closed-sphere divergence-compatible `divergence_rhs`)
- * is resolved to its deterministic minimum-norm `lambda`.
+ * The Schur solve uses `GraphLaplacianSolver` (sparse LDLT after per-component
+ * nullspace deflation and pinning) and returns `lambda` in the minimum-norm
+ * gauge, so the result equals Mimetic-SphPoly's
+ * `completeOrthogonalDecomposition`-based `project_target_fluxes_to_hdiv_conforming`
+ * to round-off, including for the 1-D constant-mode nullspace induced by a
+ * closed-sphere divergence-compatible `divergence_rhs`.
  *
  * All inputs must already be fully and locally assembled for every target
  * edge/cell referenced by `incidence`: in particular, for a distributed run
