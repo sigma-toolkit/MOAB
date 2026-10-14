@@ -250,6 +250,36 @@ void test_spherical_p0_reintegrates_constant_and_harmonic_patches()
     }
 }
 
+// The reintegration input is the global unique-edge vector only. Cell B of the two-quad
+// mesh has global columns that are not {0,1,2,3} in local order, so a local-sized vector
+// would be silently misread if the layout were inferred from the size; it must be rejected.
+void test_spherical_p0_reintegration_requires_global_flux_vector()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[1], topology, reconstruction ) );
+    CHECK_EQUAL( 7, reconstruction.global_column_count );
+    CHECK_EQUAL( 4, static_cast< int >( reconstruction.global_columns.size() ) );
+
+    const double xy_b[8] = { 0.0, -0.3, 0.4, -0.3, 0.4, 0.3, 0.0, 0.3 };
+    std::vector< double > directed;
+    local_edge_fluxes( xy_b, false, directed );
+    const std::vector< double > global_values = unique_fluxes( topology, mesh.cells[1], directed );
+    CHECK_EQUAL( 7, static_cast< int >( global_values.size() ) );
+    std::vector< double > recovered;
+    CHECK_ERR( reintegrate_spherical_p0_fluxes( reconstruction, global_values, recovered ) );
+    CHECK_EQUAL( directed.size(), recovered.size() );
+    for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 5.0e-13 );
+
+    std::vector< double > local_values( 4 );
+    for( size_t k = 0; k < 4; ++k ) local_values[k] = global_values[reconstruction.global_columns[k]];
+    CHECK_EQUAL( MB_FAILURE, reintegrate_spherical_p0_fluxes( reconstruction, local_values, recovered ) );
+}
+
 /** Validates moab_test::geodesic_edge_flux (a chart-independent, textbook RT0/H(div)
  * edge-DOF evaluator built for the convergence tests) against this module's own
  * gnomonic-chart reconstruction machinery: feeding genuinely spherical, geodesic-integral
@@ -2056,6 +2086,7 @@ int main()
     failures += RUN_TEST( test_edge_splits_public_identity_workflow );
 #ifdef MOAB_HAVE_EIGEN3
     failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
+    failures += RUN_TEST( test_spherical_p0_reintegration_requires_global_flux_vector );
     failures += RUN_TEST( test_geodesic_edge_flux_matches_reintegration );
     failures += RUN_TEST( test_overlap_area_in_source_chart_matches_full_cell_and_partitions );
     failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );

@@ -121,8 +121,10 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
                                              SphericalP0Reconstruction& reconstruction );
 
 /** Re-integrate directed per-edge cell fluxes from unique-edge DOF values.
- * `unique_source_fluxes` may be either the full global source-edge vector
- * (size `global_column_count`) or just this cell's local columns. */
+ * `unique_source_fluxes` must be the full global source-edge vector (size
+ * `global_column_count`); the cell's own columns are gathered through
+ * `global_columns`. Any other size is an error (a local-sized vector is never
+ * inferred, because the two layouts coincide in size for single-cell meshes). */
 ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
                                            const std::vector< double >& unique_source_fluxes,
                                            std::vector< double >& directed_cell_fluxes );

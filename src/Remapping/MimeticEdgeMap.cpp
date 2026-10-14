@@ -599,20 +599,19 @@ ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reco
                                            const std::vector< double >& unique_source_fluxes,
                                            std::vector< double >& directed_cell_fluxes )
 {
+    // The input is always the global unique-edge vector; the cell's columns are gathered
+    // through global_columns. A local-sized vector is rejected rather than inferred, since
+    // the two layouts are indistinguishable by size when a cell's edge count equals the
+    // global column count.
     const size_t local_count = static_cast< size_t >( reconstruction.coefficients.cols() );
+    if( unique_source_fluxes.size() != static_cast< size_t >( reconstruction.global_column_count ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Source flux vector size " << unique_source_fluxes.size()
+                                                                 << " does not match the global unique-edge count "
+                                                                 << reconstruction.global_column_count );
     Eigen::VectorXd local_fluxes( static_cast< Eigen::Index >( local_count ) );
-    if( unique_source_fluxes.size() == local_count )
-    {
-        for( size_t k = 0; k < local_count; ++k ) local_fluxes( static_cast< Eigen::Index >( k ) ) = unique_source_fluxes[k];
-    }
-    else if( unique_source_fluxes.size() == static_cast< size_t >( reconstruction.global_column_count ) )
-    {
-        for( size_t k = 0; k < local_count; ++k )
-            local_fluxes( static_cast< Eigen::Index >( k ) ) =
-                unique_source_fluxes[static_cast< size_t >( reconstruction.global_columns[k] )];
-    }
-    else
-        MB_CHK_SET_ERR( MB_FAILURE, "Source flux vector size does not match spherical reconstruction columns" );
+    for( size_t k = 0; k < local_count; ++k )
+        local_fluxes( static_cast< Eigen::Index >( k ) ) =
+            unique_source_fluxes[static_cast< size_t >( reconstruction.global_columns[k] )];
     directed_cell_fluxes.resize( reconstruction.chart_vertices.size() );
     for( size_t edge = 0; edge < reconstruction.chart_vertices.size(); ++edge )
     {
