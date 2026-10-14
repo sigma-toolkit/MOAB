@@ -409,13 +409,12 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
 
 void test_mimetic_convergence_study()
 {
-    // Resolution ceiling of 8 is deliberate, not arbitrary: materialize_hdiv_conforming_map
-    // solves a dense KKT system once per source-edge column (its own doc comment: "lossless
-    // materialization", no compression/thresholding yet), so its cost grows roughly with
-    // target_cells^2-3 per column times the number of source edges. Measured on this
-    // machine (GenerateMimeticEdgeWeights alone): src=3 -> 0.22s, src=4 -> 0.70s, src=6 ->
-    // 6.8s, src=8 -> 44s, src=10 -> did not finish in 180s, src=16 -> did not finish in 200s.
-    // This sweep stays well inside the feasible range for a routine test.
+    // Resolution ceiling of 8 keeps this a routine test. The lossless (tau = 0) map is
+    // mathematically dense, so the number of nonzeros alone grows as source_edges x
+    // target_edges even though the Schur solve is sparse; the error tables below are the
+    // reference the truncation sweep in test_mimetic_truncation_sweep is checked against.
+    // Note that levels 3/5 and 4/6 suffer from intersection undercoverage (unrecovered
+    // target cells), which only shows up through max_compatibility_residual.
     const std::vector< int > sourceResolutions = { 3, 4, 6, 8 };
     std::vector< LevelResult > results( sourceResolutions.size() );
 
@@ -536,10 +535,8 @@ void test_mimetic_convergence_study_icosahedral_dual()
     // 10*resolution^2 + 2 (measured: res 2->42, 3->92, 4->162, 5->252, 6->362). Unlike the
     // CS sweep's "+2" target offset, a "+1" offset here already yields a genuinely
     // non-matching, non-nested overlap, since icosahedral subdivision does not produce
-    // nested grids the way the CS sweep's choice needed to guard against. Resolution
-    // ceiling is the same materialize_hdiv_conforming_map scaling limit documented in
-    // test_mimetic_convergence_study above, re-measured for this mesh family rather than
-    // assumed: see the handoff doc for the actual numbers.
+    // nested grids the way the CS sweep's choice needed to guard against. The resolution
+    // ceiling keeps the lossless (dense) reference map small enough for a routine test.
     //
     // h is the square root of the mean cell area (4*pi/num_faces), a characteristic linear
     // cell size directly comparable to the CS sweep's h = pi/(2*sourceN) (which is itself
