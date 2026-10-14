@@ -80,7 +80,15 @@ class EdgeDofTopology
 #ifdef MOAB_HAVE_EIGEN3
 struct EdgeIntersectionRecord;
 
-/** Linear spherical level-2 reconstruction against globally oriented edge DOFs. */
+/** Linear spherical level-2 reconstruction against globally oriented edge DOFs.
+ *
+ * Storage is local to the cell: `coefficients` has one column per edge of this
+ * cell (in the order of `source_edge_gids`), and `global_columns[k]` is the
+ * index of local column `k` in the shared global source-edge column space
+ * (`EdgeDofTopology::edges()` order, of size `global_column_count`). Keeping
+ * only the cell's own columns makes a reconstruction O(edges per cell) instead
+ * of O(all source edges); use `spherical_p0_coefficient` to read a value by
+ * global column. */
 struct SphericalP0Reconstruction
 {
     EntityHandle cell;
@@ -89,9 +97,15 @@ struct SphericalP0Reconstruction
     CartVect frame_y;
     Eigen::Vector2d chart_centroid;
     std::vector< Eigen::Vector2d > chart_vertices;
-    std::vector< int > source_edge_gids;
-    Eigen::MatrixXd coefficients;
+    std::vector< int > source_edge_gids;  ///< this cell's edge global IDs, local column order
+    std::vector< int > global_columns;    ///< global source-edge column of each local column
+    int global_column_count;              ///< size of the global source-edge column space
+    Eigen::MatrixXd coefficients;         ///< (1 + harmonic modes) x (edges of this cell)
 };
+
+/** `coefficients(row, global_column)` of a reconstruction, i.e. 0.0 when the
+ * global column is not one of this cell's edges. */
+double spherical_p0_coefficient( const SphericalP0Reconstruction& reconstruction, int row, int global_column );
 
 /** Deterministic raw map between unique globally oriented edge DOFs. */
 struct RawUniqueEdgeMap
@@ -106,10 +120,16 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
                                              const EdgeDofTopology& source_topology,
                                              SphericalP0Reconstruction& reconstruction );
 
+/** Re-integrate directed per-edge cell fluxes from unique-edge DOF values.
+ * `unique_source_fluxes` may be either the full global source-edge vector
+ * (size `global_column_count`) or just this cell's local columns. */
 ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
                                            const std::vector< double >& unique_source_fluxes,
                                            std::vector< double >& directed_cell_fluxes );
 
+/** Linear functional giving the directed flux through a spherical segment as a
+ * row over the GLOBAL source-edge column space (size `global_column_count`;
+ * nonzero only in this cell's columns). */
 ErrorCode spherical_p0_segment_functional( Interface* mb,
                                            const SphericalP0Reconstruction& reconstruction,
                                            EntityHandle segment_start,
@@ -259,8 +279,9 @@ ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topol
 /** Target-cell divergence integrals D u_s = `rhs`, assembled by summing, for
  * every (target_cell, source_cell) overlap record, that source cell's
  * constant divergence (`SphericalP0Reconstruction::coefficients` row 0,
- * already expressed in the shared global source-edge column space) times
- * the overlap area. `target_cell_gids[row]` gives the row ordering. */
+ * scattered into the shared global source-edge column space through
+ * `global_columns`) times the overlap area. `target_cell_gids[row]` gives the
+ * row ordering. */
 ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                const EdgeDofTopology& source_topology,
                                                const EdgeDofTopology& target_topology,

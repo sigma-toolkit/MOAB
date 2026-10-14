@@ -552,23 +552,34 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
     rhs.block( harmonic_count, 0, edge_count - 1, edge_count ) = flux_rhs;
     const Eigen::MatrixXd harmonic = lu.solve( rhs ).block( 0, 0, harmonic_count, edge_count );
 
-    reconstruction.cell         = source_cell;
-    reconstruction.coefficients = Eigen::MatrixXd::Zero( 1 + harmonic_count, source_topology.edges().size() );
-    reconstruction.source_edge_gids.clear();
-    for( size_t column = 0; column < source_topology.edges().size(); ++column )
-        reconstruction.source_edge_gids.push_back( source_topology.edges()[column].global_id );
+    // Local storage: one column per edge of this cell, in local-edge order, plus the global
+    // column index of each (EdgeDofTopology::edges() is ordered by global ID, so the lookup
+    // is a binary search rather than a linear scan over every source edge).
+    reconstruction.cell                = source_cell;
+    reconstruction.global_column_count = static_cast< int >( source_topology.edges().size() );
+    reconstruction.coefficients        = Eigen::MatrixXd::Zero( 1 + harmonic_count, edge_count );
+    reconstruction.source_edge_gids.assign( static_cast< size_t >( edge_count ), 0 );
+    reconstruction.global_columns.assign( static_cast< size_t >( edge_count ), -1 );
+    const std::vector< EdgeDof >& global_edges        = source_topology.edges();
     const std::vector< CellEdgeIncidence >& incidence = source_topology.incidences();
     int found = 0;
     for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
     {
         if( it->cell != source_cell ) continue;
-        size_t column = 0;
-        while( column < reconstruction.source_edge_gids.size() &&
-               reconstruction.source_edge_gids[column] != it->edge_global_id ) ++column;
-        if( column == reconstruction.source_edge_gids.size() || it->local_edge < 0 || it->local_edge >= edge_count )
+        if( it->local_edge < 0 || it->local_edge >= edge_count )
             MB_CHK_SET_ERR( MB_FAILURE, "Incomplete source-edge incidence for cell " << source_cell );
-        reconstruction.coefficients( 0, column ) = it->orientation / area;
-        reconstruction.coefficients.block( 1, column, harmonic_count, 1 ) =
+        std::vector< EdgeDof >::const_iterator pos =
+            std::lower_bound( global_edges.begin(), global_edges.end(), it->edge_global_id,
+                              []( const EdgeDof& edge, int gid ) { return edge.global_id < gid; } );
+        if( pos == global_edges.end() || pos->global_id != it->edge_global_id )
+            MB_CHK_SET_ERR( MB_FAILURE, "Incomplete source-edge incidence for cell " << source_cell );
+        const size_t column = static_cast< size_t >( it->local_edge );
+        if( reconstruction.global_columns[column] >= 0 )
+            MB_CHK_SET_ERR( MB_FAILURE, "Duplicate local edge in source-edge incidence for cell " << source_cell );
+        reconstruction.global_columns[column]   = static_cast< int >( pos - global_edges.begin() );
+        reconstruction.source_edge_gids[column] = it->edge_global_id;
+        reconstruction.coefficients( 0, static_cast< Eigen::Index >( column ) ) = it->orientation / area;
+        reconstruction.coefficients.block( 1, static_cast< Eigen::Index >( column ), harmonic_count, 1 ) =
             it->orientation * harmonic.col( it->local_edge );
         ++found;
     }
@@ -576,11 +587,31 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
     return MB_SUCCESS;
 }
 
+double spherical_p0_coefficient( const SphericalP0Reconstruction& reconstruction, int row, int global_column )
+{
+    for( size_t k = 0; k < reconstruction.global_columns.size(); ++k )
+        if( reconstruction.global_columns[k] == global_column )
+            return reconstruction.coefficients( row, static_cast< Eigen::Index >( k ) );
+    return 0.0;
+}
+
 ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
                                            const std::vector< double >& unique_source_fluxes,
                                            std::vector< double >& directed_cell_fluxes )
 {
-    if( unique_source_fluxes.size() != static_cast< size_t >( reconstruction.coefficients.cols() ) )
+    const size_t local_count = static_cast< size_t >( reconstruction.coefficients.cols() );
+    Eigen::VectorXd local_fluxes( static_cast< Eigen::Index >( local_count ) );
+    if( unique_source_fluxes.size() == local_count )
+    {
+        for( size_t k = 0; k < local_count; ++k ) local_fluxes( static_cast< Eigen::Index >( k ) ) = unique_source_fluxes[k];
+    }
+    else if( unique_source_fluxes.size() == static_cast< size_t >( reconstruction.global_column_count ) )
+    {
+        for( size_t k = 0; k < local_count; ++k )
+            local_fluxes( static_cast< Eigen::Index >( k ) ) =
+                unique_source_fluxes[static_cast< size_t >( reconstruction.global_columns[k] )];
+    }
+    else
         MB_CHK_SET_ERR( MB_FAILURE, "Source flux vector size does not match spherical reconstruction columns" );
     directed_cell_fluxes.resize( reconstruction.chart_vertices.size() );
     for( size_t edge = 0; edge < reconstruction.chart_vertices.size(); ++edge )
@@ -589,17 +620,20 @@ ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reco
         const Eigen::Vector2d a = reconstruction.chart_vertices[edge] - reconstruction.chart_centroid;
         const Eigen::Vector2d b = reconstruction.chart_vertices[next] - reconstruction.chart_centroid;
         const Eigen::RowVectorXd functional = edge_functional( reconstruction, a, b );
-        directed_cell_fluxes[edge] = functional.dot( Eigen::Map< const Eigen::VectorXd >( &unique_source_fluxes[0],
-                                                                                          unique_source_fluxes.size() ) );
+        directed_cell_fluxes[edge]          = functional.dot( local_fluxes );
     }
     return MB_SUCCESS;
 }
 
-ErrorCode spherical_p0_segment_functional( Interface* mb,
-                                           const SphericalP0Reconstruction& reconstruction,
-                                           EntityHandle segment_start,
-                                           EntityHandle segment_end,
-                                           Eigen::RowVectorXd& functional )
+namespace
+{
+// Segment functional over this cell's LOCAL columns (see spherical_p0_segment_functional
+// for the global-column version).
+ErrorCode segment_functional_local( Interface* mb,
+                                    const SphericalP0Reconstruction& reconstruction,
+                                    EntityHandle segment_start,
+                                    EntityHandle segment_end,
+                                    Eigen::RowVectorXd& functional )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot build segment functional with a null MOAB interface" );
     const EntityHandle vertices[2] = { segment_start, segment_end };
@@ -614,6 +648,21 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
     b -= reconstruction.chart_centroid;
     if( ( b - a ).norm() <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate spherical target segment" );
     functional = edge_functional( reconstruction, a, b );
+    return MB_SUCCESS;
+}
+}  // namespace
+
+ErrorCode spherical_p0_segment_functional( Interface* mb,
+                                           const SphericalP0Reconstruction& reconstruction,
+                                           EntityHandle segment_start,
+                                           EntityHandle segment_end,
+                                           Eigen::RowVectorXd& functional )
+{
+    Eigen::RowVectorXd local;
+    MB_CHK_ERR( segment_functional_local( mb, reconstruction, segment_start, segment_end, local ) );
+    functional = Eigen::RowVectorXd::Zero( reconstruction.global_column_count );
+    for( Eigen::Index k = 0; k < local.size(); ++k )
+        functional( reconstruction.global_columns[static_cast< size_t >( k )] ) = local( k );
     return MB_SUCCESS;
 }
 
@@ -731,12 +780,13 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
             }
             if( !selected ) MB_CHK_SET_ERR( MB_FAILURE, "No source parent owns the target-cell-interior side of segment" );
             Eigen::RowVectorXd functional;
-            MB_CHK_SET_ERR( spherical_p0_segment_functional( mb, *selected, segment.start_vertex,
-                                                              segment.end_vertex, functional ),
+            MB_CHK_SET_ERR( segment_functional_local( mb, *selected, segment.start_vertex, segment.end_vertex,
+                                                      functional ),
                             "Failed to build segment functional for source parent " << selected_gid );
-            for( int column = 0; column < functional.size(); ++column )
-                entries[std::make_pair( static_cast< int >( row_it->second ), column )] +=
-                    target_orientations[record.target_edge] * functional( column );
+            for( Eigen::Index k = 0; k < functional.size(); ++k )
+                entries[std::make_pair( static_cast< int >( row_it->second ),
+                                        selected->global_columns[static_cast< size_t >( k )] )] +=
+                    target_orientations[record.target_edge] * functional( k );
             double xyz[6];
             const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
             MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, xyz ), "Failed to get segment coordinates for coverage" );
@@ -883,12 +933,13 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
             MB_CHK_SET_ERR( MB_FAILURE,
                             "Overlap record references an unknown source cell global ID " << overlap.source_cell_gid );
         if( overlap.overlap_area <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Overlap record has a nonpositive area" );
-        const Eigen::RowVectorXd divergence_row = source_it->second.coefficients.row( 0 );
-        for( Eigen::Index column = 0; column < divergence_row.size(); ++column )
+        const SphericalP0Reconstruction& reconstruction = source_it->second;
+        for( Eigen::Index k = 0; k < reconstruction.coefficients.cols(); ++k )
         {
-            if( divergence_row( column ) == 0.0 ) continue;
-            entries[std::make_pair( row_it->second, static_cast< int >( column ) )] +=
-                overlap.overlap_area * divergence_row( column );
+            const double divergence = reconstruction.coefficients( 0, k );
+            if( divergence == 0.0 ) continue;
+            entries[std::make_pair( row_it->second, reconstruction.global_columns[static_cast< size_t >( k )] )] +=
+                overlap.overlap_area * divergence;
         }
     }
 

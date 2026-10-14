@@ -701,7 +701,7 @@ void test_target_divergence_operator_exact_for_identity_overlap()
 
     const Eigen::MatrixXd dense( D );
     for( int col = 0; col < dense.cols(); ++col )
-        CHECK_REAL_EQUAL( area * reconstruction.coefficients( 0, col ), dense( 0, col ), 5.0e-13 );
+        CHECK_REAL_EQUAL( area * spherical_p0_coefficient( reconstruction, 0, col ), dense( 0, col ), 5.0e-13 );
 }
 
 void test_target_divergence_operator_accumulates_across_source_cells()
@@ -762,8 +762,8 @@ void test_target_divergence_operator_accumulates_across_source_cells()
     const Eigen::MatrixXd dense( D );
     for( int col = 0; col < dense.cols(); ++col )
     {
-        const double expected = ( area_a1 + area_a2 ) * reconstruction_a.coefficients( 0, col ) +
-                                 area_b * reconstruction_b.coefficients( 0, col );
+        const double expected = ( area_a1 + area_a2 ) * spherical_p0_coefficient( reconstruction_a, 0, col ) +
+                                 area_b * spherical_p0_coefficient( reconstruction_b, 0, col );
         CHECK_REAL_EQUAL( expected, dense( 0, col ), 5.0e-13 );
     }
 }
