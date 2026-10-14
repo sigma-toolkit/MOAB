@@ -141,6 +141,13 @@ class TempestOnlineMap : public OfflineMap
     ///     true only when the target mesh is a closed (global) sphere, false for a regional/open
     ///     target mesh.
     ///
+    ///     truncationTolerance is the relative per-column truncation of the materialized
+    ///     conforming map (ConformingMapOptions::relative_truncation_tolerance): entries below
+    ///     truncationTolerance * max|column| are dropped and the kept entries re-projected onto
+    ///     the exact per-cell divergence constraint. 0 is lossless, but a lossless map is dense
+    ///     (the Schur correction fills every column) and is rejected beyond the 32-bit index
+    ///     limit; the default is the measured production value.
+    ///
     ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
     ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
@@ -149,7 +156,8 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode GenerateMimeticEdgeWeights( double areaTolerance        = 5.0e-12,
                                                 bool closedSphereTarget    = true,
                                                 const std::string& srcDofTagName = "GLOBAL_ID",
-                                                const std::string& tgtDofTagName = "GLOBAL_ID" );
+                                                const std::string& tgtDofTagName = "GLOBAL_ID",
+                                                double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE );
 
     ///	<summary>
     ///		Apply the materialized mimetic H(div)-conforming map built by

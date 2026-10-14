@@ -23,7 +23,8 @@
 moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaTolerance,
                                                                      bool closedSphereTarget,
                                                                      const std::string& srcDofTagName,
-                                                                     const std::string& tgtDofTagName )
+                                                                     const std::string& tgtDofTagName,
+                                                                     double truncationTolerance )
 {
     moab::EntityHandle coveringSet = m_remapper->GetMeshSet( moab::Remapper::CoveringMesh );
     moab::EntityHandle targetSet   = m_remapper->GetMeshSet( moab::Remapper::TargetMesh );
@@ -184,10 +185,14 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                                divergenceTargetCellGids ),
                     "Failed to assemble mimetic target divergence operator" );
 
-    // Materialize the full H(div)-conforming map W_c (Tasks 7/8).
+    // Materialize the H(div)-conforming map W_c (sparse Schur solve, optional truncation
+    // with exact local re-projection; see ConformingMapOptions).
+    moab::ConformingMapOptions options;
+    options.apply_closed_sphere_projection = closedSphereTarget;
+    options.closed_sphere_tolerance        = areaTolerance;
+    options.relative_truncation_tolerance  = truncationTolerance;
     MB_CHK_SET_ERR( moab::materialize_hdiv_conforming_map( rawMap, incidence, multiplicity, divergenceOperator,
-                                                           divergenceTargetCellGids, closedSphereTarget,
-                                                           areaTolerance, m_mimeticEdgeMap ),
+                                                           divergenceTargetCellGids, options, m_mimeticEdgeMap ),
                     "Failed to materialize mimetic H(div)-conforming map" );
 
     m_mimeticEdgeMapGenerated = true;

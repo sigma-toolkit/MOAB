@@ -57,6 +57,7 @@ using namespace moab;
 
 void test_mimetic_convergence_study();
 void test_mimetic_convergence_study_icosahedral_dual();
+void test_mimetic_truncation_sweep();
 
 int main( int argc, char** argv )
 {
@@ -75,6 +76,7 @@ int main( int argc, char** argv )
     // `./mimetic_edge_map_convergence_test test_mimetic_convergence_study_icosahedral_dual`
     // once that advancing-front limitation is fixed, then re-enable here.
     REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
+    REGISTER_TEST( test_mimetic_truncation_sweep );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -171,13 +173,17 @@ struct LevelResult
     double rotationFluxL2Rel, rotationFluxLinf;
     double divL1Rel, divL2Rel, divLinf;
     double rotationDivLinf;
+    // Materialized-map diagnostics (see ConformingMapDiagnostics).
+    size_t nnz;
+    double maxDrop, maxReproj, maxResidual, maxCompat;
 };
 
 ErrorCode run_convergence_level( const MeshGenerator& generator,
                                  int sourceN,
                                  int targetN,
                                  double h,
-                                 LevelResult& result )
+                                 LevelResult& result,
+                                 double truncationTolerance = 0.0 )
 {
     result.sourceN = sourceN;
     result.targetN = targetN;
@@ -206,8 +212,17 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
                     "Failed to construct covering set" );
 
     TempestOnlineMap onlinemap( remapper );
-    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, /*closedSphereTarget=*/true ),
+    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, /*closedSphereTarget=*/true, "GLOBAL_ID",
+                                                          "GLOBAL_ID", truncationTolerance ),
                     "Failed to generate mimetic edge weights" );
+    {
+        const ConformingMapDiagnostics& d = onlinemap.GetMimeticEdgeMap().diagnostics;
+        result.nnz                        = onlinemap.GetMimeticEdgeMap().corrected_nonzeros;
+        result.maxDrop                    = d.max_truncation_drop;
+        result.maxReproj                  = d.max_reprojection_correction;
+        result.maxResidual                = d.max_conservation_residual;
+        result.maxCompat                  = d.max_compatibility_residual;
+    }
 
     // Opt-in diagnostic dump of the materialized map, sorted for deterministic diffing --
     // used to confirm the OpenMP-threaded column loop in materialize_hdiv_conforming_map is
@@ -464,6 +479,54 @@ void test_mimetic_convergence_study()
         const double divL2Rate    = std::log( coarse.divL2Rel / fine.divL2Rel ) / logh;
         CHECK( divL1Rate > 1.5 );
         CHECK( divL2Rate > 1.5 );
+    }
+}
+
+// Truncation sweep: for each CS level, build the lossless map (tau = 0) and the maps at a
+// few candidate tolerances, print entries/column, dropped mass, re-projection size,
+// conservation residual and the edge-flux errors, and ASSERT that the production default
+// (MIMETIC_DEFAULT_TRUNCATION_TOLERANCE) changes the edge-flux L2/Linf error by at most 1%
+// of its lossless value while conserving to round-off. This is the gate that fixes the
+// default; mbtempest --verify only prints.
+void test_mimetic_truncation_sweep()
+{
+    // Levels start at src=8: at src=4/tgt=6 the intersection leaves 18 target cells
+    // unrecovered (some source cells only 89% covered), so the divergence columns sum to
+    // up to 0.107 instead of zero and mean-centering spreads a 5e-4 per-cell offset over
+    // the whole target mesh -- a pre-existing coverage defect that the lossless map hides
+    // (it reproduces the offset everywhere) and a truncated map cannot (its support is
+    // local). maxCompat below reports that column sum so the defect is visible; at 8/10 and
+    // 16/18 coverage is complete and it is ~1e-15.
+    const int levels[3][2] = { { 8, 10 }, { 12, 14 }, { 16, 18 } };
+    const double taus[3]   = { 1.0e-7, 1.0e-6, 1.0e-5 };
+    std::cout << "\n[mimetic-truncation] src tgt tau nnz entries/col maxDrop maxReproj maxResidual maxCompat "
+                 "edgeFluxL2Rel edgeFluxLinf divL2Rel\n";
+    for( int level = 0; level < 3; ++level )
+    {
+        const int sourceN = levels[level][0], targetN = levels[level][1];
+        const double h            = M_PI / ( 2.0 * sourceN );
+        const double sourceEdges  = 2.0 * 6.0 * sourceN * sourceN;
+        LevelResult reference;  // tau = 0: the lossless reference for this level
+        CHECK_ERR( run_convergence_level( generate_cs_mesh, sourceN, targetN, h, reference, 0.0 ) );
+        std::cout << "[mimetic-truncation] " << sourceN << " " << targetN << " 0 " << reference.nnz << " "
+                  << reference.nnz / sourceEdges << " 0 0 " << reference.maxResidual << " " << reference.maxCompat
+                  << " " << reference.edgeFluxL2Rel << " " << reference.edgeFluxLinf << " " << reference.divL2Rel
+                  << "\n";
+        CHECK( reference.maxCompat <= 1.0e-12 );  // complete coverage: the premise of the gate below
+        for( int k = 0; k < 3; ++k )
+        {
+            LevelResult r;
+            CHECK_ERR( run_convergence_level( generate_cs_mesh, sourceN, targetN, h, r, taus[k] ) );
+            std::cout << "[mimetic-truncation] " << sourceN << " " << targetN << " " << taus[k] << " " << r.nnz << " "
+                      << r.nnz / sourceEdges << " " << r.maxDrop << " " << r.maxReproj << " " << r.maxResidual << " "
+                      << r.maxCompat << " " << r.edgeFluxL2Rel << " " << r.edgeFluxLinf << " " << r.divL2Rel << "\n";
+            CHECK( r.maxResidual <= 1.0e-12 );
+            if( taus[k] == MIMETIC_DEFAULT_TRUNCATION_TOLERANCE )
+            {
+                CHECK( r.edgeFluxL2Rel <= 1.01 * reference.edgeFluxL2Rel );
+                CHECK( r.edgeFluxLinf <= 1.01 * reference.edgeFluxLinf );
+            }
+        }
     }
 }
 

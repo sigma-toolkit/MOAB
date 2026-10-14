@@ -1006,7 +1006,7 @@ namespace
 struct ColumnStats
 {
     size_t entries;
-    double drop, reprojection, residual;
+    double drop, reprojection, residual, compatibility;
 };
 
 struct ColumnWorkspace
@@ -1315,8 +1315,12 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
             // Scatter g_j and b_j into the dense work vectors (zeroed again at the end).
             for( Eigen::SparseMatrix< double >::InnerIterator it( raw_col, column ); it; ++it )
                 ws.g( it.row() ) = it.value();
+            double raw_divergence_sum = 0.0;
             for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
+            {
                 ws.b( it.row() ) = it.value();
+                raw_divergence_sum += it.value();
+            }
             double centering_offset = 0.0;
             if( options.apply_closed_sphere_projection )
             {
@@ -1340,7 +1344,8 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
             }
             ws.w = ws.g - incidence.A.transpose() * ws.lambda;
 
-            ColumnStats& stats = column_stats[static_cast< size_t >( column )];
+            ColumnStats& stats  = column_stats[static_cast< size_t >( column )];
+            stats.compatibility = std::fabs( raw_divergence_sum );
             if( tau == 0.0 )
                 emit_lossless_column( incidence.A, ws.w, ws.b, static_cast< int >( column ), local, stats );
             else if( MB_SUCCESS != truncate_and_reproject_column( incidence.A, edge_cell_a, edge_cell_b, ws.w, ws.b,
@@ -1405,9 +1410,10 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     d.max_entries_per_column        = 0;
     d.min_entries_per_column        = num_source_edges > 0 ? std::numeric_limits< size_t >::max() : 0;
     d.mean_entries_per_column = d.max_truncation_drop = d.max_reprojection_correction = d.max_conservation_residual =
-        0.0;
+        d.max_compatibility_residual = 0.0;
     for( size_t j = 0; j < column_stats.size(); ++j )
     {
+        d.max_compatibility_residual = std::max( d.max_compatibility_residual, column_stats[j].compatibility );
         d.max_entries_per_column = std::max( d.max_entries_per_column, column_stats[j].entries );
         d.min_entries_per_column = std::min( d.min_entries_per_column, column_stats[j].entries );
         d.mean_entries_per_column += static_cast< double >( column_stats[j].entries );
