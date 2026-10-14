@@ -1275,6 +1275,156 @@ void test_materialized_conforming_map_rejects_invalid_truncation_tolerance()
                                                               incidence.target_cell_gids, options, out ) );
 }
 
+// Closed periodic N x N quad grid. Cell (i,j) -> row i*N+j. Horizontal edge h(i,j) sits
+// between cells (i,j) and (i,j+1 mod N) and has index i*N+j; vertical edge v(i,j) sits
+// between cells (i,j) and (i+1 mod N, j) and has index N*N + i*N+j. Each cell takes +1 on
+// its right/bottom edges and -1 on its left/top edges, so every edge has opposite signs
+// in its two cells (A^T 1 == 0 exactly).
+RowSparse torus_incidence( int N )
+{
+    std::vector< Eigen::Triplet< double > > t;
+    for( int i = 0; i < N; ++i )
+        for( int j = 0; j < N; ++j )
+        {
+            const int cell = i * N + j;
+            t.push_back( Eigen::Triplet< double >( cell, i * N + j, 1.0 ) );                              // right
+            t.push_back( Eigen::Triplet< double >( cell, i * N + ( j + N - 1 ) % N, -1.0 ) );             // left
+            t.push_back( Eigen::Triplet< double >( cell, N * N + i * N + j, 1.0 ) );                      // bottom
+            t.push_back( Eigen::Triplet< double >( cell, N * N + ( ( i + N - 1 ) % N ) * N + j, -1.0 ) );  // top
+        }
+    RowSparse A( N * N, 2 * N * N );
+    A.setFromTriplets( t.begin(), t.end() );
+    return A;
+}
+
+// Three synthetic "source edge" columns on the N=8 torus: raw flux concentrated on a few
+// edges near cells 0/1 (plus one tiny far-field entry per column) and a dipole divergence
+// on two adjacent cells, so the corrected columns have a localized core and a decaying tail.
+void build_torus_materialize_fixtures( RawUniqueEdgeMap& raw_map,
+                                       Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence )
+{
+    const int N = 8, E = 2 * N * N, C = N * N;
+    raw_map.target_edge_gids.clear();
+    raw_map.source_edge_gids.clear();
+    for( int i = 0; i < E; ++i ) raw_map.target_edge_gids.push_back( i + 1 );
+    for( int j = 0; j < 3; ++j ) raw_map.source_edge_gids.push_back( j + 1 );
+    std::vector< Eigen::Triplet< double > > g, d;
+    g.push_back( Eigen::Triplet< double >( 0, 0, 1.0 ) );
+    g.push_back( Eigen::Triplet< double >( N * N + 0, 0, 0.3 ) );
+    g.push_back( Eigen::Triplet< double >( 5 * N + 5, 0, 1.0e-6 ) );
+    g.push_back( Eigen::Triplet< double >( 1, 1, 0.7 ) );
+    g.push_back( Eigen::Triplet< double >( N * N + 1, 1, -0.3 ) );
+    g.push_back( Eigen::Triplet< double >( N * N + 6 * N + 2, 1, 2.0e-6 ) );
+    g.push_back( Eigen::Triplet< double >( 2 * N + 2, 2, 0.9 ) );
+    g.push_back( Eigen::Triplet< double >( N * N + 2 * N + 2, 2, 3.0e-6 ) );
+    d.push_back( Eigen::Triplet< double >( 0, 0, 0.4 ) );
+    d.push_back( Eigen::Triplet< double >( 1, 0, -0.4 ) );
+    d.push_back( Eigen::Triplet< double >( 1, 1, 0.2 ) );
+    d.push_back( Eigen::Triplet< double >( N + 1, 1, -0.2 ) );
+    d.push_back( Eigen::Triplet< double >( 2 * N + 2, 2, 0.5 ) );
+    d.push_back( Eigen::Triplet< double >( 2 * N + 3, 2, -0.5 ) );
+    raw_map.weights.resize( E, 3 );
+    raw_map.weights.setFromTriplets( g.begin(), g.end() );
+    divergence.resize( C, 3 );
+    divergence.setFromTriplets( d.begin(), d.end() );
+}
+
+void torus_incidence_operator( TargetIncidenceOperator& incidence, Eigen::VectorXd& multiplicity )
+{
+    const int N = 8;
+    incidence.A = torus_incidence( N );
+    incidence.target_cell_gids.clear();
+    for( int i = 0; i < N * N; ++i ) incidence.target_cell_gids.push_back( i + 1 );
+    multiplicity = Eigen::VectorXd::Constant( 2 * N * N, 2.0 );
+}
+
+void test_truncated_conforming_map_conserves_exactly_and_reports_drop()
+{
+    TargetIncidenceOperator incidence;
+    Eigen::VectorXd multiplicity;
+    torus_incidence_operator( incidence, multiplicity );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence;
+    build_torus_materialize_fixtures( raw_map, divergence );
+
+    ConformingMapOptions lossless, truncated;
+    lossless.apply_closed_sphere_projection = truncated.apply_closed_sphere_projection = true;
+    truncated.relative_truncation_tolerance                                             = 1.0e-2;
+    MaterializedConformingMap exact, approx;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence,
+                                                incidence.target_cell_gids, lossless, exact ) );
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence,
+                                                incidence.target_cell_gids, truncated, approx ) );
+
+    CHECK( approx.matrix.nonZeros() < exact.matrix.nonZeros() );
+    CHECK( approx.diagnostics.max_truncation_drop > 0.0 );
+    CHECK( approx.diagnostics.max_truncation_drop < 1.0e-1 );
+    CHECK( approx.diagnostics.max_conservation_residual <= 1.0e-12 );
+    const Eigen::MatrixXd Wc( approx.matrix ), Ad( incidence.A ), Dd( divergence );
+    const Eigen::MatrixXd residual = Ad * Wc - Dd;  // per column: A w' - b, b already sums to 0 per column
+    for( int j = 0; j < 3; ++j )
+        for( int c = 0; c < Ad.rows(); ++c ) CHECK_REAL_EQUAL( 0.0, residual( c, j ), 1.0e-12 );
+    // kept support contains every edge of every cell with b != 0
+    for( int j = 0; j < 3; ++j )
+        for( int c = 0; c < Ad.rows(); ++c )
+            if( Dd( c, j ) != 0.0 )
+                for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( incidence.A, c ); it; ++it )
+                    CHECK( approx.matrix.coeff( it.col(), j ) != 0.0 || exact.matrix.coeff( it.col(), j ) == 0.0 );
+    // truncation error is small relative to the lossless map. Measured on this exact
+    // fixture with a dense reference (N=8, tau=1e-2): 31-90 of 128 entries dropped per
+    // column, relative L2 drop 2.4%-4.3% before re-projection; 0.15 leaves margin.
+    const Eigen::MatrixXd We( exact.matrix );
+    CHECK( ( Wc - We ).norm() / We.norm() < 1.5e-1 );
+}
+
+void test_truncated_conforming_map_diagnostics_monotone_in_tau()
+{
+    TargetIncidenceOperator incidence;
+    Eigen::VectorXd multiplicity;
+    torus_incidence_operator( incidence, multiplicity );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence;
+    build_torus_materialize_fixtures( raw_map, divergence );
+    const double taus[3] = { 1.0e-3, 1.0e-2, 1.0e-1 };
+    double previous_drop = -1.0;
+    size_t previous_nnz  = static_cast< size_t >( 1 ) << 30;
+    for( int k = 0; k < 3; ++k )
+    {
+        ConformingMapOptions options;
+        options.relative_truncation_tolerance = taus[k];
+        MaterializedConformingMap out;
+        CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence,
+                                                    incidence.target_cell_gids, options, out ) );
+        CHECK( out.diagnostics.max_truncation_drop >= previous_drop );
+        CHECK( static_cast< size_t >( out.matrix.nonZeros() ) <= previous_nnz );
+        CHECK( out.diagnostics.max_conservation_residual <= 1.0e-12 );
+        previous_drop = out.diagnostics.max_truncation_drop;
+        previous_nnz  = static_cast< size_t >( out.matrix.nonZeros() );
+    }
+}
+
+void test_truncated_conforming_map_rejects_infeasible_patch()
+{
+    // apply_closed_sphere_projection = false and a divergence column that does NOT sum to
+    // zero: the kept patch's constraint sum is nonzero, so re-projection must refuse rather
+    // than silently deflate it away.
+    Core core;  // initializes MOAB's error handler so the rejection message is printed
+    TargetIncidenceOperator incidence;
+    Eigen::VectorXd multiplicity;
+    torus_incidence_operator( incidence, multiplicity );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence;
+    build_torus_materialize_fixtures( raw_map, divergence );
+    divergence.coeffRef( 0, 0 ) = 0.45;  // column 0 now sums to +0.05
+    ConformingMapOptions options;
+    options.apply_closed_sphere_projection = false;
+    options.closed_sphere_tolerance        = 1.0e-12;
+    options.relative_truncation_tolerance  = 1.0e-2;
+    MaterializedConformingMap out;
+    CHECK_EQUAL( MB_FAILURE, materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence,
+                                                              incidence.target_cell_gids, options, out ) );
+}
+
 #ifdef MOAB_HAVE_OPENMP
 void test_materialized_conforming_map_is_thread_count_independent()
 {
@@ -1843,6 +1993,9 @@ int main()
     failures += RUN_TEST( test_hdiv_conforming_projection_closed_mesh_matches_dense_minimum_norm );
     failures += RUN_TEST( test_materialized_conforming_map_options_overload_lossless_matches_legacy );
     failures += RUN_TEST( test_materialized_conforming_map_rejects_invalid_truncation_tolerance );
+    failures += RUN_TEST( test_truncated_conforming_map_conserves_exactly_and_reports_drop );
+    failures += RUN_TEST( test_truncated_conforming_map_diagnostics_monotone_in_tau );
+    failures += RUN_TEST( test_truncated_conforming_map_rejects_infeasible_patch );
 #ifdef MOAB_HAVE_OPENMP
     failures += RUN_TEST( test_materialized_conforming_map_is_thread_count_independent );
 #endif
