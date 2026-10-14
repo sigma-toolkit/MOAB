@@ -96,6 +96,7 @@ set(MOAB_LIB_SOURCES
         ReadUtil.hpp              ReadUtil.cpp
         ReaderWriterSet.cpp
         Remapping/MimeticEdgeMap.cpp
+        Remapping/MimeticSchurSolver.cpp
         ReorderTool.cpp
         ScdElementData.hpp        ScdElementData.cpp
         ScdInterface.cpp

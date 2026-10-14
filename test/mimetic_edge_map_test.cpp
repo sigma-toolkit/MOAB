@@ -1047,6 +1047,147 @@ void test_materialized_conforming_map_rejects_incompatible_operators()
                 materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
                                                  reordered_gids, false, 5.0e-13, materialized ) );
 }
+
+// ---- hand-built incidence fixtures for GraphLaplacianSolver (no geometry needed) ----
+typedef Eigen::SparseMatrix< double, Eigen::RowMajor > RowSparse;
+
+// Closed tetrahedron surface: 4 triangular cells, 6 edges, consistently oriented.
+// Vertices 0..3; edges (lowGID->highGID): e0=01 e1=02 e2=03 e3=12 e4=13 e5=23.
+// Cell traversal orders (outward CCW): c0=(0,1,2) c1=(0,3,1) c2=(0,2,3) c3=(1,3,2).
+// Sign = +1 if the cell traverses the edge low->high, -1 otherwise.
+RowSparse tetrahedron_incidence()
+{
+    std::vector< Eigen::Triplet< double > > t;
+    t.push_back( Eigen::Triplet< double >( 0, 0, 1 ) );
+    t.push_back( Eigen::Triplet< double >( 0, 3, 1 ) );
+    t.push_back( Eigen::Triplet< double >( 0, 1, -1 ) );  // c0: 0->1, 1->2, 2->0
+    t.push_back( Eigen::Triplet< double >( 1, 2, 1 ) );
+    t.push_back( Eigen::Triplet< double >( 1, 4, -1 ) );
+    t.push_back( Eigen::Triplet< double >( 1, 0, -1 ) );  // c1: 0->3, 3->1, 1->0
+    t.push_back( Eigen::Triplet< double >( 2, 1, 1 ) );
+    t.push_back( Eigen::Triplet< double >( 2, 5, 1 ) );
+    t.push_back( Eigen::Triplet< double >( 2, 2, -1 ) );  // c2: 0->2, 2->3, 3->0
+    t.push_back( Eigen::Triplet< double >( 3, 4, 1 ) );
+    t.push_back( Eigen::Triplet< double >( 3, 5, -1 ) );
+    t.push_back( Eigen::Triplet< double >( 3, 3, -1 ) );  // c3: 1->3, 3->2, 2->1
+    RowSparse A( 4, 6 );
+    A.setFromTriplets( t.begin(), t.end() );
+    return A;
+}
+
+// Open strip of two quads sharing one edge: 2 cells, 7 edges (boundary edges have one cell).
+RowSparse open_two_quad_incidence()
+{
+    std::vector< Eigen::Triplet< double > > t;
+    for( int e = 0; e < 4; ++e ) t.push_back( Eigen::Triplet< double >( 0, e, ( e % 2 ) ? -1.0 : 1.0 ) );
+    t.push_back( Eigen::Triplet< double >( 1, 3, 1 ) );  // shared edge, opposite sign to cell 0's -1
+    for( int e = 4; e < 7; ++e ) t.push_back( Eigen::Triplet< double >( 1, e, ( e % 2 ) ? 1.0 : -1.0 ) );
+    RowSparse A( 2, 7 );
+    A.setFromTriplets( t.begin(), t.end() );
+    return A;
+}
+
+// Block-diagonal: two disjoint closed tetrahedra (8 cells, 12 edges).
+RowSparse two_tetrahedra_incidence()
+{
+    RowSparse T = tetrahedron_incidence();
+    std::vector< Eigen::Triplet< double > > t;
+    for( int k = 0; k < T.outerSize(); ++k )
+        for( RowSparse::InnerIterator it( T, k ); it; ++it )
+        {
+            t.push_back( Eigen::Triplet< double >( (int)it.row(), (int)it.col(), it.value() ) );
+            t.push_back( Eigen::Triplet< double >( (int)it.row() + 4, (int)it.col() + 6, it.value() ) );
+        }
+    RowSparse A( 8, 12 );
+    A.setFromTriplets( t.begin(), t.end() );
+    return A;
+}
+
+Eigen::VectorXd minimum_norm_dense_solve( const RowSparse& A, const Eigen::VectorXd& r )
+{
+    const Eigen::MatrixXd Ad( A );
+    const Eigen::MatrixXd K = Ad * Ad.transpose();
+    return K.completeOrthogonalDecomposition().solve( r );
+}
+
+void test_graph_laplacian_solver_closed_component_matches_minimum_norm()
+{
+    const RowSparse A = tetrahedron_incidence();
+    GraphLaplacianSolver solver;
+    CHECK_ERR( solver.factorize( A ) );
+    CHECK_EQUAL( 4, (int)solver.size() );
+    CHECK_EQUAL( 1, solver.num_components() );
+    CHECK_EQUAL( 1, solver.num_singular_components() );
+    CHECK( solver.factor_nonzeros() > 0 );
+
+    Eigen::VectorXd r( 4 );
+    r << 0.3, -0.1, 0.5, -0.7;  // consistent (sums to 0)
+    Eigen::VectorXd x;
+    CHECK_ERR( solver.solve( r, x ) );
+    const Eigen::VectorXd x_ref = minimum_norm_dense_solve( A, r );
+    for( int i = 0; i < 4; ++i ) CHECK_REAL_EQUAL( x_ref( i ), x( i ), 5.0e-13 );
+
+    Eigen::VectorXd r_bad = r;
+    r_bad.array() += 0.37;  // inconsistent: COD least-squares, we deflate
+    CHECK_ERR( solver.solve( r_bad, x ) );
+    const Eigen::VectorXd x_ref_bad = minimum_norm_dense_solve( A, r_bad );
+    const Eigen::VectorXd diff      = A.transpose() * ( x - x_ref_bad );
+    for( int i = 0; i < 6; ++i ) CHECK_REAL_EQUAL( 0.0, diff( i ), 5.0e-13 );
+    for( int i = 0; i < 4; ++i ) CHECK_REAL_EQUAL( x_ref_bad( i ), x( i ), 5.0e-13 );
+}
+
+void test_graph_laplacian_solver_open_component_is_nonsingular()
+{
+    const RowSparse A = open_two_quad_incidence();
+    GraphLaplacianSolver solver;
+    CHECK_ERR( solver.factorize( A ) );
+    CHECK_EQUAL( 1, solver.num_components() );
+    CHECK_EQUAL( 0, solver.num_singular_components() );
+    Eigen::VectorXd r( 2 );
+    r << 0.25, 0.4;  // need not sum to zero on an open mesh
+    Eigen::VectorXd x;
+    CHECK_ERR( solver.solve( r, x ) );
+    const Eigen::VectorXd Kx = A * ( A.transpose() * x );
+    for( int i = 0; i < 2; ++i ) CHECK_REAL_EQUAL( r( i ), Kx( i ), 5.0e-13 );
+}
+
+void test_graph_laplacian_solver_two_components_pinned_independently()
+{
+    const RowSparse A = two_tetrahedra_incidence();
+    GraphLaplacianSolver solver;
+    CHECK_ERR( solver.factorize( A ) );
+    CHECK_EQUAL( 2, solver.num_components() );
+    CHECK_EQUAL( 2, solver.num_singular_components() );
+    CHECK_EQUAL( solver.component_of_cell()[0], solver.component_of_cell()[3] );
+    CHECK( solver.component_of_cell()[0] != solver.component_of_cell()[4] );
+
+    Eigen::VectorXd r( 8 );
+    r << 0.3, -0.1, 0.5, -0.7, 1.0, 2.0, -1.5, -1.5;
+    r( 4 ) += 0.2;  // make the second component inconsistent only
+    Eigen::VectorXd x;
+    CHECK_ERR( solver.solve( r, x ) );
+    const Eigen::VectorXd x_ref = minimum_norm_dense_solve( A, r );
+    for( int i = 0; i < 8; ++i ) CHECK_REAL_EQUAL( x_ref( i ), x( i ), 5.0e-13 );
+}
+
+void test_graph_laplacian_solver_rejects_inconsistent_orientation()
+{
+    RowSparse A = tetrahedron_incidence();
+    // Flip every sign of cell 3 -> its edges now carry equal signs with their neighbours.
+    for( RowSparse::InnerIterator it( A, 3 ); it; ++it ) it.valueRef() = -it.value();
+    GraphLaplacianSolver solver;
+    CHECK_EQUAL( MB_FAILURE, solver.factorize( A ) );
+}
+
+void test_graph_laplacian_solver_rejects_size_mismatch()
+{
+    const RowSparse A = tetrahedron_incidence();
+    GraphLaplacianSolver solver;
+    CHECK_ERR( solver.factorize( A ) );
+    Eigen::VectorXd r( 3 ), x;
+    r.setZero();
+    CHECK_EQUAL( MB_FAILURE, solver.solve( r, x ) );
+}
 #endif
 
 void check_invalid_tag_schema( Core& core,
@@ -1573,6 +1714,11 @@ int main()
     failures += RUN_TEST( test_target_divergence_operator_exact_for_identity_overlap );
     failures += RUN_TEST( test_target_divergence_operator_accumulates_across_source_cells );
     failures += RUN_TEST( test_closed_sphere_compatibility_mean_centers_divergence_residual );
+    failures += RUN_TEST( test_graph_laplacian_solver_closed_component_matches_minimum_norm );
+    failures += RUN_TEST( test_graph_laplacian_solver_open_component_is_nonsingular );
+    failures += RUN_TEST( test_graph_laplacian_solver_two_components_pinned_independently );
+    failures += RUN_TEST( test_graph_laplacian_solver_rejects_inconsistent_orientation );
+    failures += RUN_TEST( test_graph_laplacian_solver_rejects_size_mismatch );
     failures += RUN_TEST( test_hdiv_conforming_projection_enforces_divergence_constraint );
     failures += RUN_TEST( test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged );
     failures += RUN_TEST( test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric );

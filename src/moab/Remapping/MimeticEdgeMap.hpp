@@ -11,6 +11,7 @@
 #include "moab/CartVect.hpp"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
+#include <Eigen/SparseCholesky>
 #endif
 
 #ifdef MOAB_HAVE_MPI
@@ -167,6 +168,85 @@ struct TargetIncidenceOperator
 ErrorCode assemble_target_incidence_operator( Interface* mb,
                                               const EdgeDofTopology& target_topology,
                                               TargetIncidenceOperator& op );
+
+/** \brief Factorize-once solver for graph-Laplacian systems `K x = r`, `K = A A^T`,
+ * with exact nullspace handling.
+ *
+ * `A` is a cell-to-edge incidence operator (entries +-1). `K` is symmetric positive
+ * semidefinite. For every connected component C of the cell graph the solver computes
+ * `v = A^T 1_C` (integer entries) and classifies exactly:
+ *  - all |v| == 0: closed, consistently oriented component -> singular with null vector
+ *    1_C; one cell is pinned (lowest row index) and right-hand sides are deflated
+ *    (component mean removed) before the solve;
+ *  - some |v| == 1, none == 2: open component -> nonsingular, solved as is;
+ *  - any |v| == 2: inconsistently oriented neighbouring cells -> factorize() fails.
+ * The pinned/deflated solution satisfies `K x = r_deflated` on every row and differs
+ * from the minimum-norm solution only by a constant per singular component, which
+ * `solve(..., min_norm=true)` removes, so `x` equals the dense
+ * `completeOrthogonalDecomposition` result to round-off and `A^T x` is identical in
+ * either gauge. Every solve is checked against the backward-error residual bound
+ * `||K x - r_d||_inf <= 1e-10 (||K||_inf ||x||_inf + ||r_d||_inf)` and fails otherwise.
+ *
+ * `solve` is const and reentrant (Eigen's SimplicialLDLT::_solve_impl is const), so it
+ * may be called concurrently from OpenMP threads after a single `factorize`.
+ * Factorization: Eigen::SimplicialLDLT with AMD ordering (measured: ~52 nonzeros per
+ * factor row at 960K cells, 600 MB). Non-copyable. */
+class GraphLaplacianSolver
+{
+  public:
+    GraphLaplacianSolver();
+    ErrorCode factorize( const Eigen::SparseMatrix< double, Eigen::RowMajor >& A );
+    ErrorCode solve( const Eigen::VectorXd& r, Eigen::VectorXd& x, bool min_norm = true ) const;
+
+    Eigen::Index size() const
+    {
+        return size_;
+    }
+    size_t factor_nonzeros() const
+    {
+        return factor_nonzeros_;
+    }
+    int num_components() const
+    {
+        return num_components_;
+    }
+    int num_singular_components() const
+    {
+        return num_singular_components_;
+    }
+    double factorization_seconds() const
+    {
+        return factorization_seconds_;
+    }
+    /** Component id (0-based, in order of first appearance by row) of every cell. */
+    const std::vector< int >& component_of_cell() const
+    {
+        return component_of_cell_;
+    }
+    /** 1 if the component has the constant null vector, 0 otherwise. */
+    const std::vector< int >& component_is_singular() const
+    {
+        return component_is_singular_;
+    }
+
+  private:
+    GraphLaplacianSolver( const GraphLaplacianSolver& );
+    GraphLaplacianSolver& operator=( const GraphLaplacianSolver& );
+
+    Eigen::SparseMatrix< double > K_;  // unpinned, ColMajor, for the residual check
+    Eigen::SimplicialLDLT< Eigen::SparseMatrix< double >, Eigen::Lower, Eigen::AMDOrdering< int > > ldlt_;
+    std::vector< int > component_of_cell_;
+    std::vector< int > component_is_singular_;
+    std::vector< int > component_size_;
+    std::vector< int > pinned_cell_;
+    Eigen::Index size_;
+    size_t factor_nonzeros_;
+    int num_components_;
+    int num_singular_components_;
+    double factorization_seconds_;
+    double K_inf_norm_;
+    bool factorized_;
+};
 
 /** Diagonal edge-multiplicity metric M: M[edge] is the number of target
  * cells incident to that unique edge (1 for a boundary edge, 2 for an
