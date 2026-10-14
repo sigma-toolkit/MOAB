@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #ifdef MOAB_HAVE_EIGEN3
@@ -1953,9 +1954,38 @@ void test_edge_splits_public_identity_workflow()
 
 }  // namespace
 
+// Regression for the edge-recovery-fraction check in Intx2MeshEdges::EdgeSplits. The
+// fraction is (sum of sub-arc lengths) / (arc length) and is compared to 1 at 5e-12. With
+// acos(u . v) the sub-arc lengths carry an absolute error of ~eps / theta, which at CS 104
+// -> CS 128 (edge ~9e-3, shortest sub-arc ~7e-4) produced deviations up to 5.3e-11 on
+// 50,343 of 196,608 complete chains and aborted the production-scale map.
+void test_angle_robust_is_accurate_for_short_arcs()
+{
+    const double eps = std::numeric_limits< double >::epsilon();
+    const double thetas[] = { 1.0e-9, 1.0e-7, 7.0e-4, 1.0e-2, 0.5, 2.0, M_PI - 1.0e-7 };
+    for( size_t i = 0; i < sizeof( thetas ) / sizeof( thetas[0] ); ++i )
+    {
+        const double theta = thetas[i];
+        const CartVect u( 1.0, 0.0, 0.0 );
+        const CartVect v( std::cos( theta ), std::sin( theta ), 0.0 );
+        const double measured = angle_robust( u, v );
+        CHECK( std::abs( measured - theta ) <= 8.0 * eps * theta );
+    }
+
+    // The production failure mode: a 9e-3 arc split at 7e-4 must have sub-arcs summing to
+    // the full arc far inside the 5e-12 recovery tolerance.
+    const double phi0 = 0.82, L1 = 7.0e-4, L = 9.0e-3;
+    const CartVect v0( std::cos( phi0 ), std::sin( phi0 ), 0.0 );
+    const CartVect vm( std::cos( phi0 + L1 ), std::sin( phi0 + L1 ), 0.0 );
+    const CartVect v1( std::cos( phi0 + L ), std::sin( phi0 + L ), 0.0 );
+    const double fraction = ( angle_robust( v0, vm ) + angle_robust( vm, v1 ) ) / angle_robust( v0, v1 );
+    CHECK( std::abs( fraction - 1.0 ) <= 1.0e-14 );
+}
+
 int main()
 {
     int failures = 0;
+    failures += RUN_TEST( test_angle_robust_is_accurate_for_short_arcs );
     failures += RUN_TEST( test_deterministic_topology_and_incidence );
     failures += RUN_TEST( test_topology_rejects_invalid_ids_and_connectivity );
     failures += RUN_TEST( test_topology_rejects_wrong_type_edge_id_tag );
