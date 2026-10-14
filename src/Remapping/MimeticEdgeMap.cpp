@@ -790,8 +790,9 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
             double xyz[6];
             const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
             MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, xyz ), "Failed to get segment coordinates for coverage" );
-            const CartVect a( xyz ), b( xyz + 3 );
-            recovered_length += std::acos( std::max( -1.0, std::min( 1.0, ( a % b ) / ( a.length() * b.length() ) ) ) );
+            // angle_robust (Kahan) rather than acos: acos loses eps/theta on short sub-arcs,
+            // which exceeds the absolute tolerance below on non-nested production meshes.
+            recovered_length += angle_robust( CartVect( xyz ), CartVect( xyz + 3 ) );
         }
         const EntityHandle* target_conn = NULL;
         int target_count                = 0;
@@ -800,8 +801,7 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
         if( target_count != 2 ) MB_CHK_SET_ERR( MB_FAILURE, "Target edge does not have two endpoints" );
         double xyz[6];
         MB_CHK_SET_ERR( mb->get_coords( target_conn, 2, xyz ), "Failed to get target-edge coordinates for coverage" );
-        const CartVect a( xyz ), b( xyz + 3 );
-        const double target_length = std::acos( std::max( -1.0, std::min( 1.0, ( a % b ) / ( a.length() * b.length() ) ) ) );
+        const double target_length = angle_robust( CartVect( xyz ), CartVect( xyz + 3 ) );
         if( std::abs( recovered_length - target_length ) > tolerance * std::max( 1.0, target_length ) )
             MB_CHK_SET_ERR( MB_FAILURE, "Recovered target-edge segment length is incomplete" );
         covered.insert( record.target_edge );
