@@ -1245,21 +1245,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
     const std::vector< int > masksA( nA, 1 ), masksB( nB, 1 );
     const std::vector< double > fracA( nA, 1.0 ), fracB( nB, 1.0 );
 
-    // ---- sparse triplets directly from the materialized conforming map ----
-    const int nS = static_cast< int >( m_mimeticEdgeMap.matrix.nonZeros() );
-    std::vector< int > vecRow( nS ), vecCol( nS );
-    std::vector< double > vecS( nS );
-    {
-        int offset = 0;
-        for( Eigen::Index row = 0; row < m_mimeticEdgeMap.matrix.rows(); ++row )
-            for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( m_mimeticEdgeMap.matrix, row ); it;
-                 ++it, ++offset )
-            {
-                vecRow[offset] = 1 + static_cast< int >( it.row() );
-                vecCol[offset] = 1 + static_cast< int >( it.col() );
-                vecS[offset]   = it.value();
-            }
-    }
+    // ---- sparse entries are streamed straight from the materialized map (see below);
+    //      no full-size row/col/S copies are made ----
+    const size_t nS = static_cast< size_t >( m_mimeticEdgeMap.matrix.nonZeros() );
 
     // ---- write the file through the MBNcDispatch layer ----
     const int mapFormat = NCFMT_CLASSIC;
@@ -1284,6 +1272,21 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
                   "dof_association_a" );
         ERR_MBNC( mbnc_put_att_text( ncid, NC_GLOBAL, "dof_association_b", edgeAssoc.size(), edgeAssoc.c_str() ),
                   "dof_association_b" );
+    }
+    // ---- provenance of the truncation / conservation properties of this map ----
+    {
+        const moab::ConformingMapDiagnostics& d = m_mimeticEdgeMap.diagnostics;
+        const double dvals[5]  = { d.relative_truncation_tolerance, d.max_truncation_drop,
+                                   d.max_reprojection_correction, d.max_conservation_residual,
+                                   d.max_compatibility_residual };
+        const char* dnames[5]  = { "mimetic_truncation_tolerance", "mimetic_max_truncation_drop",
+                                   "mimetic_max_reprojection_correction", "mimetic_max_conservation_residual",
+                                   "mimetic_max_compatibility_residual" };
+        for( int k = 0; k < 5; ++k )
+            ERR_MBNC( mbnc_put_att_double( ncid, NC_GLOBAL, dnames[k], NC_DOUBLE, 1, &dvals[k] ), dnames[k] );
+        const int entriesMax = static_cast< int >( d.max_entries_per_column );
+        ERR_MBNC( mbnc_put_att_int( ncid, NC_GLOBAL, "mimetic_entries_per_column_max", NC_INT, 1, &entriesMax ),
+                  "mimetic_entries_per_column_max" );
     }
 
     // ---- dimensions ----
@@ -1363,9 +1366,40 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
     ERR_MBNC( mbnc_put_vara_double( ncid, vAreaB, &sB, &cB, nB ? &area_b[0] : NULL ), "put area_b" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vFracA, &sA, &cA, nA ? (double*)&fracA[0] : NULL ), "put frac_a" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vFracB, &sB, &cB, nB ? (double*)&fracB[0] : NULL ), "put frac_b" );
-    ERR_MBNC( mbnc_put_vara_int( ncid, vRow, &sS, &cS, nS ? &vecRow[0] : NULL ), "put row" );
-    ERR_MBNC( mbnc_put_vara_int( ncid, vCol, &sS, &cS, nS ? &vecCol[0] : NULL ), "put col" );
-    ERR_MBNC( mbnc_put_vara_double( ncid, vS, &sS, &cS, nS ? &vecS[0] : NULL ), "put S" );
+    {
+        // Stream row/col/S in fixed-size chunks (4M entries = 64 MB of buffers) so the
+        // writer never holds three full-size copies of the map.
+        const size_t chunk = static_cast< size_t >( 1 ) << 22;
+        std::vector< int > rowBuf, colBuf;
+        std::vector< double > sBuf;
+        rowBuf.reserve( chunk );
+        colBuf.reserve( chunk );
+        sBuf.reserve( chunk );
+        size_t written = 0;
+        auto flush     = [&]() {
+            if( rowBuf.empty() ) return;
+            size_t start = written, count = rowBuf.size();
+            ERR_MBNC( mbnc_put_vara_int( ncid, vRow, &start, &count, &rowBuf[0] ), "put row chunk" );
+            ERR_MBNC( mbnc_put_vara_int( ncid, vCol, &start, &count, &colBuf[0] ), "put col chunk" );
+            ERR_MBNC( mbnc_put_vara_double( ncid, vS, &start, &count, &sBuf[0] ), "put S chunk" );
+            written += count;
+            rowBuf.clear();
+            colBuf.clear();
+            sBuf.clear();
+        };
+        for( Eigen::Index row = 0; row < m_mimeticEdgeMap.matrix.rows(); ++row )
+            for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( m_mimeticEdgeMap.matrix, row ); it;
+                 ++it )
+            {
+                rowBuf.push_back( 1 + static_cast< int >( it.row() ) );
+                colBuf.push_back( 1 + static_cast< int >( it.col() ) );
+                sBuf.push_back( it.value() );
+                if( rowBuf.size() == chunk ) flush();
+            }
+        flush();
+        if( written != nS )
+            MB_CHK_SET_ERR( moab::MB_FAILURE, "Wrote " << written << " edge map entries, expected " << nS );
+    }
     {
         size_t s2A[2] = { 0, 0 }, c2A[2] = { nA, 2 };
         ERR_MBNC( mbnc_put_vara_double( ncid, vYVA, s2A, c2A, nA ? &yv_a[0] : NULL ), "put yv_a" );

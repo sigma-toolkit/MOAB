@@ -155,6 +155,8 @@ class ToolContext
     bool print_diagnostics{ false };          ///< Print detailed diagnostic information
     bool skip_intersection{ false };          ///< Skip intersection computation (for debugging)
     double boxeps{ 1e-7 };                    ///< Epsilon for bounding box checks
+    double mimeticTruncation{ moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE };  ///< relative truncation of the
+                                                                             ///< mimetic conforming map (0 = lossless)
     double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     double sliverArea{ moab::Intx2Mesh::DEFAULT_SLIVER_AREA_TOL };  ///< Drop intersection cells below this area
     double vertexCollapse{ moab::Intx2Mesh::DEFAULT_VERTEX_COLLAPSE_TOL };  ///< Collapse vertices closer than this
@@ -410,6 +412,12 @@ class ToolContext
         opts.addOpt< double >( "vertex_collapse",
                                "Collapse intersection vertices closer together than this distance (default=1e-12)",
                                &vertexCollapse );
+
+        opts.addOpt< double >( "mimetic_truncation",
+                               "Relative per-column truncation tolerance for the mimetic edge map: entries below "
+                               "tol*max|column| are dropped and the rest re-projected onto the exact divergence "
+                               "constraint (0 = lossless, dense; default=1e-5)",
+                               &mimeticTruncation );
 
         opts.addOpt< int >(
             "limiter",
@@ -1828,8 +1836,22 @@ int main( int argc, char* argv[] )
             if( isMimeticMethod )
             {
                 MB_CHK_SET_ERR( weightMap->GenerateMimeticEdgeWeights( 5.0e-12, true, runCtx->doftag_names[0],
-                                                                       runCtx->doftag_names[1] ),
+                                                                       runCtx->doftag_names[1],
+                                                                       runCtx->mimeticTruncation ),
                                 "Failed to generate mimetic edge-flux weights" );
+                const moab::MaterializedConformingMap& map     = weightMap->GetMimeticEdgeMap();
+                const moab::ConformingMapDiagnostics& d        = map.diagnostics;
+                std::cout << "[mimetic] truncation tol " << d.relative_truncation_tolerance
+                          << ", entries/column min/mean/max " << d.min_entries_per_column << "/"
+                          << d.mean_entries_per_column << "/" << d.max_entries_per_column << ", nnz "
+                          << map.corrected_nonzeros << " (" << map.matrix.rows() << " x " << map.matrix.cols()
+                          << ")\n[mimetic] max truncation drop " << d.max_truncation_drop << ", max re-projection "
+                          << d.max_reprojection_correction << ", max conservation residual "
+                          << d.max_conservation_residual << ", max compatibility residual "
+                          << d.max_compatibility_residual << "\n[mimetic] Schur factor nnz " << d.schur_factor_nonzeros
+                          << " (" << d.schur_components << " components, " << d.schur_singular_components
+                          << " singular), factorize " << d.factorization_seconds << " s, correction "
+                          << d.correction_seconds << " s\n";
             }
             else
             {
