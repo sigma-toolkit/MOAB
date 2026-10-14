@@ -355,6 +355,12 @@ struct ConformingMapDiagnostics
     double max_truncation_drop;          ///< max over columns of ||w - w~|| / ||w||
     double max_reprojection_correction;  ///< max over columns of ||w' - w~|| / ||w||
     double max_conservation_residual;    ///< max over columns and cells of |(A w')_c - b_c|
+    /** max over columns of |sum_c b_c| BEFORE any mean-centering: the closed-sphere
+     * compatibility residual. On a fully covered closed target mesh this is round-off;
+     * a large value means the overlap mesh does not cover every source cell (the
+     * divergence of that source edge is then only partially accounted for, and
+     * mean-centering spreads the deficit over every target cell). */
+    double max_compatibility_residual;
     size_t schur_factor_nonzeros;
     int schur_components;
     int schur_singular_components;
@@ -363,7 +369,8 @@ struct ConformingMapDiagnostics
     ConformingMapDiagnostics()
         : relative_truncation_tolerance( 0.0 ), max_entries_per_column( 0 ), min_entries_per_column( 0 ),
           mean_entries_per_column( 0.0 ), max_truncation_drop( 0.0 ), max_reprojection_correction( 0.0 ),
-          max_conservation_residual( 0.0 ), schur_factor_nonzeros( 0 ), schur_components( 0 ),
+          max_conservation_residual( 0.0 ), max_compatibility_residual( 0.0 ), schur_factor_nonzeros( 0 ),
+          schur_components( 0 ),
           schur_singular_components( 0 ), factorization_seconds( 0.0 ), correction_seconds( 0.0 )
     {
     }
