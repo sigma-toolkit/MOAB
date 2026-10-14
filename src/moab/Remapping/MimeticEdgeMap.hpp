@@ -315,13 +315,66 @@ ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incid
                                             const Eigen::VectorXd& divergence_rhs,
                                             ConformingProjectionResult& result );
 
+/** Default relative truncation tolerance for the production entry points
+ * (TempestOnlineMap::GenerateMimeticEdgeWeights, mbtempest). The library core
+ * `materialize_hdiv_conforming_map`'s legacy signature stays lossless (0). The
+ * value is fixed by the measured sweep in the convergence test
+ * (test_mimetic_truncation_sweep): the largest tolerance whose edge-flux error
+ * stays within 1% of the lossless map at every tested resolution. */
+const double MIMETIC_DEFAULT_TRUNCATION_TOLERANCE = 1.0e-5;
+
+/** Options for `materialize_hdiv_conforming_map`. */
+struct ConformingMapOptions
+{
+    /** Mean-center every column's divergence right-hand side first
+     * (enforce_closed_sphere_compatibility); only for closed target meshes. */
+    bool apply_closed_sphere_projection;
+    /** Tolerance for the closed-sphere compatibility residual and for the
+     * per-patch feasibility check of the truncation re-projection. */
+    double closed_sphere_tolerance;
+    /** Relative per-column truncation `tau` in [0, 1): entries with
+     * |w| < tau * max|w| are dropped, then the kept entries are re-projected
+     * onto the exact divergence constraint (see the options overload). 0 =
+     * lossless (every exact-nonzero entry kept, no re-projection). */
+    double relative_truncation_tolerance;
+    ConformingMapOptions()
+        : apply_closed_sphere_projection( true ), closed_sphere_tolerance( 5.0e-12 ),
+          relative_truncation_tolerance( 0.0 )
+    {
+    }
+};
+
+/** Diagnostics filled by `materialize_hdiv_conforming_map`. Relative norms are
+ * L2 and relative to the untruncated corrected column `w`. */
+struct ConformingMapDiagnostics
+{
+    double relative_truncation_tolerance;
+    size_t max_entries_per_column;
+    size_t min_entries_per_column;
+    double mean_entries_per_column;
+    double max_truncation_drop;          ///< max over columns of ||w - w~|| / ||w||
+    double max_reprojection_correction;  ///< max over columns of ||w' - w~|| / ||w||
+    double max_conservation_residual;    ///< max over columns and cells of |(A w')_c - b_c|
+    size_t schur_factor_nonzeros;
+    int schur_components;
+    int schur_singular_components;
+    double factorization_seconds;
+    double correction_seconds;
+    ConformingMapDiagnostics()
+        : relative_truncation_tolerance( 0.0 ), max_entries_per_column( 0 ), min_entries_per_column( 0 ),
+          mean_entries_per_column( 0.0 ), max_truncation_drop( 0.0 ), max_reprojection_correction( 0.0 ),
+          max_conservation_residual( 0.0 ), schur_factor_nonzeros( 0 ), schur_components( 0 ),
+          schur_singular_components( 0 ), factorization_seconds( 0.0 ), correction_seconds( 0.0 )
+    {
+    }
+};
+
 /** Result of materializing the full H(div)-conforming map `W_c` by solving
  * `solve_hdiv_conforming_projection` once per unit source-edge column.
  * Diagnostic fields describe how much denser the conforming map became
- * relative to the raw map and how much it cost to build; coefficient
- * dropping/thresholding is intentionally not performed (`matrix` only omits
- * exact-zero entries), keeping this a lossless materialization until an
- * explicit approximation option is designed. */
+ * relative to the raw map and how much it cost to build. Coefficient dropping
+ * is controlled by `ConformingMapOptions::relative_truncation_tolerance`
+ * (0 = lossless: `matrix` only omits exact-zero entries). */
 struct MaterializedConformingMap
 {
     Eigen::SparseMatrix< double, Eigen::RowMajor > matrix;
@@ -332,6 +385,7 @@ struct MaterializedConformingMap
     double fill_ratio;
     double estimated_bytes;
     double assembly_seconds;
+    ConformingMapDiagnostics diagnostics;
 };
 
 /** Materialize `W_c` by solving `solve_hdiv_conforming_projection` once for
@@ -351,6 +405,28 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
                                            const std::vector< int >& divergence_target_cell_gids,
                                            bool apply_closed_sphere_projection,
                                            double closed_sphere_tolerance,
+                                           MaterializedConformingMap& materialized );
+
+/** Options overload of `materialize_hdiv_conforming_map` (the signature above is
+ * a lossless wrapper of this one). Everything stays sparse: the Schur
+ * complement `A A^T` is factorized once by `GraphLaplacianSolver`, and each
+ * source-edge column `j` is corrected as `w = g_j - A^T lambda` with
+ * `A A^T lambda = A g_j - b_j`. With `relative_truncation_tolerance = tau > 0`,
+ * entries with `|w| < tau * max|w|` are dropped -- except that every edge of
+ * every target cell with a stored divergence entry is always kept -- and the
+ * kept entries are re-projected onto the exact per-cell divergence constraint
+ * (a minimal-change correction solved on the kept patch with the same
+ * nullspace-aware solver), so `A w' = b_j` holds to round-off on every cell.
+ * The column loop is OpenMP-parallel and bit-for-bit independent of the thread
+ * count. Fails if a lossless map would exceed the 32-bit index limit, if a
+ * truncated patch cannot conserve (its divergence sum is not zero within
+ * `closed_sphere_tolerance`), or if any solve fails its residual guard. */
+ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
+                                           const TargetIncidenceOperator& incidence,
+                                           const Eigen::VectorXd& edge_multiplicity,
+                                           const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                           const std::vector< int >& divergence_target_cell_gids,
+                                           const ConformingMapOptions& options,
                                            MaterializedConformingMap& materialized );
 
 #ifdef MOAB_HAVE_MPI
