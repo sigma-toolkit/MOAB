@@ -120,14 +120,23 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
                                              const EdgeDofTopology& source_topology,
                                              SphericalP0Reconstruction& reconstruction );
 
-/** Re-integrate directed per-edge cell fluxes from unique-edge DOF values.
- * `unique_source_fluxes` must be the full global source-edge vector (size
- * `global_column_count`); the cell's own columns are gathered through
- * `global_columns`. Any other size is an error (a local-sized vector is never
- * inferred, because the two layouts coincide in size for single-cell meshes). */
+/** Re-integrate directed per-edge cell fluxes from the GLOBAL unique-edge DOF vector.
+ * `unique_source_fluxes` must have size `global_column_count`; the cell's own columns
+ * are gathered through `global_columns`. The layout is fixed by this function's name,
+ * never inferred from the vector size: a caller holding only this cell's columns must
+ * use `reintegrate_spherical_p0_local_fluxes` (the two sizes coincide on single-cell
+ * meshes, where a size-based guess would silently reorder the fluxes). */
 ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
                                            const std::vector< double >& unique_source_fluxes,
                                            std::vector< double >& directed_cell_fluxes );
+
+/** Re-integrate directed per-edge cell fluxes from this cell's LOCAL columns only.
+ * `local_column_fluxes` must have exactly `coefficients.cols()` entries, in
+ * `source_edge_gids` order (i.e. `local_column_fluxes[k]` is the flux of global column
+ * `global_columns[k]`). Any other size is an error. */
+ErrorCode reintegrate_spherical_p0_local_fluxes( const SphericalP0Reconstruction& reconstruction,
+                                                 const std::vector< double >& local_column_fluxes,
+                                                 std::vector< double >& directed_cell_fluxes );
 
 /** Linear functional giving the directed flux through a spherical segment as a
  * row over the GLOBAL source-edge column space (size `global_column_count`;
