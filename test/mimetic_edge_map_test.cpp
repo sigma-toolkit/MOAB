@@ -7,10 +7,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 #ifdef MOAB_HAVE_EIGEN3
 #include <Eigen/Dense>
+#endif
+#ifdef MOAB_HAVE_OPENMP
+#include <omp.h>
 #endif
 
 using namespace moab;
@@ -1210,6 +1214,101 @@ void test_hdiv_conforming_projection_closed_mesh_matches_dense_minimum_norm()
     for( int i = 0; i < 6; ++i ) CHECK_REAL_EQUAL( w_ref( i ), result.unique_edge_fluxes( i ), 5.0e-13 );
     CHECK_REAL_EQUAL( 0.0, result.max_divergence_residual, 5.0e-13 );
 }
+
+void test_materialized_conforming_map_options_overload_lossless_matches_legacy()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+
+    MaterializedConformingMap legacy, with_options;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, false, 5.0e-13, legacy ) );
+    ConformingMapOptions options;
+    options.apply_closed_sphere_projection = false;
+    options.closed_sphere_tolerance        = 5.0e-13;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, options, with_options ) );
+    const Eigen::MatrixXd a( legacy.matrix ), b( with_options.matrix );
+    CHECK_EQUAL( (int)a.rows(), (int)b.rows() );
+    for( int i = 0; i < a.rows(); ++i )
+        for( int j = 0; j < a.cols(); ++j ) CHECK_REAL_EQUAL( a( i, j ), b( i, j ), 5.0e-13 );
+    CHECK_REAL_EQUAL( 0.0, with_options.diagnostics.relative_truncation_tolerance, 0.0 );
+    CHECK_REAL_EQUAL( 0.0, with_options.diagnostics.max_truncation_drop, 0.0 );
+    CHECK_REAL_EQUAL( 0.0, with_options.diagnostics.max_reprojection_correction, 0.0 );
+    CHECK( with_options.diagnostics.max_conservation_residual <= 5.0e-13 );
+    CHECK( with_options.diagnostics.schur_factor_nonzeros > 0 );
+    CHECK_EQUAL( 1, with_options.diagnostics.schur_components );
+    CHECK( with_options.diagnostics.max_entries_per_column >= with_options.diagnostics.min_entries_per_column );
+}
+
+void test_materialized_conforming_map_rejects_invalid_truncation_tolerance()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+    MaterializedConformingMap out;
+    ConformingMapOptions options;
+    options.relative_truncation_tolerance = -1.0e-3;
+    CHECK_EQUAL( MB_FAILURE, materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                              incidence.target_cell_gids, options, out ) );
+    options.relative_truncation_tolerance = 1.0;
+    CHECK_EQUAL( MB_FAILURE, materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                              incidence.target_cell_gids, options, out ) );
+}
+
+#ifdef MOAB_HAVE_OPENMP
+void test_materialized_conforming_map_is_thread_count_independent()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+    ConformingMapOptions options;
+    options.apply_closed_sphere_projection = false;
+    options.closed_sphere_tolerance        = 5.0e-13;
+    const int saved = omp_get_max_threads();
+    MaterializedConformingMap one, four;
+    omp_set_num_threads( 1 );
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, options, one ) );
+    omp_set_num_threads( 4 );
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, options, four ) );
+    omp_set_num_threads( saved );
+    CHECK_EQUAL( (int)one.matrix.nonZeros(), (int)four.matrix.nonZeros() );
+    CHECK( 0 == std::memcmp( one.matrix.valuePtr(), four.matrix.valuePtr(),
+                             sizeof( double ) * static_cast< size_t >( one.matrix.nonZeros() ) ) );
+    CHECK( 0 == std::memcmp( one.matrix.innerIndexPtr(), four.matrix.innerIndexPtr(),
+                             sizeof( int ) * static_cast< size_t >( one.matrix.nonZeros() ) ) );
+}
+#endif
 #endif
 
 void check_invalid_tag_schema( Core& core,
@@ -1742,6 +1841,11 @@ int main()
     failures += RUN_TEST( test_graph_laplacian_solver_rejects_inconsistent_orientation );
     failures += RUN_TEST( test_graph_laplacian_solver_rejects_size_mismatch );
     failures += RUN_TEST( test_hdiv_conforming_projection_closed_mesh_matches_dense_minimum_norm );
+    failures += RUN_TEST( test_materialized_conforming_map_options_overload_lossless_matches_legacy );
+    failures += RUN_TEST( test_materialized_conforming_map_rejects_invalid_truncation_tolerance );
+#ifdef MOAB_HAVE_OPENMP
+    failures += RUN_TEST( test_materialized_conforming_map_is_thread_count_independent );
+#endif
     failures += RUN_TEST( test_hdiv_conforming_projection_enforces_divergence_constraint );
     failures += RUN_TEST( test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged );
     failures += RUN_TEST( test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric );

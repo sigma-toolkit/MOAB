@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <map>
 #include <set>
 #include <utility>
@@ -992,39 +993,115 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     for( Eigen::Index i = 0; i < edge_multiplicity.size(); ++i )
         if( edge_multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity must be strictly positive" );
 
+    ConformingMapOptions options;
+    options.apply_closed_sphere_projection = apply_closed_sphere_projection;
+    options.closed_sphere_tolerance        = closed_sphere_tolerance;
+    options.relative_truncation_tolerance  = 0.0;
+    return materialize_hdiv_conforming_map( raw_map, incidence, edge_multiplicity, divergence_operator,
+                                            divergence_target_cell_gids, options, materialized );
+}
+
+namespace
+{
+struct ColumnStats
+{
+    size_t entries;
+    double drop, reprojection, residual;
+};
+
+struct ColumnWorkspace
+{
+    Eigen::VectorXd g, b, r, lambda, w;
+    ColumnWorkspace( Eigen::Index num_cells, Eigen::Index num_edges )
+        : g( Eigen::VectorXd::Zero( num_edges ) ), b( Eigen::VectorXd::Zero( num_cells ) ), r( num_cells ),
+          lambda( num_cells ), w( num_edges )
+    {
+    }
+};
+
+// Lossless emission (tau == 0): every exact-nonzero entry of w, residual over all cells.
+void emit_lossless_column( const Eigen::SparseMatrix< double, Eigen::RowMajor >& A,
+                           const Eigen::VectorXd& w,
+                           const Eigen::VectorXd& b,
+                           int column,
+                           std::vector< Eigen::Triplet< double > >& out,
+                           ColumnStats& stats )
+{
+    stats.entries = 0;
+    stats.drop = stats.reprojection = 0.0;
+    for( Eigen::Index row = 0; row < w.size(); ++row )
+    {
+        if( w( row ) == 0.0 ) continue;
+        out.push_back( Eigen::Triplet< double >( static_cast< int >( row ), column, w( row ) ) );
+        ++stats.entries;
+    }
+    stats.residual = ( A.rows() > 0 ) ? ( A * w - b ).cwiseAbs().maxCoeff() : 0.0;
+}
+}  // namespace
+
+ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
+                                           const TargetIncidenceOperator& incidence,
+                                           const Eigen::VectorXd& edge_multiplicity,
+                                           const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                           const std::vector< int >& divergence_target_cell_gids,
+                                           const ConformingMapOptions& options,
+                                           MaterializedConformingMap& materialized )
+{
+    if( raw_map.weights.rows() != incidence.A.cols() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Raw map row count does not match the incidence operator's edge count" );
+    if( raw_map.weights.cols() != divergence_operator.cols() )
+        MB_CHK_SET_ERR( MB_FAILURE,
+                        "Raw map column count does not match the divergence operator's source-edge count" );
+    if( divergence_operator.rows() != incidence.A.rows() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Divergence operator row count does not match the incidence operator's cell count" );
+    if( divergence_target_cell_gids != incidence.target_cell_gids )
+        MB_CHK_SET_ERR( MB_FAILURE,
+                        "Divergence operator's target cell ordering does not match the incidence operator's" );
+    if( edge_multiplicity.size() != incidence.A.cols() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity size does not match the incidence operator's edge count" );
+    for( Eigen::Index i = 0; i < edge_multiplicity.size(); ++i )
+        if( edge_multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity must be strictly positive" );
+    const double tau = options.relative_truncation_tolerance;
+    if( !( tau >= 0.0 ) || tau >= 1.0 )
+        MB_CHK_SET_ERR( MB_FAILURE, "relative_truncation_tolerance must satisfy 0 <= tau < 1, got " << tau );
+
     const std::chrono::steady_clock::time_point start_time = std::chrono::steady_clock::now();
 
     const Eigen::Index num_target_edges = raw_map.weights.rows();
     const Eigen::Index num_source_edges = raw_map.weights.cols();
+    const Eigen::Index num_cells        = incidence.A.rows();
     const size_t raw_nonzeros           = static_cast< size_t >( raw_map.weights.nonZeros() );
 
-    const Eigen::MatrixXd dense_raw( raw_map.weights );
-    const Eigen::MatrixXd dense_divergence( divergence_operator );
+    if( tau == 0.0 && static_cast< double >( num_target_edges ) * static_cast< double >( num_source_edges ) >
+                          static_cast< double >( std::numeric_limits< int >::max() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Lossless (tau = 0) conforming map would hold "
+                                        << num_target_edges << " x " << num_source_edges
+                                        << " entries (the Schur correction fills every column), beyond the 32-bit "
+                                           "index limit; set ConformingMapOptions::relative_truncation_tolerance > 0" );
 
-    // The incidence operator and the Schur complement built from it (and that complement's
-    // factorization) are invariant across every source-edge column -- solve_hdiv_conforming_
-    // projection used to rebuild and re-factorize all of this from scratch on every call.
-    // Hoisting it out here turns the dominant cost from O(num_source_edges *
-    // num_target_cells^3) into a one-time O(num_target_cells^3) factorization plus an
-    // O(num_target_cells^2) solve per column.
+    // ColMajor copies for O(nnz) column extraction; the RowMajor originals stay untouched.
+    const Eigen::SparseMatrix< double > raw_col( raw_map.weights );
+    const Eigen::SparseMatrix< double > div_col( divergence_operator );
+
+    // The incidence operator and the Schur complement built from it are invariant across
+    // every source-edge column, so A*A^T is factorized exactly once (sparse LDLT with
+    // per-component nullspace handling) and only the right-hand side varies per column.
     //
     // edge_multiplicity is validated above but deliberately NOT used to scale this solve;
     // see solve_hdiv_conforming_projection's comment for why (this module's raw map already
     // produces one value per unique edge, so there is nothing left for a 1/multiplicity
     // average to do -- applying it anyway silently halves an already-correct raw flux on
     // every closed-sphere interior edge).
-    const Eigen::MatrixXd A( incidence.A );
-    const Eigen::MatrixXd At = A.transpose();
-    const Eigen::MatrixXd schur = A * At;
-    const Eigen::CompleteOrthogonalDecomposition< Eigen::MatrixXd > schur_factorization( schur );
+    GraphLaplacianSolver schur;
+    MB_CHK_SET_ERR( schur.factorize( incidence.A ), "Failed to factorize the Schur complement A*A^T" );
+    const double factorization_seconds = schur.factorization_seconds();
 
-    // Every column below is independent given the shared, already-factorized
-    // schur_factorization above (only the right-hand side varies), so the loop is split
-    // across threads with each thread writing to its own triplet buffer -- no locking, no
-    // shared mutable state, and the merged result is bit-for-bit identical to a single
-    // thread running the whole loop, since each column's arithmetic is unchanged and only
-    // which thread performs it differs. The omp pragmas below are harmless no-ops (ordinary
-    // serial loop) when built without OpenMP.
+    // Every column below is independent given the shared factorization (only the
+    // right-hand side varies), so the loop is split across threads with each thread writing
+    // to its own triplet buffer -- no locking, no shared mutable state, and the merged
+    // result is bit-for-bit identical to a single thread running the whole loop, since each
+    // column's arithmetic is unchanged and only which thread performs it differs. The omp
+    // pragmas below are harmless no-ops (ordinary serial loop) when built without OpenMP.
     const int saved_eigen_threads = Eigen::nbThreads();
     Eigen::setNbThreads( 1 );  // avoid oversubscription/nondeterminism from nesting Eigen's
                                // own internal parallelism inside our explicit thread split
@@ -1034,7 +1111,9 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     const int num_threads = 1;
 #endif
     std::vector< std::vector< Eigen::Triplet< double > > > thread_triplets( static_cast< size_t >( num_threads ) );
+    std::vector< ColumnStats > column_stats( static_cast< size_t >( num_source_edges ) );
     std::atomic< bool > had_error{ false };
+    std::atomic< long long > first_bad_column{ -1 };
 #pragma omp parallel
     {
 #ifdef MOAB_HAVE_OPENMP
@@ -1043,39 +1122,61 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
         const int tid = 0;
 #endif
         std::vector< Eigen::Triplet< double > >& local = thread_triplets[static_cast< size_t >( tid )];
+        ColumnWorkspace ws( num_cells, num_target_edges );
 #pragma omp for schedule( static )
         for( Eigen::Index column = 0; column < num_source_edges; ++column )
         {
-            const Eigen::VectorXd g = dense_raw.col( column );
-            Eigen::VectorXd b       = dense_divergence.col( column );
-            if( apply_closed_sphere_projection )
+            if( had_error ) continue;
+            // Scatter g_j and b_j into the dense work vectors (zeroed again at the end).
+            for( Eigen::SparseMatrix< double >::InnerIterator it( raw_col, column ); it; ++it )
+                ws.g( it.row() ) = it.value();
+            for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
+                ws.b( it.row() ) = it.value();
+            if( options.apply_closed_sphere_projection )
             {
                 double residual = 0.0;
                 if( MB_SUCCESS !=
-                    enforce_closed_sphere_compatibility( b, closed_sphere_tolerance, true, residual ) )
+                    enforce_closed_sphere_compatibility( ws.b, options.closed_sphere_tolerance, true, residual ) )
                 {
-                    had_error = true;
+                    had_error        = true;
+                    first_bad_column = column;
                     continue;
                 }
             }
 
-            const Eigen::VectorXd schur_rhs          = A * g - b;
-            const Eigen::VectorXd lambda             = schur_factorization.solve( schur_rhs );
-            const Eigen::VectorXd unique_edge_fluxes = g - At * lambda;
-
-            for( Eigen::Index row = 0; row < num_target_edges; ++row )
+            ws.r = incidence.A * ws.g - ws.b;
+            if( MB_SUCCESS != schur.solve( ws.r, ws.lambda, /*min_norm=*/false ) )
             {
-                if( unique_edge_fluxes( row ) == 0.0 ) continue;
-                local.push_back( Eigen::Triplet< double >( static_cast< int >( row ), static_cast< int >( column ),
-                                                            unique_edge_fluxes( row ) ) );
+                had_error        = true;
+                first_bad_column = column;
+                continue;
             }
+            ws.w = ws.g - incidence.A.transpose() * ws.lambda;
+
+            ColumnStats& stats = column_stats[static_cast< size_t >( column )];
+            emit_lossless_column( incidence.A, ws.w, ws.b, static_cast< int >( column ), local, stats );
+
+            // Restore the dense work vectors to zero without an O(n) sweep where possible.
+            for( Eigen::SparseMatrix< double >::InnerIterator it( raw_col, column ); it; ++it ) ws.g( it.row() ) = 0.0;
+            if( options.apply_closed_sphere_projection )
+                ws.b.setZero();  // mean-centering touched every cell
+            else
+                for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
+                    ws.b( it.row() ) = 0.0;
         }
     }
     Eigen::setNbThreads( saved_eigen_threads );
     if( had_error )
-        MB_CHK_SET_ERR( MB_FAILURE, "Failed to enforce closed-sphere compatibility for a source edge column" );
+        MB_CHK_SET_ERR( MB_FAILURE, "Failed to correct source-edge column " << first_bad_column.load() );
 
+    size_t total_triplets = 0;
+    for( size_t t = 0; t < thread_triplets.size(); ++t ) total_triplets += thread_triplets[t].size();
+    if( total_triplets > static_cast< size_t >( std::numeric_limits< int >::max() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Conforming map has " << total_triplets
+                                                           << " entries, beyond the 32-bit index limit; raise "
+                                                              "ConformingMapOptions::relative_truncation_tolerance" );
     std::vector< Eigen::Triplet< double > > triplets;
+    triplets.reserve( total_triplets );
     for( size_t t = 0; t < thread_triplets.size(); ++t )
         triplets.insert( triplets.end(), thread_triplets[t].begin(), thread_triplets[t].end() );
 
@@ -1095,6 +1196,30 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
         static_cast< double >( num_target_edges + 1 ) * sizeof( int );
     materialized.assembly_seconds =
         std::chrono::duration< double >( std::chrono::steady_clock::now() - start_time ).count();
+
+    // Reductions over per-column scalars, done sequentially: deterministic regardless of
+    // how the columns were distributed over threads.
+    ConformingMapDiagnostics& d     = materialized.diagnostics;
+    d.relative_truncation_tolerance = tau;
+    d.schur_factor_nonzeros         = schur.factor_nonzeros();
+    d.schur_components              = schur.num_components();
+    d.schur_singular_components     = schur.num_singular_components();
+    d.factorization_seconds         = factorization_seconds;
+    d.max_entries_per_column        = 0;
+    d.min_entries_per_column        = num_source_edges > 0 ? std::numeric_limits< size_t >::max() : 0;
+    d.mean_entries_per_column = d.max_truncation_drop = d.max_reprojection_correction = d.max_conservation_residual =
+        0.0;
+    for( size_t j = 0; j < column_stats.size(); ++j )
+    {
+        d.max_entries_per_column = std::max( d.max_entries_per_column, column_stats[j].entries );
+        d.min_entries_per_column = std::min( d.min_entries_per_column, column_stats[j].entries );
+        d.mean_entries_per_column += static_cast< double >( column_stats[j].entries );
+        d.max_truncation_drop         = std::max( d.max_truncation_drop, column_stats[j].drop );
+        d.max_reprojection_correction = std::max( d.max_reprojection_correction, column_stats[j].reprojection );
+        d.max_conservation_residual   = std::max( d.max_conservation_residual, column_stats[j].residual );
+    }
+    if( num_source_edges > 0 ) d.mean_entries_per_column /= static_cast< double >( num_source_edges );
+    d.correction_seconds = materialized.assembly_seconds - factorization_seconds;
 
     return MB_SUCCESS;
 }
