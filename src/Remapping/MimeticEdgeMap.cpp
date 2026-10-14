@@ -936,7 +936,6 @@ ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incid
     for( Eigen::Index i = 0; i < edge_multiplicity.size(); ++i )
         if( edge_multiplicity( i ) <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge multiplicity must be strictly positive" );
 
-    const Eigen::MatrixXd A( incidence.A );
     // edge_multiplicity is validated above but deliberately NOT used to scale this solve.
     // The Mimetic-SphPoly reference this was ported from builds its raw flux by summing
     // two independent, cell-local directed estimates per interior edge, so it needs
@@ -949,15 +948,21 @@ ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incid
     // its correct value, since the Lagrange term below has nothing to compensate with when
     // the divergence constraint is already ~0). This is an ordinary, unweighted minimum-norm
     // correction: minimize ||x - raw_unique_fluxes||^2 subject to A*x = divergence_rhs.
-    const Eigen::MatrixXd schur     = A * A.transpose();
-    const Eigen::VectorXd schur_rhs = A * raw_unique_fluxes - divergence_rhs;
-    result.lambda                  = schur.completeOrthogonalDecomposition().solve( schur_rhs );
-    result.unique_edge_fluxes      = raw_unique_fluxes - A.transpose() * result.lambda;
+    //
+    // The Schur complement A*A^T is solved sparsely (GraphLaplacianSolver: per-component
+    // nullspace deflation + pinning); lambda is returned in the minimum-norm gauge so it
+    // equals the former dense completeOrthogonalDecomposition result to round-off.
+    GraphLaplacianSolver schur;
+    MB_CHK_SET_ERR( schur.factorize( incidence.A ), "Failed to factorize the Schur complement A*A^T" );
+    const Eigen::VectorXd schur_rhs = incidence.A * raw_unique_fluxes - divergence_rhs;
+    MB_CHK_SET_ERR( schur.solve( schur_rhs, result.lambda, /*min_norm=*/true ),
+                    "Failed to solve the Schur complement system" );
+    result.unique_edge_fluxes = raw_unique_fluxes - incidence.A.transpose() * result.lambda;
 
     result.max_divergence_residual = 0.0;
     if( num_cells > 0 )
     {
-        const Eigen::VectorXd divergence_after = A * result.unique_edge_fluxes;
+        const Eigen::VectorXd divergence_after = incidence.A * result.unique_edge_fluxes;
         result.max_divergence_residual         = ( divergence_after - divergence_rhs ).cwiseAbs().maxCoeff();
     }
     return MB_SUCCESS;

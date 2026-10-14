@@ -1188,6 +1188,28 @@ void test_graph_laplacian_solver_rejects_size_mismatch()
     r.setZero();
     CHECK_EQUAL( MB_FAILURE, solver.solve( r, x ) );
 }
+
+void test_hdiv_conforming_projection_closed_mesh_matches_dense_minimum_norm()
+{
+    const RowSparse A = tetrahedron_incidence();
+    TargetIncidenceOperator op;
+    op.A = A;
+    op.target_cell_gids.assign( 4, 0 );
+    for( int i = 0; i < 4; ++i ) op.target_cell_gids[i] = i + 1;
+    const Eigen::VectorXd multiplicity = Eigen::VectorXd::Constant( 6, 2.0 );
+    Eigen::VectorXd g( 6 ), b( 4 );
+    g << 0.3, -0.2, 0.5, 0.1, -0.4, 0.25;
+    b << 0.05, -0.02, -0.01, -0.02;  // sums to zero
+    ConformingProjectionResult result;
+    CHECK_ERR( solve_hdiv_conforming_projection( op, multiplicity, g, b, result ) );
+    const Eigen::MatrixXd Ad( A );
+    const Eigen::MatrixXd K          = Ad * Ad.transpose();
+    const Eigen::VectorXd lambda_ref = K.completeOrthogonalDecomposition().solve( Ad * g - b );
+    const Eigen::VectorXd w_ref      = g - Ad.transpose() * lambda_ref;
+    for( int i = 0; i < 4; ++i ) CHECK_REAL_EQUAL( lambda_ref( i ), result.lambda( i ), 5.0e-13 );
+    for( int i = 0; i < 6; ++i ) CHECK_REAL_EQUAL( w_ref( i ), result.unique_edge_fluxes( i ), 5.0e-13 );
+    CHECK_REAL_EQUAL( 0.0, result.max_divergence_residual, 5.0e-13 );
+}
 #endif
 
 void check_invalid_tag_schema( Core& core,
@@ -1719,6 +1741,7 @@ int main()
     failures += RUN_TEST( test_graph_laplacian_solver_two_components_pinned_independently );
     failures += RUN_TEST( test_graph_laplacian_solver_rejects_inconsistent_orientation );
     failures += RUN_TEST( test_graph_laplacian_solver_rejects_size_mismatch );
+    failures += RUN_TEST( test_hdiv_conforming_projection_closed_mesh_matches_dense_minimum_norm );
     failures += RUN_TEST( test_hdiv_conforming_projection_enforces_divergence_constraint );
     failures += RUN_TEST( test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged );
     failures += RUN_TEST( test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric );
