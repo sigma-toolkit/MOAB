@@ -1355,7 +1355,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
     ERR_MBNC( mbnc_enddef( ncid ), "enddef" );
 
     // ---- data writes (single rank, full extent) ----
-    size_t sA = 0, cA = nA, sB = 0, cB = nB, sS = 0, cS = (size_t)nS;
+    size_t sA = 0, cA = nA, sB = 0, cB = nB;
     ERR_MBNC( mbnc_put_vara_double( ncid, vYCA, &sA, &cA, nA ? &yc_a[0] : NULL ), "put yc_a" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vXCA, &sA, &cA, nA ? &xc_a[0] : NULL ), "put xc_a" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vYCB, &sB, &cB, nB ? &yc_b[0] : NULL ), "put yc_b" );
