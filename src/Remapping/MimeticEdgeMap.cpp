@@ -1037,6 +1037,188 @@ void emit_lossless_column( const Eigen::SparseMatrix< double, Eigen::RowMajor >&
     }
     stats.residual = ( A.rows() > 0 ) ? ( A * w - b ).cwiseAbs().maxCoeff() : 0.0;
 }
+
+// Per-thread scratch for the truncation + local re-projection of one column. The two
+// index arrays are kept at -1 between columns via undo lists (kept_edges/patch_cells), so
+// a column costs O(|S|), never O(n).
+struct TruncationWorkspace
+{
+    std::vector< int > edge_local;  // size num_edges, -1 when not in S
+    std::vector< int > cell_local;  // size num_cells, -1 when not in C(S)
+    std::vector< int > kept_edges, patch_cells;
+    std::vector< Eigen::Triplet< double > > local_triplets;
+    Eigen::VectorXd w_tilde, rho, mu, correction, b_local;
+    TruncationWorkspace( Eigen::Index num_cells, Eigen::Index num_edges )
+        : edge_local( static_cast< size_t >( num_edges ), -1 ), cell_local( static_cast< size_t >( num_cells ), -1 )
+    {
+    }
+};
+
+void cleanup_truncation_workspace( TruncationWorkspace& ws )
+{
+    for( size_t i = 0; i < ws.kept_edges.size(); ++i ) ws.edge_local[static_cast< size_t >( ws.kept_edges[i] )] = -1;
+    for( size_t i = 0; i < ws.patch_cells.size(); ++i ) ws.cell_local[static_cast< size_t >( ws.patch_cells[i] )] = -1;
+}
+
+// Edge -> its (at most two) incident cells, from the RowMajor incidence operator.
+void build_edge_cell_lists( const Eigen::SparseMatrix< double, Eigen::RowMajor >& A,
+                            std::vector< int >& edge_cell_a,
+                            std::vector< int >& edge_cell_b )
+{
+    edge_cell_a.assign( static_cast< size_t >( A.cols() ), -1 );
+    edge_cell_b.assign( static_cast< size_t >( A.cols() ), -1 );
+    for( Eigen::Index c = 0; c < A.rows(); ++c )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( A, c ); it; ++it )
+        {
+            const size_t e = static_cast< size_t >( it.col() );
+            if( edge_cell_a[e] < 0 )
+                edge_cell_a[e] = static_cast< int >( c );
+            else
+                edge_cell_b[e] = static_cast< int >( c );
+        }
+}
+
+// Truncate the corrected column w at |w| < tau * max|w| (always keeping every edge of every
+// cell with a stored divergence entry), then re-project the kept entries onto the exact
+// per-cell divergence constraint with a minimal-change correction solved on the kept patch.
+// `b` is the (possibly mean-centered) divergence column; `centering_offset` is the constant
+// that mean-centering added to every cell outside the stored support (0 when not applied).
+ErrorCode truncate_and_reproject_column( const Eigen::SparseMatrix< double, Eigen::RowMajor >& A,
+                                         const std::vector< int >& edge_cell_a,
+                                         const std::vector< int >& edge_cell_b,
+                                         const Eigen::VectorXd& w,
+                                         const Eigen::VectorXd& b,
+                                         const Eigen::SparseMatrix< double >& div_col,
+                                         Eigen::Index column,
+                                         double tau,
+                                         double closed_sphere_tolerance,
+                                         double centering_offset,
+                                         TruncationWorkspace& ws,
+                                         std::vector< Eigen::Triplet< double > >& out,
+                                         ColumnStats& stats )
+{
+    const double w_max     = w.size() > 0 ? w.cwiseAbs().maxCoeff() : 0.0;
+    const double theta     = tau * w_max;
+    const double w_norm_sq = w.squaredNorm();
+    ws.kept_edges.clear();
+    ws.patch_cells.clear();
+
+    // 1. Keep set S: |w_e| >= theta, plus every edge of every cell with a stored b entry.
+    for( Eigen::Index e = 0; e < w.size(); ++e )
+        if( w( e ) != 0.0 && std::fabs( w( e ) ) >= theta )
+        {
+            ws.edge_local[static_cast< size_t >( e )] = 0;
+            ws.kept_edges.push_back( static_cast< int >( e ) );
+        }
+    for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator ae( A, it.row() ); ae; ++ae )
+        {
+            const size_t e = static_cast< size_t >( ae.col() );
+            if( ws.edge_local[e] < 0 )
+            {
+                ws.edge_local[e] = 0;
+                ws.kept_edges.push_back( static_cast< int >( e ) );
+            }
+        }
+    std::sort( ws.kept_edges.begin(), ws.kept_edges.end() );
+    for( size_t i = 0; i < ws.kept_edges.size(); ++i )
+        ws.edge_local[static_cast< size_t >( ws.kept_edges[i] )] = static_cast< int >( i );
+
+    // 2. Patch cells C(S) and local numbering.
+    for( size_t i = 0; i < ws.kept_edges.size(); ++i )
+    {
+        const size_t e    = static_cast< size_t >( ws.kept_edges[i] );
+        const int cells[] = { edge_cell_a[e], edge_cell_b[e] };
+        for( int k = 0; k < 2; ++k )
+            if( cells[k] >= 0 && ws.cell_local[static_cast< size_t >( cells[k] )] < 0 )
+            {
+                ws.cell_local[static_cast< size_t >( cells[k] )] = 0;
+                ws.patch_cells.push_back( cells[k] );
+            }
+    }
+    std::sort( ws.patch_cells.begin(), ws.patch_cells.end() );
+    for( size_t i = 0; i < ws.patch_cells.size(); ++i )
+        ws.cell_local[static_cast< size_t >( ws.patch_cells[i] )] = static_cast< int >( i );
+    const Eigen::Index nS = static_cast< Eigen::Index >( ws.kept_edges.size() );
+    const Eigen::Index nC = static_cast< Eigen::Index >( ws.patch_cells.size() );
+
+    // 3. w~ and the dropped mass.
+    ws.w_tilde.resize( nS );
+    double kept_sq = 0.0;
+    for( Eigen::Index i = 0; i < nS; ++i )
+    {
+        ws.w_tilde( i ) = w( ws.kept_edges[static_cast< size_t >( i )] );
+        kept_sq += ws.w_tilde( i ) * ws.w_tilde( i );
+    }
+    stats.drop = w_norm_sq > 0.0 ? std::sqrt( std::max( 0.0, w_norm_sq - kept_sq ) / w_norm_sq ) : 0.0;
+
+    // 4. A_S (RowMajor, nC x nS), local b, local nullspace-aware solver.
+    ws.local_triplets.clear();
+    ws.b_local.resize( nC );
+    for( Eigen::Index i = 0; i < nC; ++i )
+    {
+        const int c     = ws.patch_cells[static_cast< size_t >( i )];
+        ws.b_local( i ) = b( c );
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator ae( A, c ); ae; ++ae )
+        {
+            const int le = ws.edge_local[static_cast< size_t >( ae.col() )];
+            if( le >= 0 ) ws.local_triplets.push_back( Eigen::Triplet< double >( static_cast< int >( i ), le, ae.value() ) );
+        }
+    }
+    Eigen::SparseMatrix< double, Eigen::RowMajor > A_S( nC, nS );
+    A_S.setFromTriplets( ws.local_triplets.begin(), ws.local_triplets.end() );
+    GraphLaplacianSolver local;
+    ErrorCode rval = local.factorize( A_S );
+    if( MB_SUCCESS != rval )
+    {
+        cleanup_truncation_workspace( ws );
+        MB_CHK_SET_ERR( rval, "Local re-projection factorization failed for source-edge column " << column );
+    }
+
+    // Feasibility is checked, not manufactured: every singular patch component must have
+    // sum(b) == 0 within tolerance, otherwise deflation would silently lose conservation.
+    {
+        std::vector< double > comp_sum( static_cast< size_t >( local.num_components() ), 0.0 );
+        for( Eigen::Index i = 0; i < nC; ++i )
+            comp_sum[static_cast< size_t >( local.component_of_cell()[static_cast< size_t >( i )] )] += ws.b_local( i );
+        const double b_scale = std::max( 1.0, b.size() > 0 ? b.cwiseAbs().maxCoeff() : 0.0 );
+        for( int comp = 0; comp < local.num_components(); ++comp )
+            if( local.component_is_singular()[static_cast< size_t >( comp )] &&
+                std::fabs( comp_sum[static_cast< size_t >( comp )] ) > closed_sphere_tolerance * b_scale )
+            {
+                cleanup_truncation_workspace( ws );
+                MB_CHK_SET_ERR( MB_FAILURE, "Truncated support for source-edge column "
+                                                << column << " cannot conserve: patch component " << comp
+                                                << " has divergence sum " << comp_sum[static_cast< size_t >( comp )] );
+            }
+    }
+    ws.rho = A_S * ws.w_tilde - ws.b_local;
+    rval   = local.solve( ws.rho, ws.mu, /*min_norm=*/false );
+    if( MB_SUCCESS != rval )
+    {
+        cleanup_truncation_workspace( ws );
+        MB_CHK_SET_ERR( rval, "Local re-projection solve failed for source-edge column " << column );
+    }
+    ws.correction = A_S.transpose() * ws.mu;
+    ws.w_tilde -= ws.correction;
+    stats.reprojection = w_norm_sq > 0.0 ? ws.correction.norm() / std::sqrt( w_norm_sq ) : 0.0;
+
+    // 5. Emit; residual over the patch cells, plus the constant offset outside the patch
+    //    (cells outside C(S) have no S-edges and a stored b of zero).
+    stats.entries = 0;
+    for( Eigen::Index i = 0; i < nS; ++i )
+        if( ws.w_tilde( i ) != 0.0 )
+        {
+            out.push_back( Eigen::Triplet< double >( ws.kept_edges[static_cast< size_t >( i )],
+                                                      static_cast< int >( column ), ws.w_tilde( i ) ) );
+            ++stats.entries;
+        }
+    stats.residual = nC > 0 ? ( A_S * ws.w_tilde - ws.b_local ).cwiseAbs().maxCoeff() : 0.0;
+    stats.residual = std::max( stats.residual, std::fabs( centering_offset ) );
+
+    cleanup_truncation_workspace( ws );
+    return MB_SUCCESS;
+}
 }  // namespace
 
 ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
@@ -1112,6 +1294,8 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
 #endif
     std::vector< std::vector< Eigen::Triplet< double > > > thread_triplets( static_cast< size_t >( num_threads ) );
     std::vector< ColumnStats > column_stats( static_cast< size_t >( num_source_edges ) );
+    std::vector< int > edge_cell_a, edge_cell_b;
+    if( tau > 0.0 ) build_edge_cell_lists( incidence.A, edge_cell_a, edge_cell_b );
     std::atomic< bool > had_error{ false };
     std::atomic< long long > first_bad_column{ -1 };
 #pragma omp parallel
@@ -1123,6 +1307,7 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
 #endif
         std::vector< Eigen::Triplet< double > >& local = thread_triplets[static_cast< size_t >( tid )];
         ColumnWorkspace ws( num_cells, num_target_edges );
+        TruncationWorkspace tws( num_cells, num_target_edges );
 #pragma omp for schedule( static )
         for( Eigen::Index column = 0; column < num_source_edges; ++column )
         {
@@ -1132,6 +1317,7 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
                 ws.g( it.row() ) = it.value();
             for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
                 ws.b( it.row() ) = it.value();
+            double centering_offset = 0.0;
             if( options.apply_closed_sphere_projection )
             {
                 double residual = 0.0;
@@ -1142,6 +1328,7 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
                     first_bad_column = column;
                     continue;
                 }
+                if( num_cells > 0 ) centering_offset = residual / static_cast< double >( num_cells );
             }
 
             ws.r = incidence.A * ws.g - ws.b;
@@ -1154,7 +1341,17 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
             ws.w = ws.g - incidence.A.transpose() * ws.lambda;
 
             ColumnStats& stats = column_stats[static_cast< size_t >( column )];
-            emit_lossless_column( incidence.A, ws.w, ws.b, static_cast< int >( column ), local, stats );
+            if( tau == 0.0 )
+                emit_lossless_column( incidence.A, ws.w, ws.b, static_cast< int >( column ), local, stats );
+            else if( MB_SUCCESS != truncate_and_reproject_column( incidence.A, edge_cell_a, edge_cell_b, ws.w, ws.b,
+                                                                   div_col, column, tau,
+                                                                   options.closed_sphere_tolerance, centering_offset,
+                                                                   tws, local, stats ) )
+            {
+                had_error        = true;
+                first_bad_column = column;
+                continue;
+            }
 
             // Restore the dense work vectors to zero without an O(n) sweep where possible.
             for( Eigen::SparseMatrix< double >::InnerIterator it( raw_col, column ); it; ++it ) ws.g( it.row() ) = 0.0;
