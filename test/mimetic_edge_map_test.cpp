@@ -275,9 +275,15 @@ void test_spherical_p0_reintegration_requires_global_flux_vector()
     CHECK_EQUAL( directed.size(), recovered.size() );
     for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 5.0e-13 );
 
+    // The local layout has its own entry point; the global one rejects it and vice versa.
     std::vector< double > local_values( 4 );
     for( size_t k = 0; k < 4; ++k ) local_values[k] = global_values[reconstruction.global_columns[k]];
     CHECK_EQUAL( MB_FAILURE, reintegrate_spherical_p0_fluxes( reconstruction, local_values, recovered ) );
+    CHECK_EQUAL( MB_FAILURE, reintegrate_spherical_p0_local_fluxes( reconstruction, global_values, recovered ) );
+    std::vector< double > recovered_local;
+    CHECK_ERR( reintegrate_spherical_p0_local_fluxes( reconstruction, local_values, recovered_local ) );
+    CHECK_EQUAL( directed.size(), recovered_local.size() );
+    for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered_local[i], 5.0e-13 );
 }
 
 /** Validates moab_test::geodesic_edge_flux (a chart-independent, textbook RT0/H(div)

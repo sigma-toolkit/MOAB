@@ -595,23 +595,20 @@ double spherical_p0_coefficient( const SphericalP0Reconstruction& reconstruction
     return 0.0;
 }
 
-ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
-                                           const std::vector< double >& unique_source_fluxes,
-                                           std::vector< double >& directed_cell_fluxes )
+ErrorCode reintegrate_spherical_p0_local_fluxes( const SphericalP0Reconstruction& reconstruction,
+                                                 const std::vector< double >& local_column_fluxes,
+                                                 std::vector< double >& directed_cell_fluxes )
 {
-    // The input is always the global unique-edge vector; the cell's columns are gathered
-    // through global_columns. A local-sized vector is rejected rather than inferred, since
-    // the two layouts are indistinguishable by size when a cell's edge count equals the
-    // global column count.
+    // Layout is fixed by the function name, never inferred from the size: this entry point
+    // takes the cell's own columns in source_edge_gids order.
     const size_t local_count = static_cast< size_t >( reconstruction.coefficients.cols() );
-    if( unique_source_fluxes.size() != static_cast< size_t >( reconstruction.global_column_count ) )
-        MB_CHK_SET_ERR( MB_FAILURE, "Source flux vector size " << unique_source_fluxes.size()
-                                                                 << " does not match the global unique-edge count "
-                                                                 << reconstruction.global_column_count );
+    if( local_column_fluxes.size() != local_count )
+        MB_CHK_SET_ERR( MB_FAILURE, "Local flux vector size " << local_column_fluxes.size()
+                                                               << " does not match the cell's column count "
+                                                               << local_count );
     Eigen::VectorXd local_fluxes( static_cast< Eigen::Index >( local_count ) );
     for( size_t k = 0; k < local_count; ++k )
-        local_fluxes( static_cast< Eigen::Index >( k ) ) =
-            unique_source_fluxes[static_cast< size_t >( reconstruction.global_columns[k] )];
+        local_fluxes( static_cast< Eigen::Index >( k ) ) = local_column_fluxes[k];
     directed_cell_fluxes.resize( reconstruction.chart_vertices.size() );
     for( size_t edge = 0; edge < reconstruction.chart_vertices.size(); ++edge )
     {
@@ -622,6 +619,21 @@ ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reco
         directed_cell_fluxes[edge]          = functional.dot( local_fluxes );
     }
     return MB_SUCCESS;
+}
+
+ErrorCode reintegrate_spherical_p0_fluxes( const SphericalP0Reconstruction& reconstruction,
+                                           const std::vector< double >& unique_source_fluxes,
+                                           std::vector< double >& directed_cell_fluxes )
+{
+    // Global layout, fixed by the function name: gather this cell's columns and delegate.
+    if( unique_source_fluxes.size() != static_cast< size_t >( reconstruction.global_column_count ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Source flux vector size " << unique_source_fluxes.size()
+                                                                 << " does not match the global unique-edge count "
+                                                                 << reconstruction.global_column_count );
+    std::vector< double > local_column_fluxes( reconstruction.global_columns.size() );
+    for( size_t k = 0; k < local_column_fluxes.size(); ++k )
+        local_column_fluxes[k] = unique_source_fluxes[static_cast< size_t >( reconstruction.global_columns[k] )];
+    return reintegrate_spherical_p0_local_fluxes( reconstruction, local_column_fluxes, directed_cell_fluxes );
 }
 
 namespace
