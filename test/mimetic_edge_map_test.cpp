@@ -461,6 +461,58 @@ void test_nonmatching_raw_map_matches_direct_segment_transfer()
     }
 }
 
+// Regression: the coverage check in assemble_raw_unique_edge_map compares the summed sub-arc
+// lengths with the target-arc length at an absolute 5e-12. Computed with acos, a sub-arc
+// of length theta carries an error of ~eps/theta, so a 6e-7 sub-arc (routine on non-nested
+// production meshes; ICOD 80 -> 98 aborted here) failed the check although the chain is
+// exact. angle_robust (Kahan) keeps the deviation at roundoff.
+void test_raw_map_accepts_very_short_sub_arcs()
+{
+    Core core;
+    const double source_xy[8] = { -0.4, -0.35, 0.42, -0.31, 0.38, 0.37, -0.36, 0.41 };
+    const double target_xy[8] = { 0.0, -0.23, 0.25, 0.0, 0.0, 0.29, -0.27, 0.0 };
+    SphericalQuad source, target;
+    CHECK_ERR( make_spherical_quad( &core, source_xy, 71, 101, 201, source ) );
+    CHECK_ERR( make_spherical_quad( &core, target_xy, 81, 301, 401, target ) );
+    EdgeDofTopology source_topology, target_topology;
+    CHECK_ERR( source_topology.build( &core, source.set ) );
+    CHECK_ERR( target_topology.build( &core, target.set ) );
+
+    std::vector< EdgeIntersectionRecord > whole = whole_edge_records( target, 71 );
+    bind_record_edges( target_topology, whole );
+    RawUniqueEdgeMap reference;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, whole, reference ) );
+
+    // Split the target edge from vertex 0 to vertex 1 at 2e-6 of its gnomonic length. Gnomonic
+    // lines are great circles, so the split vertex lies on the edge's arc.
+    const double s = 2.0e-6;
+    const CartVect split_point = sphere_point( target_xy[0] + s * ( target_xy[2] - target_xy[0] ),
+                                               target_xy[1] + s * ( target_xy[3] - target_xy[1] ) );
+    EntityHandle split_vertex;
+    CHECK_ERR( core.create_vertex( split_point.array(), split_vertex ) );
+    std::vector< EdgeIntersectionRecord > records = whole;
+    bool split_done = false;
+    for( size_t r = 0; r < records.size(); ++r )
+    {
+        if( records[r].segments[0].start_vertex != target.vertices[0] ||
+            records[r].segments[0].end_vertex != target.vertices[1] )
+            continue;
+        EdgeIntersectionSegment first = records[r].segments[0], second = records[r].segments[0];
+        first.end_vertex    = split_vertex;
+        second.start_vertex = split_vertex;
+        records[r].segments.clear();
+        records[r].segments.push_back( first );
+        records[r].segments.push_back( second );
+        split_done = true;
+    }
+    CHECK( split_done );
+
+    RawUniqueEdgeMap map;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map ) );
+    const Eigen::MatrixXd difference = Eigen::MatrixXd( map.weights ) - Eigen::MatrixXd( reference.weights );
+    CHECK_REAL_EQUAL( 0.0, difference.cwiseAbs().maxCoeff(), 5.0e-13 );
+}
+
 void test_multi_segment_raw_map_accumulates_across_source_cells()
 {
     Core core;
@@ -2009,6 +2061,7 @@ int main()
     failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );
     failures += RUN_TEST( test_raw_unique_edge_identity_map );
     failures += RUN_TEST( test_nonmatching_raw_map_matches_direct_segment_transfer );
+    failures += RUN_TEST( test_raw_map_accepts_very_short_sub_arcs );
     failures += RUN_TEST( test_multi_segment_raw_map_accumulates_across_source_cells );
     failures += RUN_TEST( test_target_incidence_operator_signs );
     failures += RUN_TEST( test_edge_multiplicity_metric_counts_incident_cells );
