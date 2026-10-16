@@ -76,6 +76,24 @@ class TempestRemapper : public Remapper
     friend class TempestOnlineMap;
 
   public:
+    /* Element handles in TempestRemap face order (ascending GLOBAL_ID), one list per context,
+     * plus the inverse lookup (handle -> Tempest face index) kept as a handle-sorted vector so
+     * GetMeshEntityIndex() is a binary search. Filled by convert_mesh_to_tempest_private() and
+     * ConvertOverlapMeshSourceOrdered(). */
+    struct OrderedEntities
+    {
+        std::vector< moab::EntityHandle > handles;
+        std::vector< std::pair< moab::EntityHandle, int > > lookup;
+        void build_lookup();
+        int index_of( moab::EntityHandle eh ) const;
+        void clear()
+        {
+            handles.clear();
+            lookup.clear();
+        }
+    };
+
+  public:
     /**
      * @brief Initialize the TempestRemapper object internal data structures including the mesh sets
      *        and TempestRemap mesh references.
@@ -129,6 +147,16 @@ class TempestRemapper : public Remapper
      * @param nb_ghost_layers Number of ghost layers (default: 0)
      * @return ErrorCode indicating the status of the covering mesh construction
      */
+    /**
+     * @brief Name of the source element DoF tag the coverage mesh must carry (default
+     *        GLOBAL_DOFS). Set before ConstructCoveringSet() for a source whose DoFs live in
+     *        another tag, e.g. DGLOBAL_DOFS for a discontinuous spectral-element mesh.
+     */
+    void SetSourceDofTagName( const std::string& name )
+    {
+        m_srcDofTagName = name;
+    }
+
     moab::ErrorCode ConstructCoveringSet( double tolerance    = 1e-8,
                                           double radius_src   = 1.0,
                                           double radius_tgt   = 1.0,
@@ -307,6 +335,57 @@ class TempestRemapper : public Remapper
      * @return MOAB range of mesh element entities
      */
     const moab::Range& GetMeshEntities( Remapper::IntersectionContext ctx ) const;
+
+    /**
+     * @brief Get the mesh element entities in TempestRemap face order.
+     *
+     * The TempestRemap Mesh built for a context stores its faces in ascending GLOBAL_ID
+     * order (ties broken by handle), not in MOAB Range (handle) order, so that every
+     * accumulation over elements is independent of the on-disk element order and of the
+     * parallel decomposition. Any code that pairs Tempest face index i with a MOAB entity
+     * (tag reads/writes, DoF maps, adjacency) must use this list, not GetMeshEntities().
+     *
+     * @param ctx Intersection context (SourceMesh, TargetMesh, CoveringMesh or OverlapMesh)
+     * @return handles such that handles[i] is the entity behind Tempest face i
+     */
+    const std::vector< moab::EntityHandle >& GetMeshEntitiesOrdered( Remapper::IntersectionContext ctx ) const;
+
+    /**
+     * @brief Tempest face index of an element entity, or -1 if it is not part of the context.
+     *
+     * Replacement for Range::index() on the entity ranges whenever the result addresses
+     * TempestRemap face data.
+     */
+    int GetMeshEntityIndex( Remapper::IntersectionContext ctx, moab::EntityHandle eh ) const;
+
+    /**
+     * @brief Add source cells to the covering set after the coverage was built: they join the
+     *        coverage entity range and are appended, in the order given, to the ordered coverage
+     *        list behind the original coverage cells (which keep their TempestRemap face indices).
+     *        Used by the cross-rank row assembly for the source DoFs a neighbour's element
+     *        contributed to one of this rank's rows. Bumps the coverage generation.
+     */
+    moab::ErrorCode AppendCoverageEntities( const std::vector< moab::EntityHandle >& cells,
+                                            const moab::Range& vertices );
+
+    /**
+     * @brief Counts every change to the coverage set's contents. A communication graph built
+     *        from the coverage (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) records the value
+     *        it saw, so a receive through a graph older than the coverage can be refused
+     *        instead of silently leaving the newer cells without data.
+     */
+    int GetCoverageGeneration() const
+    {
+        return m_coverage_generation;
+    }
+
+    /// Advance the coverage generation. Called on EVERY rank of the communicator when any rank
+    /// extended its coverage (the extension is collective), so the generation is uniform and a
+    /// stale communication graph is detected -- or rebuilt -- on all ranks alike.
+    void MarkCoverageChanged()
+    {
+        m_coverage_generation++;
+    }
 
     /**
      * @brief Get the mesh vertices corresponding to the intersection context. Useful for point-cloud
@@ -521,10 +600,16 @@ class TempestRemapper : public Remapper
      * @param pverts Optional pointer to vertex range
      * @return moab::ErrorCode Status of the conversion
      */
+    /**
+     * @brief Fill an ordered handle list from a Range (ascending GLOBAL_ID, ties by handle).
+     */
+    void set_ordered_from_range( const moab::Range& elems, OrderedEntities& ordered );
+
     moab::ErrorCode convert_mesh_to_tempest_private( Mesh* mesh,
                                                      moab::EntityHandle meshset,
                                                      moab::Range& entities,
-                                                     moab::Range* pverts );
+                                                     moab::Range* pverts,
+                                                     OrderedEntities& ordered );
 
     /**
      * @brief Convert a TempestRemap mesh to MOAB format.
@@ -577,7 +662,12 @@ class TempestRemapper : public Remapper
     TempestMeshType    m_overlap_type      = DEFAULT;
     moab::Range        m_overlap_entities;
     moab::EntityHandle m_overlap_set       = 0;
+    std::string m_srcDofTagName{ "GLOBAL_DOFS" };
     std::vector< std::pair< int, int > > m_sorted_overlap_order;
+
+    /* Element handles in TempestRemap face order, one list per context (see OrderedEntities). */
+    OrderedEntities m_source_ordered, m_target_ordered, m_covering_source_ordered, m_overlap_ordered;
+    int m_coverage_generation = 0;  // see GetCoverageGeneration()
 
     /* Intersection context on a sphere */
     moab::Intx2MeshOnSphere* mbintx        = nullptr;
@@ -654,7 +744,8 @@ inline void TempestRemapper::ResetMeshSet( Remapper::IntersectionContext ctx, mo
             delete m_source;
             m_source     = new Mesh;
             m_source_set = meshSet;
-            convert_mesh_to_tempest_private( m_source, m_source_set, m_source_entities, &m_source_vertices );
+            convert_mesh_to_tempest_private( m_source, m_source_set, m_source_entities, &m_source_vertices,
+                                             m_source_ordered );
             m_source->CalculateFaceAreas( false );  // fInputConcave is false ?
             break;
         case Remapper::TargetMesh:

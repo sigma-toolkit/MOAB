@@ -326,15 +326,21 @@ if HAVE_TEMPESTREMAP
      Remapping/ApplyWeights.cpp \
      Remapping/TempestRemapper.cpp  \
      Remapping/TempestLinearRemap.cpp \
+     Remapping/LinearRemapDualMesh.cpp \
      Remapping/TempestOnlineMap.cpp \
      Remapping/TempestOnlineMapIO.cpp \
      Remapping/IntegerReprosum.cpp \
+     Remapping/SharedDofDirectory.cpp \
+     Remapping/GllRowAssembler.cpp \
+     Remapping/GllTargetAssembly.cpp \
      Remapping/netcdfcpp_par.hpp
 
   MOAB_REMAPPING_HDRS += \
      moab/Remapping/TempestRemapper.hpp \
      moab/Remapping/TempestOnlineMap.hpp \
-     moab/Remapping/IntegerReprosum.hpp
+     moab/Remapping/IntegerReprosum.hpp \
+     moab/Remapping/SharedDofDirectory.hpp \
+     moab/Remapping/GllRowAssembler.hpp
 
 endif # if HAVE_TEMPESTREMAP
 

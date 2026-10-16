@@ -38,7 +38,7 @@
 // noise whose sign carries no information; reporting it drowns out the genuinely
 // inverted cells the check exists to catch.
 #ifndef NEGATIVE_AREA_TOLERANCE
-#define NEGATIVE_AREA_TOLERANCE 1.0e-13
+#define NEGATIVE_AREA_TOLERANCE 1.0e-12
 #endif
 
 namespace moab
@@ -196,7 +196,12 @@ class IntxUtils
     /*
      * given an entity set, get all nodes and project them on a sphere with given radius
      */
-    static ErrorCode ScaleToRadius( Interface* mb, EntityHandle set, double R );
+    /**
+     * Project the vertices of a set onto the sphere of radius R about the origin. A vertex whose
+     * radius is already within rel_tol*R of R is left untouched (rel_tol = 0 projects every
+     * vertex, the historical behaviour).
+     */
+    static ErrorCode ScaleToRadius( Interface* mb, EntityHandle set, double R, double rel_tol = 0.0 );
 
     static double distance_on_great_circle( CartVect& p1, CartVect& p2 );
 

@@ -155,6 +155,18 @@ struct appData
     // constructor for this ParCommGraph takes the joint comm and the MPI groups for each
     // application
     std::map< int, ParCommGraph* > pgraph;  // map from context () to the parcommgraph*
+    // How iMOAB_ComputeCommGraph built pgraph[context] when this app was its second argument,
+    // so the graph can be rebuilt when the coverage grows after it (see the rebuild in
+    // iMOAB_ComputeScalarProjectionWeights). The handles are kept as they were passed -- for a
+    // Fortran app they are Fortran handles -- and comm_c is the C communicator they resolve to.
+    struct CommGraphRecipe
+    {
+        int pid1, pid2, type1, type2, comp1, comp2;
+        MPI_Comm comm_raw;
+        MPI_Group group1_raw, group2_raw;
+        MPI_Comm comm_c;
+    };
+    std::map< int, CommGraphRecipe > graph_recipes;  // keyed like pgraph, by the other side's id
 #endif
 
 #ifdef MOAB_HAVE_TEMPESTREMAP
@@ -3648,6 +3660,17 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
     {
         cover_set = data.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
         MB_CHK_ERR( context.MBI->get_entities_by_dimension( cover_set, 2, owned ) );
+        // A graph built before the row assembly of a continuous-GLL target extended the
+        // coverage knows nothing of the added source cells; their tag values would stay
+        // undefined and the apply would read them.
+        const int gen = data.tempestData.remapper->GetCoverageGeneration();
+        if( cgraph->get_coverage_generation() >= 0 && cgraph->get_coverage_generation() != gen )
+            MB_SET_ERR( moab::MB_FAILURE,
+                        "the coverage of app " << data.name << " changed (generation "
+                                               << cgraph->get_coverage_generation() << " -> " << gen
+                                               << ") after its communication graph for context " << *context_id
+                                               << " was built; call iMOAB_CoverageGraph / iMOAB_ComputeCommGraph "
+                                                  "after iMOAB_ComputeScalarProjectionWeights" );
     }
 #endif
 
@@ -3792,7 +3815,11 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Create communication graph for component 1 -> component 2
         appData& data = context.appDatas[*pid1];
         auto mt       = data.pgraph.find( *comp2 );
-        if( mt != data.pgraph.end() ) data.pgraph.erase( mt );  // Remove existing graph if present
+        if( mt != data.pgraph.end() )  // Remove (and free) the existing graph if present
+        {
+            delete mt->second;
+            data.pgraph.erase( mt );
+        }
         cgraph                                 = new ParCommGraph( global, srcGroup, tgtGroup, *comp1, *comp2 );
         context.appDatas[*pid1].pgraph[*comp2] = cgraph;  // Store with target component ID as key
     }
@@ -3802,9 +3829,25 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Create reverse communication graph for component 2 -> component 1
         appData& data = context.appDatas[*pid2];
         auto mt       = data.pgraph.find( *comp1 );
-        if( mt != data.pgraph.end() ) data.pgraph.erase( mt );  // Remove existing graph if present
+        if( mt != data.pgraph.end() )  // Remove (and free) the existing graph if present
+        {
+            delete mt->second;
+            data.pgraph.erase( mt );
+        }
         cgraph_rev                             = new ParCommGraph( global, tgtGroup, srcGroup, *comp2, *comp1 );
         context.appDatas[*pid2].pgraph[*comp1] = cgraph_rev;  // Store with source component ID as key
+        // Remember the call, so the graph can be rebuilt if the coverage of pid2 grows later
+        appData::CommGraphRecipe& r = data.graph_recipes[*comp1];
+        r.pid1                      = *pid1;
+        r.pid2                      = *pid2;
+        r.type1                     = *type1;
+        r.type2                     = *type2;
+        r.comp1                     = *comp1;
+        r.comp2                     = *comp2;
+        r.comm_raw                  = *joint_communicator;
+        r.group1_raw                = *group1;
+        r.group2_raw                = *group2;
+        r.comm_c                    = global;
     }
 
     // Initialize TupleLists for rendezvous algorithm
@@ -3840,7 +3883,10 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Handle TempestRemap coverage mesh for intersection applications
 #ifdef MOAB_HAVE_TEMPESTREMAP
         if( data1.tempestData.remapper != nullptr )  // This is the case for intersection operations
+        {
             fset1 = data1.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
+            if( cgraph ) cgraph->set_coverage_generation( data1.tempestData.remapper->GetCoverageGeneration() );
+        }
 #endif
 
         Range ents_of_interest;
@@ -3914,7 +3960,11 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Handle TempestRemap coverage mesh for intersection applications
 #ifdef MOAB_HAVE_TEMPESTREMAP
         if( data2.tempestData.remapper != nullptr )  // This is the case for intersection operations
+        {
             fset2 = data2.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
+            if( cgraph_rev )
+                cgraph_rev->set_coverage_generation( data2.tempestData.remapper->GetCoverageGeneration() );
+        }
 #endif
 
         Range ents_of_interest;
@@ -4596,6 +4646,8 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
             newRecvGraph->set_context_id( *context_id );                  // Differentiate from original graph
             newRecvGraph->SetReceivingAfterCoverage( idsFromProcs );      // Store coverage requirements
             newRecvGraph->set_cover_set( cover_set );                     // Associate with coverage mesh set
+            newRecvGraph->set_coverage_generation(
+                context.appDatas[*pid_intx].tempestData.remapper->GetCoverageGeneration() );
 
             // Store in application's graph map; replace any existing graph for this context.
             auto& pgraphMap = context.appDatas[*pid_migr].pgraph;
@@ -5028,15 +5080,41 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
                         " fail to set aream on target " );
 
     //tdata.remapper->SetMeshSet( Remapper::CoveringMesh, covering_set, &src_ents_of_interest );
-    weightMap->SetSourceNDofsPerElement( src_elem_dof_length );
+    // The map keeps np (DoFs per element edge); the tag carries np*np values per element
+    const int srcNp = ( *srctype == 1 ? (int)std::lround( std::sqrt( (double)src_elem_dof_length ) ) : 1 );
+    const int tgtNp = ( *tgttype == 1 ? (int)std::lround( std::sqrt( (double)tgt_elem_dof_length ) ) : 1 );
+    if( srcNp * srcNp != src_elem_dof_length || tgtNp * tgtNp != tgt_elem_dof_length )
+        MB_SET_ERR( moab::MB_FAILURE, "GLOBAL_DOFS length is not a square: " << src_elem_dof_length << " / "
+                                                                             << tgt_elem_dof_length );
+    weightMap->SetSourceNDofsPerElement( srcNp );
     //weightMap->set_col_dc_dofs( srcDofValues );  // will set col_dtoc_dofmap
 
     tdata.remapper->SetMeshSet( Remapper::TargetMesh, target_set, &tgt_ents_of_interest );
-    weightMap->SetDestinationNDofsPerElement( tgt_elem_dof_length );
+    weightMap->SetDestinationNDofsPerElement( tgtNp );
+    // row_dtoc_dofmap indexes target DoFs in the order the remapper reports the target entities
+    // (GetMeshEntitiesOrdered), which is what ApplyWeights reads and writes tags in; re-read the
+    // DoF values in that order rather than the Range order they were first gathered in.
+    {
+        const std::vector< EntityHandle >& tgtOrdered =
+            tdata.remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+        Tag dofTagTgt = ( *tgttype == 1 ? gdsTag : gidTag );
+        tgtDofValues.assign( tgtOrdered.size() * tgt_elem_dof_length, -1 );
+        if( tgtOrdered.size() )
+            MB_CHK_ERR( context.MBI->tag_get_data( dofTagTgt, tgtOrdered.data(), tgtOrdered.size(),
+                                                   &tgtDofValues[0] ) );
+    }
     weightMap->set_row_dc_dofs( tgtDofValues );  // will set row_dtoc_dofmap
 
     /// @todo Ideally, we should get this metadata from remap_weights_filename and propagate it
-    std::string metadataStr = std::string( remap_weights_filename ) + ";FV:1:GLOBAL_ID;FV:1:GLOBAL_ID";
+    // Same layout as the online path: method;disc:order:doftag;disc:order:doftag. The file does
+    // not say whether a spectral side is continuous or discontinuous; a spectral target read
+    // here is continuous (rows are shared between ranks), which is what the writer needs to know.
+    auto discOf = []( int type, int np ) {
+        return std::string( type == 1 ? "cgll" : ( type == 2 ? "pcloud" : "fv" ) ) + ":" + std::to_string( np ) + ":" +
+               std::string( type == 1 ? "GLOBAL_DOFS" : "GLOBAL_ID" );
+    };
+    std::string metadataStr = std::string( remap_weights_filename ) + ";" + discOf( *srctype, srcNp ) + ";" +
+                              discOf( *tgttype, tgtNp );
 
     data_intx.metadataMap[std::string( solution_weights_identifier )] = metadataStr;
 
@@ -5602,6 +5680,18 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
         if( 1 == *type ) ndofPerEl = (int)( sqrt( lenTagType1 ) );
 
         tdata.remapper->SetMeshSet( Remapper::CoveringMesh, fset3, &primary_ents );
+        // col_dtoc_dofmap must index the source DoFs in the same order ApplyWeights reads the
+        // coverage tags, i.e. the remapper's ordered entity list (see the target side above).
+        {
+            const std::vector< EntityHandle >& covOrdered =
+                tdata.remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+            Tag dofTagSrc = ( 1 == *type ? gdsTag : gidTag );
+            const int ndofs = ( 1 == *type ? lenTagType1 : 1 );
+            values_entities.assign( covOrdered.size() * ndofs, -1 );
+            if( covOrdered.size() )
+                MB_CHK_ERR( context.MBI->tag_get_data( dofTagSrc, covOrdered.data(), covOrdered.size(),
+                                                       &values_entities[0] ) );
+        }
         // dump covering mesh in a file, to look at it
         // should be one covering mesh per task, should cover the target mesh set
 #ifdef VERBOSE
@@ -6155,6 +6245,29 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     moab::TempestOnlineMap* weightMap = tdata.weightMaps[std::string( solution_weights_identifier )];
     assert( weightMap != nullptr );
 
+    int rank = 0;
+#ifdef MOAB_HAVE_MPI
+    if( data_intx.pcomm ) rank = data_intx.pcomm->rank();
+#endif
+
+    // Rows of a continuous-GLL target are assembled across ranks (every sharer of a node ends
+    // up with the same complete row, as in the offline mbtempest map) unless the environment
+    // asks for the legacy per-rank partial rows, which are kept only for A/B comparison.
+    {
+        const char* env = getenv( "MOAB_GLL_ASSEMBLY" );
+        std::string mode( env ? env : "exchange" );
+        if( mode == "legacy" )
+            weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Legacy );
+        else if( mode == "exchange" )
+            weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Exchange );
+        else
+            MB_SET_ERR( moab::MB_FAILURE,
+                        "MOAB_GLL_ASSEMBLY must be 'exchange' or 'legacy', got '" << mode << "'" );
+        if( env && !rank )
+            std::cout << "[iMOAB_ComputeScalarProjectionWeights]: MOAB_GLL_ASSEMBLY=" << mode
+                      << " selects the " << mode << " row assembly for continuous-GLL targets\n";
+    }
+
     GenerateOfflineMapAlgorithmOptions mapOptions;
     mapOptions.nPin           = *disc_order_source;
     mapOptions.nPout          = *disc_order_target;
@@ -6186,7 +6299,10 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     mapOptions.fNoBubble       = ( fNoBubble ? *fNoBubble : false );
     mapOptions.fNoConservation = ( fNoConservation ? *fNoConservation > 0 : false );
     mapOptions.fNoCorrectAreas = false;
-    // mapOptions.fNoCheck        = !( fValidate ? *fValidate : true );
+    // Validation runs after the weights through TempestOnlineMap::CheckMap, which on several
+    // ranks reduces every statistic to the root and runs the global checks; a row that does not
+    // sum to one is an error there too, so the in-generation check is not repeated.
+    const bool validate = ( fValidate && *fValidate );
     mapOptions.fNoCheck = true;
     if( fVolumetric && *fVolumetric ) mapOptions.strMethod += "volumetric;";
     if( fInverseDistanceMap && *fInverseDistanceMap ) mapOptions.strMethod += "invdist;";
@@ -6212,11 +6328,71 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     // print some map statistics
     weightMap->PrintMapStatistics();
 
-    if( fValidate && *fValidate )
+#ifdef MOAB_HAVE_MPI
+    // The row assembly of a continuous-GLL target may have added source cells to the coverage
+    // (the generation is advanced on every rank when it did). A communication graph built onto
+    // this coverage before that knows nothing of the new cells. When the graph came from
+    // iMOAB_ComputeCommGraph over this app's own communicator -- both sides live on these
+    // ranks, as the E3SM coupler's do -- it is rebuilt here, a collective over exactly the
+    // ranks that built it. A graph over a joint component-coupler communicator cannot be
+    // rebuilt from here; iMOAB_ReceiveElementTag refuses it and names the fix.
+    if( data_intx.pcomm && data_intx.pcomm->size() > 1 )
+    {
+        const int gen = tdata.remapper->GetCoverageGeneration();
+        std::vector< int > staleKeys;
+        for( auto& kv : data_intx.pgraph )
+            if( kv.second->get_coverage_generation() >= 0 && kv.second->get_coverage_generation() != gen )
+                staleKeys.push_back( kv.first );
+        for( int key : staleKeys )
+        {
+            auto rit = data_intx.graph_recipes.find( key );
+            int ok   = ( rit != data_intx.graph_recipes.end() ) ? 1 : 0;
+            if( ok )
+            {
+                int cmp = MPI_UNEQUAL;
+                MPI_Comm_compare( rit->second.comm_c, data_intx.pcomm->comm(), &cmp );
+                ok = ( cmp == MPI_IDENT || cmp == MPI_CONGRUENT ) ? 1 : 0;
+            }
+            MPI_Allreduce( MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, data_intx.pcomm->comm() );
+            if( !ok )
+            {
+                if( !rank )
+                    std::cout << "[iMOAB_ComputeScalarProjectionWeights]: the communication graph for context "
+                              << key << " predates the coverage extension and was not built over this "
+                                        "communicator; rebuild it (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) "
+                                        "before receiving onto the coverage\n";
+                continue;
+            }
+            appData::CommGraphRecipe r = rit->second;  // the rebuild overwrites the stored recipe
+            if( !rank )
+                std::cout << "[iMOAB_ComputeScalarProjectionWeights]: rebuilding the communication graph for "
+                             "context "
+                          << key << " over the extended coverage\n";
+            MB_CHK_ERR( iMOAB_ComputeCommGraph( &r.pid1, &r.pid2, &r.comm_raw, &r.group1_raw, &r.group2_raw,
+                                                &r.type1, &r.type2, &r.comp1, &r.comp2 ) );
+        }
+    }
+#endif
+
+    if( validate )
     {
         const double dNormalTolerance = 1.0E-8;
         const double dStrictTolerance = 1.0E-12;
-        weightMap->CheckMap( true, true, ( fMonotoneTypeID && *fMonotoneTypeID ), dNormalTolerance, dStrictTolerance );
+        bool sane                     = true;
+        try
+        {
+            sane = weightMap->CheckMap( true, true, ( fMonotoneTypeID && *fMonotoneTypeID ), dNormalTolerance,
+                                        dStrictTolerance );
+        }
+        catch( Exception& e )
+        {
+            MB_SET_ERR( moab::MB_FAILURE, "TempestRemap exception in CheckMap: " << e.ToString() );
+        }
+        // Not an error: a partially covered source (ocean under an atmosphere) fails the
+        // conservation check legitimately, and CheckMap does not say which check failed.
+        if( !sane && !rank )
+            std::cout << "[iMOAB_ComputeScalarProjectionWeights]: WARNING -- the projection weights failed "
+                         "validation (see the report above)\n";
     }
 
     return moab::MB_SUCCESS;
@@ -6293,7 +6469,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 
-    moab::Range sents, tents;
+    std::vector< moab::EntityHandle > sents, tents;
     if( data_intx.point_cloud )
     {
         appData& data_src = context.appDatas[*tdata.pid_src];
@@ -6302,11 +6478,12 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         {
             moab::Range& covSrcEnts = remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size(), 0. );
-            sents = covSrcEnts;
+            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
         }
         else
         {
-            moab::Range& covSrcEnts = remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+            const std::vector< moab::EntityHandle >& covSrcEnts =
+                remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
             solSTagVals.resize(
                 covSrcEnts.size() * weightMap->GetSourceNDofsPerElement() * weightMap->GetSourceNDofsPerElement(), 0. );
             sents = covSrcEnts;
@@ -6315,11 +6492,12 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         {
             moab::Range& tgtEnts = remapper->GetMeshVertices( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size(), 0. );
-            tents = tgtEnts;
+            tents.assign( tgtEnts.begin(), tgtEnts.end() );
         }
         else
         {
-            moab::Range& tgtEnts = remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+            const std::vector< moab::EntityHandle >& tgtEnts =
+                remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size() * weightMap->GetDestinationNDofsPerElement() *
                                     weightMap->GetDestinationNDofsPerElement(),
                                 0. );
@@ -6328,8 +6506,9 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     }
     else
     {
-        moab::Range& covSrcEnts = remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        moab::Range& tgtEnts    = remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        const std::vector< moab::EntityHandle >& covSrcEnts =
+                remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        const std::vector< moab::EntityHandle >& tgtEnts = remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
         solSTagVals.resize(
             covSrcEnts.size() * weightMap->GetSourceNDofsPerElement() * weightMap->GetSourceNDofsPerElement(), -1.0 );
         solTTagVals.resize( tgtEnts.size() * weightMap->GetDestinationNDofsPerElement() *
@@ -6493,8 +6672,10 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
 
     // Get entity ranges
     moab::TempestRemapper* remapper = tdata.remapper;
-    moab::Range covSrcEnts          = remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-    moab::Range tgtEnts             = remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+    // Element lists in TempestRemap face order, matching the DoF layout of the weight map
+    const std::vector< moab::EntityHandle >& covSrcEnts =
+        remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+    const std::vector< moab::EntityHandle >& tgtEnts = remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
 
     int srcNDof = weightMap->GetSourceNDofsPerElement();
     int tgtNDof = weightMap->GetDestinationNDofsPerElement();
@@ -6505,7 +6686,7 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     if( rval != moab::MB_SUCCESS ) return moab::MB_TAG_NOT_FOUND;
 
     std::vector< double > srcVals( covSrcEnts.size() * srcNDof * srcNDof, 0.0 );
-    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts, &srcVals[0] ) );
+    MB_CHK_ERR( context.MBI->tag_get_data( srcTag, covSrcEnts.data(), covSrcEnts.size(), srcVals.data() ) );
 
     // Get or create lower/upper bound tags on target entities
     size_t nTargetDofs = tgtEnts.size() * tgtNDof * tgtNDof;
@@ -6560,9 +6741,9 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     }
 
     // Write bounds to tags
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts, &loBound[0] ),
+    MB_CHK_SET_ERR( context.MBI->tag_set_data( loTag, tgtEnts.data(), tgtEnts.size(), loBound.data() ),
                     "Failed to set lower bound tag data on target entities" );
-    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts, &hiBound[0] ),
+    MB_CHK_SET_ERR( context.MBI->tag_set_data( hiTag, tgtEnts.data(), tgtEnts.size(), hiBound.data() ),
                     "Failed to set upper bound tag data on target entities" );
 
     return moab::MB_SUCCESS;

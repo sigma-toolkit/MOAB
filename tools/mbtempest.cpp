@@ -65,6 +65,8 @@
 
 // standard C++ includes
 #include <iostream>
+#include <fstream>
+
 #include <iomanip>
 #include <cstdlib>
 #include <vector>
@@ -86,8 +88,25 @@
 // MPI includes
 #include "moab_mpi.h"
 #include "moab/ParallelComm.hpp"
+
 #include "MBParallelConventions.h"
 #endif
+
+// Both are defined below, next to main(). Declared outside the MPI guard so the serial build
+// sees them too.
+static void print_diagnostic_variables( std::ostream& os );
+
+// A vertex whose distance from the origin is within this relative tolerance of the requested
+// radius is already on the sphere and is left exactly as read. Projecting it would move it by an
+// ulp, so that the mesh no longer equals the file it came from -- and a map computed from it can
+// never be bit-for-bit equal to one TempestRemap computes on that file.
+static const double MBTEMPEST_ON_SPHERE_RTOL = 1.0e-12;
+
+static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
+#ifdef MOAB_HAVE_MPI
+                                               MPI_Comm comm,
+#endif
+                                               int rank );
 
 /**
  * @brief Context class for MOAB-TempestRemap tool configuration and state management
@@ -125,12 +144,15 @@ class ToolContext
     bool kdtreeSearch{ true };                ///< Enable KD-tree for spatial searches
     bool advFrontSearch{ false };             ///< Set by "--advfront/-a"; disables kdtreeSearch after parsing
     bool fCheck{ false };                     ///< Enable additional checking during remapping
+    bool fListDiagnostics{ false };           ///< --diagnostics: list the debugging dumps and exit
+    std::string solnOutputPrefix;             ///< --soln_output: write verify meshes with solution tags
+    std::string gllAssembly{ "exchange" };     ///< --gll_assembly: exchange | legacy
     bool fVolumetric{ false };                ///< Enable volumetric (3D) remapping
     bool useGnomonicProjection{ false };      ///< Use gnomonic projection for certain operations
     bool print_diagnostics{ false };          ///< Print detailed diagnostic information
     bool skip_intersection{ false };          ///< Skip intersection computation (for debugging)
     double boxeps{ 1e-7 };                    ///< Epsilon for bounding box checks
-    double epsrel{ ReferenceTolerance };      ///< Relative tolerance for convergence
+    double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
     moab::IntxAreaUtils::AreaMethod areaMethod{ moab::IntxAreaUtils::DEFAULT_AREA_METHOD };
 
@@ -363,10 +385,30 @@ class ToolContext
 
         opts.addOpt< void >( "checkmap", "Check the generated map for conservation and consistency", &fCheck );
 
+        opts.addOpt< void >( "diagnostics",
+                             "List the environment variables that make mbtempest dump internal "
+                             "orderings for bit-for-bit debugging, and exit",
+                             &fListDiagnostics );
+
         opts.addOpt< void >( "verify",
                              "Verify the accuracy of the maps by projecting analytical functions from source to target "
                              "grid by applying the maps",
                              &verifyWeights );
+
+        opts.addOpt< std::string >( "gll_assembly",
+                                    "How rows of a continuous-GLL target are put together across ranks: "
+                                    "'exchange' (default) ships element rows to every rank sharing the node and sums "
+                                    "them in element GLOBAL_ID order, so the map is the same on any rank count "
+                                    "(iMOAB: MOAB_GLL_ASSEMBLY); 'legacy' lets every rank emit its partial rows "
+                                    "(duplicates in the file), for A/B only",
+                                    &gllAssembly );
+
+        opts.addOpt< std::string >( "soln_output",
+                                    "With --verify: also write the source and target meshes carrying the analytical "
+                                    "and projected solution tags, as <prefix>_src.h5m and <prefix>_tgt.h5m. Off by "
+                                    "default; these are debugging aids, and a fixed name would make concurrent runs "
+                                    "collide on one file.",
+                                    &solnOutputPrefix );
 
         opts.addOpt< std::string >( "var",
                                     "Tag name of the variable to use in the verification study (error metrics for user "
@@ -382,6 +424,10 @@ class ToolContext
                             &nlayer_input );
 
         opts.addOpt< double >( "boxeps", "The tolerance for boxes (default=1e-7)", &boxeps );
+        opts.addOpt< double >( "tolerance",
+                               "Tolerance for matching/merging intersection points to existing mesh nodes and edges "
+                               "(default=1e-12, TempestRemap's ReferenceTolerance)",
+                               &epsrel );
 
         opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
 
@@ -393,6 +439,12 @@ class ToolContext
 
         // Parse command line
         opts.parseCommandLine( argc, argv );
+
+        if( fListDiagnostics )
+        {
+            print_diagnostic_variables( std::cout );
+            exit( 0 );
+        }
 
         // "--advfront/-a" requests the advancing-front algorithm, i.e. NOT the Kd-tree search.
         if( advFrontSearch ) kdtreeSearch = false;
@@ -710,6 +762,16 @@ class ToolContext
             {
                 throw std::runtime_error( "Exactly two input filenames must be provided with -l/--load" );
             }
+            // -l names the meshes that will be read, and the read is collective: check them
+            // here, together, rather than letting one rank abort inside it while the rest block.
+            if( moab::MB_SUCCESS != verify_inputs_readable( this->inFilenames,
+#ifdef MOAB_HAVE_MPI
+                                                            MPI_COMM_WORLD,
+#endif
+                                                            this->proc_id ) )
+            {
+                throw std::runtime_error( "Unusable input mesh file (see the message above)" );
+            }
         }
 
         // Process discretization orders
@@ -852,7 +914,14 @@ class ToolContext
         // Parallel configuration
         std::cout << "\n\nParallel Configuration:";
         std::cout << "\n  MPI Processes:          " << this->n_procs;
-        if( this->meshType > moab::TempestRemapper::ICO ) std::cout << "\n  Number of Ghost Layers: " << this->nlayers;
+        if( this->meshType > moab::TempestRemapper::ICO )
+        {
+            std::cout << "\n  Number of Ghost Layers: ";
+            if( this->nlayers == moab::Intx2MeshOnSphere::FULL_COVERAGE )
+                std::cout << "full source mesh on every rank";
+            else
+                std::cout << this->nlayers;
+        }
 
         std::cout << "\n\n" << std::string( width, '=' ) << "\n\n";
     }
@@ -927,16 +996,45 @@ class ToolContext
         // "intbilin" and "intbilingb" were previously omitted here purely
         // because this test matched on the user-facing --fvmethod string and
         // only listed two of the four names; they silently ran with 0 layers.
+        //
+        // "invdist" was omitted for the same reason and is the same kind of method even though
+        // it builds no dual mesh: LinearRemapFVtoFVInvDist locates the source face nearest to
+        // each quadrature point with a kd-tree over the coverage and then walks that face's
+        // edge neighbours. At a coverage boundary those neighbours are InvalidFace, so the
+        // inverse-distance weights are normalised over a short stencil -- visible as entries
+        // going missing as the rank count rises (88528 serial, 88464 at np2, 88364 at np4).
+        // Ghost layers are what the kernel needs; the intersection mesh it still uses.
         const bool needsDualMesh = ( this->fvMethod == "delaunay" || this->fvMethod == "bilin" ||
                                      this->fvMethod == "intbilin" || this->fvMethod == "intbilingb" );
+        const bool needsGhostLayers = ( needsDualMesh || this->fvMethod == "invdist" );
 
-        if( needsDualMesh )
+        if( needsGhostLayers )
         {
             this->nlayers = 3;  // conservative
             // Only "bilin" and "delaunay" work purely off the coverage mesh.
             // The integrated variants quadrature over the overlap polygons
             // (they take meshOverlap), so the intersection is still required.
-            if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" ) this->skip_intersection = true;
+            if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" )
+            {
+                this->skip_intersection = true;
+                // Both run native kernels that compute the global answer from the local
+                // coverage and certify it (LinearRemapBilinear_MOAB: every dual face used is a
+                // closed ring; LinearRemapDelaunay_MOAB: every triangle's circumcircle stays
+                // clear of the coverage boundary). bilin needs the dual face around the source
+                // vertex nearest each target, so one layer beyond the covering cells suffices
+                // and two is margin; a Delaunay circumcircle can reach about two cells out, so
+                // delaunay takes three. An insufficient halo is an error, never a wrong weight.
+                // --ghost -2 still gives every rank the whole source mesh.
+                this->nlayers = ( this->fvMethod == "bilin" ) ? 2 : 3;
+            }
+        }
+        else if( this->disc_methods[0] == "cgll" || this->disc_methods[0] == "dgll" )
+        {
+            // A spectral-element source needs no neighbours: every kernel samples only the
+            // source element behind each overlap piece, and the continuous nodal areas are
+            // assembled across ranks rather than read off a halo. The p+1 rule below is the
+            // finite-volume reconstruction stencil and does not apply to a spectral order.
+            this->nlayers = 0;
         }
         else
         {
@@ -945,8 +1043,9 @@ class ToolContext
             this->nlayers = ( this->mapOptions.nPin > 1 ) ? this->mapOptions.nPin + 1 : 0;
         }
 
-        // User-supplied value always overrides the internal default (even 0 is valid).
-        if( nlayer_input >= 0 )
+        // User-supplied value always overrides the internal default (even 0 is valid, and so is
+        // --ghost -2 to ask for the full source mesh on every rank explicitly).
+        if( nlayer_input >= 0 || nlayer_input == moab::Intx2MeshOnSphere::FULL_COVERAGE )
         {
             this->nlayers = nlayer_input;
         }
@@ -967,6 +1066,117 @@ static inline double sample_stationary_vortex( double dLon, double dLat ) noexce
 /////////////////////////////////////////////////////////////
 
 //#define MOAB_DBG
+// Every environment variable mbtempest reads. These write internal orderings and intermediate
+// quantities that no command-line output exposes, and they exist because a bit-for-bit
+// difference between two runs is almost always a difference in one of them. Keep this list in
+// step with the getenv() calls in src/Remapping and src/IntxMesh -- it is what --diagnostics
+// prints, and it is the only place they are documented.
+// Are the input meshes actually there, and not empty?
+//
+// A parallel read is collective: if one rank finds the file missing or truncated it aborts
+// inside the read while the others stay blocked in it, so the job hangs and the test reports a
+// timeout instead of naming the file. That has happened twice -- once when a partitioned mesh
+// was overwritten by a concurrent mbpart run, and once when a re-download truncated a mesh to
+// zero bytes -- and both times the timeout said nothing. Check first, agree across ranks, and
+// fail with the file name.
+static moab::ErrorCode verify_inputs_readable( const std::vector< std::string >& files,
+#ifdef MOAB_HAVE_MPI
+                                               MPI_Comm comm,
+#endif
+                                               int rank )
+{
+    int bad = 0;
+    std::string message;
+    for( size_t i = 0; i < files.size(); ++i )
+    {
+        if( files[i].empty() ) continue;
+        std::ifstream f( files[i].c_str(), std::ios::binary | std::ios::ate );
+        if( !f.good() )
+        {
+            bad = 1;
+            message += "\n  missing or unreadable: " + files[i];
+        }
+        else if( f.tellg() == std::streampos( 0 ) )
+        {
+            bad = 1;
+            message += "\n  present but empty (0 bytes): " + files[i];
+        }
+    }
+    int anybad = bad;
+#ifdef MOAB_HAVE_MPI
+    // Every rank must reach the same verdict, or the ones that are happy block in the read.
+    MPI_Allreduce( &bad, &anybad, 1, MPI_INT, MPI_MAX, comm );
+#endif
+    if( anybad )
+    {
+        if( bad )
+            std::cerr << "[mbtempest] rank " << rank << ": unusable input mesh file(s):" << message << "\n";
+        else
+            std::cerr << "[mbtempest] rank " << rank
+                      << ": another rank reported an unusable input mesh file; stopping together.\n";
+        return moab::MB_FILE_DOES_NOT_EXIST;
+    }
+    return moab::MB_SUCCESS;
+}
+
+
+static void print_diagnostic_variables( std::ostream& os )
+{
+    os << "\nmbtempest diagnostic dumps\n"
+       << "--------------------------\n"
+       << "Set a variable to a path PREFIX; each MPI rank writes <prefix>.<rank>. They are\n"
+       << "independent, cost nothing when unset, and do not change the computed map.\n\n"
+
+       << "MBTEMPEST_DUMP_OVERLAP_ORDER=<prefix>\n"
+       << "    Every overlap (intersection) polygon in the order this rank visits it:\n"
+       << "        <source GLOBAL_ID> <target GLOBAL_ID> <ghost flag> <area> | <x y z> ...\n"
+       << "    The visiting order is what the per-cell area sums depend on, and the vertices\n"
+       << "    are written at 17 digits because a mesh export is not precise enough to compare\n"
+       << "    intersection geometry. Use it when cell areas or conservative weights differ\n"
+       << "    between two runs: it separates a differing piece SET from differing piece AREAS\n"
+       << "    from a differing polygon.\n\n"
+
+       << "MBTEMPEST_DUMP_STENCIL=<prefix>\n"
+       << "    The reconstruction stencil of every source cell, in the order the least-squares\n"
+       << "    fit consumes it:\n"
+       << "        <source GLOBAL_ID> <n> <adjacent GLOBAL_ID>:<ring distance> ...\n"
+       << "    Use it for high-order FV (-o 2 and above): a differing stencil set means the\n"
+       << "    coverage is truncating a ring, which needs more ghost layers, not a fix in the\n"
+       << "    fit.\n\n"
+
+       << "MBTEMPEST_DUMP_GLL_ASSEMBLY=<prefix>\n"
+       << "    For a continuous-GLL source, the term list of each degree of freedom's nodal\n"
+       << "    area, in the order the direct-stiffness sum adds them:\n"
+       << "        <GLOBAL_DOFS> <n> <element GLOBAL_ID>:<element Jacobian> ... = <sum>\n"
+       << "    Use it when area_a differs for a CGLL source: a differing term SET means the\n"
+       << "    sum is partial on that rank and the nodes need cross-rank assembly; the same\n"
+       << "    set in a different ORDER means only the summation order needs fixing.\n\n"
+
+       << "MBTEMPEST_DUMP_INCIRCLE=<prefix>\n"
+       << "    Near-degenerate in-circle tests from the native Delaunay kernel: the quads whose\n"
+       << "    four points are co-circular to within the tolerance, where the diagonal is\n"
+       << "    chosen by the GLOBAL_ID tie-break rather than by geometry.\n\n"
+
+       << "MBTEMPEST_DUMP_APPLY=<prefix>\n"
+       << "    The vectors of every forward apply (--verify, or an iMOAB projection), one file\n"
+       << "    per rank per apply, <prefix>.<apply>.<rank>:\n"
+       << "        C <source gdof> <value>          each source column that had a value\n"
+       << "        R <target gdof> <owned> <result> each target row (owned = 1 on the DoF owner)\n"
+       << "    Use it when a projected field differs between rank counts: a differing column\n"
+       << "    means the coverage did not receive that source value; equal columns with a\n"
+       << "    differing row mean the row itself differs. Compare with cmp_apply_dump.py.\n\n"
+
+       << "MBTEMPEST_DUMP_GLL2_INPUTS=<file>\n"
+       << "    Everything the GLL->GLL kernel is handed, at full precision: corrected source,\n"
+       << "    target and overlap face areas (SA/TA/OA), the per-element GLL Jacobians (JI/JO),\n"
+       << "    the target nodal areas (NA) and the face vertices (SN/TN). The same records can\n"
+       << "    be produced from an instrumented native GenerateOfflineMap; if they agree and the\n"
+       << "    weights do not, the difference is in the kernel body or in the compiler's\n"
+       << "    floating-point code generation (see -ftrapping-math in the design notes).\n\n"
+
+       << "Comparison scripts for these dumps live with the regression suite.\n\n";
+}
+
 int main( int argc, char* argv[] )
 {
     try
@@ -1018,7 +1228,14 @@ int main( int argc, char* argv[] )
     moab::TempestRemapper remapper( mbCore );
 #endif
     remapper.meshValidate     = true;
-    remapper.constructEdgeMap = true;
+    // The Tempest edge map is only consumed by the continuous/discontinuous GLL machinery; for an
+    // FV-FV overlap computation it costs minutes on very large meshes and is never read.
+    {
+        bool allFV = true;
+        for( const auto& m : runCtx->disc_methods )
+            allFV = allFV && ( m == "fv" );
+        remapper.constructEdgeMap = !( allFV && runCtx->meshType == moab::TempestRemapper::OVERLAP_MOAB );
+    }
     remapper.initialize();
     // The command-line choice supersedes the remapper default, so that intersection,
     // coverage construction and orientation fixups all use one formula.
@@ -1245,6 +1462,30 @@ int main( int argc, char* argv[] )
                             "Failed to enforce positive orientation" );
             velist[2] = tgtverts.size();
             velist[3] = tgtelems.size();
+
+#ifdef MOAB_HAVE_MPI
+            // A rank with no elements of either mesh is almost always a file with fewer
+            // PARALLEL_PARTITION sets than ranks (READ_PART hands out one set per rank). Left
+            // alone it surfaces later as "Accepting empty array to indicate mesh tag" and a
+            // segfault deep in the intersection; say what it is while the cause is still visible.
+            if( nprocs > 1 )
+            {
+                int local[2] = { srcelems.empty() ? 1 : 0, tgtelems.empty() ? 1 : 0 }, empty[2] = { 0, 0 };
+                MPI_Allreduce( local, empty, 2, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
+                if( empty[0] || empty[1] )
+                {
+                    if( srcelems.empty() )
+                        std::cerr << "[" << proc_id << "] no source elements: " << runCtx->inFilenames[0] << "\n";
+                    if( tgtelems.empty() )
+                        std::cerr << "[" << proc_id << "] no target elements: " << runCtx->inFilenames[1] << "\n";
+                    MB_SET_ERR( moab::MB_FAILURE, empty[0] << " rank(s) hold no source and " << empty[1]
+                                                           << " no target elements with " << nprocs
+                                                           << " ranks; the partitioned file(s) most likely have fewer "
+                                                              "PARALLEL_PARTITION sets than ranks (mbpart with the "
+                                                              "same number of parts as ranks, or fewer ranks)" );
+                }
+            }
+#endif
         }
         //MB_CHK_SET_ERR( mbCore->write_file( "source_mesh.h5m", nullptr, writeOptions, &runCtx->meshsets[0], 1 ), "Could not write source mesh" );
         //MB_CHK_SET_ERR( mbCore->write_file( "target_mesh.h5m", nullptr, writeOptions, &runCtx->meshsets[1], 1 ), "Could not write target mesh" );
@@ -1269,6 +1510,7 @@ int main( int argc, char* argv[] )
                           << runCtx->nlayers << "); pass '--ghost 0' to force the gnomonic coverage path.\n";
             runCtx->useGnomonicProjection = false;
         }
+        remapper.SetSourceDofTagName( runCtx->doftag_names[0] );
         MB_CHK_SET_ERR( remapper.ConstructCoveringSet( runCtx->epsrel, 1.0, 1.0, runCtx->boxeps, runCtx->rrmGrids,
                                                        runCtx->useGnomonicProjection, runCtx->nlayers ),
                         "Failed to construct covering set" );
@@ -1444,6 +1686,23 @@ int main( int argc, char* argv[] )
                 MB_CHK_SET_ERR( mbCore->write_file( sstr.str().c_str(), nullptr, writeOptions, &writableOverlapSet, 1 ),
                                 "Failed to write the writable overlap set" );
             }
+
+            // With a TempestRemap extension (.g), also write the overlap in TempestRemap's own
+            // format, with source/target parent indices (el_parent_a/b). GenerateOfflineMap can
+            // then compute a map on exactly this overlap, which is the only way to compare the
+            // MOAB kernels against the native ones without the intersection algorithm in between.
+            // Serial only: the Tempest mesh on a rank is that rank's slice.
+            if( !runCtx->skip_io && nprocs == 1 && runCtx->computeWeights &&
+                runCtx->intxFilename.substr( lastindex ) == ".g" )
+            {
+                Mesh* ovTempest = remapper.GetMesh( moab::Remapper::OverlapMesh );
+                if( ovTempest && ovTempest->faces.size() )
+                {
+                    std::cout << "Writing out the TempestRemap intersection mesh file to " << runCtx->intxFilename
+                              << std::endl;
+                    ovTempest->Write( runCtx->intxFilename, NcFile::Netcdf4 );
+                }
+            }
         }
 
         if( runCtx->computeWeights )
@@ -1454,6 +1713,13 @@ int main( int argc, char* argv[] )
             runCtx->timer_push( "setup computation of weights" );
             // Call to generate the remapping weights with the tempest meshes
             moab::TempestOnlineMap* weightMap = new moab::TempestOnlineMap( &remapper );
+            if( runCtx->gllAssembly == "exchange" )
+                weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Exchange );
+            else if( runCtx->gllAssembly == "legacy" )
+                weightMap->SetGllRowAssembly( moab::TempestOnlineMap::GllRowAssembly::Legacy );
+            else
+                MB_SET_ERR( moab::MB_FAILURE, "--gll_assembly must be 'exchange' or 'legacy', got '"
+                                                  << runCtx->gllAssembly << "'" );
             runCtx->timer_pop();
 
             runCtx->timer_push( "compute weights with TempestRemap" );
@@ -1471,7 +1737,12 @@ int main( int argc, char* argv[] )
 
             // Invoke the CheckMap routine on the TempestRemap serial interface directly, if running
             // on a single process
-            if( runCtx->fCheck )
+            // TempestRemap's CheckMap sees one rank's rows, columns and areas, so in parallel it
+            // checks nothing meaningful and trips on a matrix wider than the coverage (columns
+            // appended by the cross-rank row assembly). The parallel checks -- IsConsistent over
+            // owned rows, IsConservative by global column id, IsMonotone -- already ran inside
+            // GenerateRemappingWeights and fail it on error.
+            if( runCtx->fCheck && nprocs == 1 )
             {
                 const double dNormalTolerance = 1.0E-8;
                 const double dStrictTolerance = 1.0E-12;
@@ -1563,10 +1834,10 @@ int main( int argc, char* argv[] )
                                     "Failed to get projected solution on target grid" );
                 }
 
-                // if( !runCtx->skip_io )
+                if( !runCtx->solnOutputPrefix.empty() )
                 {
-                    MB_CHK_SET_ERR( mbCore->write_file( "srcWithSolnTag.h5m", nullptr, writeOptions,
-                                                        &runCtx->meshsets[0], 1 ),
+                    MB_CHK_SET_ERR( mbCore->write_file( ( runCtx->solnOutputPrefix + "_src.h5m" ).c_str(), nullptr,
+                                                        writeOptions, &runCtx->meshsets[0], 1 ),
                                     "Failed to write the source mesh with solution tag" );
                 }
 
@@ -1576,16 +1847,16 @@ int main( int argc, char* argv[] )
                                 "Failed to apply weights" );
                 runCtx->timer_pop();
 
-                // if( !runCtx->skip_io )
+                if( !runCtx->solnOutputPrefix.empty() )
                 {
-                    MB_CHK_SET_ERR( mbCore->write_file( "tgtWithSolnTag2.h5m", nullptr, writeOptions,
-                                                        &runCtx->meshsets[1], 1 ),
+                    MB_CHK_SET_ERR( mbCore->write_file( ( runCtx->solnOutputPrefix + "_tgt.h5m" ).c_str(), nullptr,
+                                                        writeOptions, &runCtx->meshsets[1], 1 ),
                                     "Failed to write the target mesh with projected solution tag" );
                 }
 
                 if( nprocs == 1 && runCtx->baselineFile.size() )
                 {
-                    // save the field from tgtWithSolnTag2 in a text file, and global ids for cells
+                    // save the projected field in a text file, and global ids for cells
                     moab::Range tgtEntities;
                     if( runCtx->disc_methods[1] == "pcloud" )
                     {
@@ -1614,10 +1885,10 @@ int main( int argc, char* argv[] )
                     fs.close();
                     // for good measure, save the source file too, with the tag AnalyticalSolnSrcExact
                     // it will be used later to test, along with a target file
-                    if( !runCtx->skip_io )
+                    if( !runCtx->solnOutputPrefix.empty() )
                     {
-                        MB_CHK_SET_ERR( mbCore->write_file( "srcWithSolnTag.h5m", nullptr, writeOptions,
-                                                            &runCtx->meshsets[0], 1 ),
+                        MB_CHK_SET_ERR( mbCore->write_file( ( runCtx->solnOutputPrefix + "_src.h5m" ).c_str(), nullptr,
+                                                            writeOptions, &runCtx->meshsets[0], 1 ),
                                         "Failed to write the source mesh with solution tag" );
                     }
                 }
@@ -1651,6 +1922,16 @@ int main( int argc, char* argv[] )
     catch( const std::exception& e )
     {
         std::cerr << "[mbtempest] Fatal error: " << e.what() << std::endl;
+#ifdef MOAB_HAVE_MPI
+        MPI_Abort( MPI_COMM_WORLD, 1 );
+#endif
+        return 1;
+    }
+    catch( const Exception& e )
+    {
+        // TempestRemap's Exception does not derive from std::exception, so without this clause
+        // every _EXCEPTION*() in a kernel or the map writer surfaced as "unknown exception".
+        std::cerr << "[mbtempest] Fatal error (TempestRemap): " << e.ToString() << std::endl;
 #ifdef MOAB_HAVE_MPI
         MPI_Abort( MPI_COMM_WORLD, 1 );
 #endif
@@ -1795,7 +2076,7 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
             remapper.SetMeshType( Remapper::TargetMesh, metadata );
         }
 
-        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[1], radius_dest ),
+        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[1], radius_dest, MBTEMPEST_ON_SPHERE_RTOL ),
                         "Failed to preprocess MOAB Target mesh" );
     }
 
@@ -1820,7 +2101,7 @@ moab::ErrorCode handleOverlapMOAB( ToolContext& ctx, moab::TempestRemapper& rema
             remapper.SetMeshType( Remapper::SourceMesh, metadata );
         }
 
-        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[0], radius_src ),
+        MB_CHK_SET_ERR( IntxUtils::ScaleToRadius( ctx.mbcore, ctx.meshsets[0], radius_src, MBTEMPEST_ON_SPHERE_RTOL ),
                         "Failed to preprocess MOAB Source mesh" );
     }
 

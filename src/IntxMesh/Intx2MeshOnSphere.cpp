@@ -244,6 +244,52 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
 // also, we could just create new vertices every time, and merge only in the end;
 // could be too expensive, and the tolerance for merging could be an
 // interesting topic
+// Position of a new intersection node as a function of the two mesh edges only.
+//
+// The 2D clipping finds that point pp lies on target edge (a0,a1) and on some source edge; the
+// straightforward 3D position -- reverse gnomonic projection of pp in the gnomonic plane of the
+// *current* target cell -- differs in its last bits between the two target cells sharing that edge,
+// between the two source cells sharing the source edge, and therefore between traversal orders and
+// between parallel decompositions (a neighbouring cell on another rank recomputes the node instead
+// of reusing it). Every downstream area and weight inherits that noise.
+//
+// Here the position is instead the intersection of the two great circles through the edges, with
+// the endpoints of each edge put in a fixed (lexicographic) order first, so the result is
+// bitwise identical no matter which cell, which orientation, which rank or which order computes it.
+// The gnomonic estimate `posEstimate` is used only for two discrete decisions (which source edge,
+// which of the two antipodal intersections) and as a safety check; if anything looks degenerate
+// the estimate is kept.
+static bool lexicographically_less( const CartVect& p, const CartVect& q )
+{
+    if( p[0] != q[0] ) return p[0] < q[0];
+    if( p[1] != q[1] ) return p[1] < q[1];
+    return p[2] < q[2];
+}
+
+static bool canonical_edge_intersection( const CartVect& a0In,
+                                         const CartVect& a1In,
+                                         const CartVect& b0In,
+                                         const CartVect& b1In,
+                                         const CartVect& posEstimate,
+                                         double radius,
+                                         double tolerance,
+                                         CartVect& result )
+{
+    CartVect a0 = a0In, a1 = a1In, b0 = b0In, b1 = b1In;
+    if( lexicographically_less( a1, a0 ) ) std::swap( a0, a1 );
+    if( lexicographically_less( b1, b0 ) ) std::swap( b0, b1 );
+    const CartVect n1 = a0 * a1;  // great-circle normals (cross products)
+    const CartVect n2 = b0 * b1;
+    CartVect p        = n1 * n2;
+    const double len  = p.length();
+    if( !( len > 0.0 ) ) return false;  // parallel arcs; keep the estimate
+    p *= ( radius / len );
+    if( p % posEstimate < 0.0 ) p = -p;  // pick the antipode nearest to the estimate
+    if( ( p - posEstimate ).length() > tolerance ) return false;  // inconsistent; keep the estimate
+    result = p;
+    return true;
+}
+
 ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandle src, int nsBlue, double* iP, int nP )
 {
 #ifdef ENABLE_DEBUG
@@ -291,7 +337,7 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
         {
             // int node = tgtTri.v[j];
             double d2 = IntxUtils::dist2( pp, &tgtCoords2D[2 * j] );
-            if( d2 < epsilon_1 / 1000 )  // two orders of magnitude smaller than it should, to avoid concave polygons
+            if( d2 < epsilon_1 )  // snap to an existing node within the merge tolerance
             {
 
                 foundIds[i] = tgtConn[j];  // no new node
@@ -312,7 +358,7 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
         {
             // int node = srcTri.v[j];
             double d2 = IntxUtils::dist2( pp, &srcCoords2D[2 * j] );
-            if( d2 < epsilon_1 / 1000 )
+            if( d2 < epsilon_1 )
             {
                 // suspect is srcConn[j] corresponding in mbOut
 
@@ -366,6 +412,36 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
                     return MB_FAILURE;
                 }
                 std::vector< EntityHandle >* expts = extraNodesVec[indx];
+
+                // Replace the plane-dependent position by the canonical one (see
+                // canonical_edge_intersection): find the source edge pp lies on with the same
+                // minimum-area criterion used above for the target edge.
+                {
+                    double minAreaS = 1.e+38;
+                    int kmin        = -1;
+                    for( int k = 0; k < nsBlue; k++ )
+                    {
+                        int k1       = ( k + 1 ) % nsBlue;
+                        double areaS = fabs( IntxUtils::area2D( &srcCoords2D[2 * k], &srcCoords2D[2 * k1], pp ) );
+                        double checkS = IntxUtils::dist2( &srcCoords2D[2 * k], pp ) +
+                                        IntxUtils::dist2( &srcCoords2D[2 * k1], pp ) -
+                                        IntxUtils::dist2( &srcCoords2D[2 * k], &srcCoords2D[2 * k1] );
+                        if( areaS < minAreaS && checkS < 2 * epsilon_1 )
+                        {
+                            kmin     = k;
+                            minAreaS = areaS;
+                        }
+                    }
+                    if( kmin >= 0 && minAreaS < epsilon_1 / 2 )
+                    {
+                        CartVect canon;
+                        if( canonical_edge_intersection( tgtCoords[index_min], tgtCoords[( index_min + 1 ) % nsTgt],
+                                                         srcCoords[kmin], srcCoords[( kmin + 1 ) % nsBlue], pos, Rdest,
+                                                         2 * epsilon_1, canon ) )
+                            pos = canon;
+                    }
+                }
+
                 // if the points pp is between extra points, then just give that id
                 // if not, create a new point, (check the id)
                 // get the coordinates of the extra points so far
@@ -384,6 +460,20 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
                         {
                             found       = 1;
                             foundIds[i] = ( *expts )[k];
+                            // The two positions agree to within the merge tolerance but need
+                            // not agree to the bit: where a target edge crosses a source
+                            // *vertex* (a cube corner, say) the minimum-area test can pick
+                            // either of the two source edges meeting there, and the two
+                            // canonical intersections differ in the last bits. Keeping
+                            // whichever was created first makes the node's position depend on
+                            // the order cells were visited -- and that moved a handful of
+                            // overlap-polygon areas, hence a few weights, between two element
+                            // orderings and between two decompositions. Every visitor computes
+                            // its own candidate before reaching here, so the candidate set is
+                            // the same everywhere; keeping the lexicographic minimum of the set
+                            // makes the stored position independent of the order they arrive.
+                            if( lexicographically_less( pos, coords1[k] ) )
+                                MB_CHK_ERR( mb->set_coords( &( *expts )[k], 1, pos.array() ) );
 #ifdef CHECK_CONVEXITY
                             otherIntx++;
 #endif
@@ -402,6 +492,50 @@ ErrorCode Intx2MeshOnSphere::findNodes( EntityHandle tgt, int nsTgt, EntityHandl
                     // CID 181168; avoid leak storage error
                     MB_CHK_ERR( mb->add_entities( outSet, &outNode, 1 ) );
                     foundIds[i] = outNode;
+                    found       = 1;
+                }
+            }
+        }
+        if( !found )
+        {
+            // Last resort before giving up: when a target edge and a source edge are nearly collinear
+            // (consecutive edges of a shared grid line, say), their computed intersection can slide
+            // along the line by ~ roundoff / sin(angle) -- far more than epsilon_1 -- and ends up
+            // just beyond the shared vertex, matching no vertex and no edge span. Such a point is
+            // geometrically that vertex: snap to the nearest target (preferred) or source vertex if
+            // it is within a small fraction of the shortest target edge.
+            {
+                double minEdge = 1.e+38;
+                for( int j1 = 0; j1 < nsTgt; j1++ )
+                {
+                    int j2 = ( j1 + 1 ) % nsTgt;
+                    minEdge =
+                        std::min( minEdge, IntxUtils::dist2( &tgtCoords2D[2 * j1], &tgtCoords2D[2 * j2] ) );
+                }
+                const double snapTol = 1.e-4 * minEdge;
+                double bestDist      = snapTol;
+                EntityHandle bestId  = (EntityHandle)0;
+                for( int j1 = 0; j1 < nsTgt; j1++ )
+                {
+                    double d = IntxUtils::dist2( pp, &tgtCoords2D[2 * j1] );
+                    if( d < bestDist )
+                    {
+                        bestDist = d;
+                        bestId   = tgtConn[j1];
+                    }
+                }
+                for( int j1 = 0; j1 < nsBlue; j1++ )
+                {
+                    double d = IntxUtils::dist2( pp, &srcCoords2D[2 * j1] );
+                    if( d < bestDist )
+                    {
+                        bestDist = d;
+                        bestId   = srcConn[j1];
+                    }
+                }
+                if( bestId != (EntityHandle)0 )
+                {
+                    foundIds[i] = bestId;  // correct_polygon() below collapses the repeated node
                     found       = 1;
                 }
             }
@@ -910,8 +1044,10 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
     int size_gdofs_tag = 0;
     std::vector< int > valsDOFs;
     Tag gdsTag = nullptr;
-    // do not check errors. If gdsTag == nullptr, then no tag found
-    mb->tag_get_handle( "GLOBAL_DOFS", gdsTag );
+    // do not check errors. If gdsTag == nullptr, then no tag found. The name is the source's
+    // DoF tag (GLOBAL_DOFS unless set_coverage_dof_tag_name() said otherwise); GLOBAL_ID is
+    // already carried separately.
+    if( coverageDofTagName != "GLOBAL_ID" ) mb->tag_get_handle( coverageDofTagName.c_str(), gdsTag );
 
     // detect GRID_IMASK tag (set by SCRIP reader on masked meshes; default=1=unmasked)
     int size_imask_tag = 0;
@@ -1053,7 +1189,13 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
     // for bilinear mesh, we need an extra layer, which we will get by increasing the epsilon to catch the extra layer
     // it will depend on the size of the source mesh
     // so we will compute the max diagonal length for each cell, on the sphere, so we will modify box_error
-    if( nb_ghost_layers > 0 )
+    //
+    // This widening is a geometric safety margin, not the literal ghost-element fetch: even with
+    // nb_ghost_layers == 0 (e.g. a CGLL/DGLL source, which needs no neighbour elements at all),
+    // the coarse bounding-box test used to decide covering-set membership still needs slack, or
+    // it silently drops source cells that truly overlap a target cell near a partition boundary.
+    // Always thicken by at least one cell diagonal; nb_ghost_layers only adds further margin on
+    // top for methods (bilinear/delaunay/invdist) that also need literal neighbour layers.
     {
         double diagonal;
         MB_CHK_SET_ERR( IntxUtils::max_diagonal( mb, meshCells, max_edges_1, diagonal ), "can't get max diagonal" );
@@ -1061,7 +1203,8 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         double global_diag = 0;
         mpi_err = MPI_Allreduce( &diagonal, &global_diag, 1, MPI_DOUBLE, MPI_MAX, parcomm->proc_config().proc_comm() );
         if( MPI_SUCCESS != mpi_err ) return MB_FAILURE;
-        double extra_thickness = global_diag * nb_ghost_layers;
+        const int effective_layers = std::max( nb_ghost_layers, 1 );
+        double extra_thickness     = global_diag * effective_layers;
         if( gnomonic ) extra_thickness *= sqrt( 3. );
         box_error += extra_thickness;  //
         if( !my_rank )
@@ -1074,6 +1217,19 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         const EntityHandle* conn;
         int num_nodes;
         MB_CHK_SET_ERR( mb->get_connectivity( q, conn, num_nodes ), "can't get connectivity on cell" );
+
+        // Full coverage: every rank receives the whole source mesh. Used by remap methods that
+        // are global algorithms -- LinearRemapBilinear switches to a different, local-dual
+        // algorithm as soon as the mesh it is given has a boundary edge, and
+        // LinearRemapTriangulation's Delaunay triangulation of a subset is not the restriction of
+        // the triangulation of the whole -- so no finite number of ghost layers can make their
+        // parallel result equal the serial one; only the full point set can.
+        if( nb_ghost_layers == FULL_COVERAGE )
+        {
+            for( int p = 0; p < numprocs; p++ )
+                Rto[p].insert( q );
+            continue;
+        }
 
         // first decide what planes need to consider
         std::set< int > planes;  // if this list contains more than 3 planes, we have a very bad mesh!!!
@@ -1429,7 +1585,7 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
                 valsDOFs[j] = TLq.vi_wr[sizeTuple * i + currentIndexIntTuple + j];
             }
             MB_CHK_SET_ERR( mb->tag_set_data( gdsTag, &new_element, 1, &valsDOFs[0] ),
-                            "can't set GLOBAL_DOFS data on coverage mesh" );
+                            "can't set DoF tag data on coverage mesh" );
         }
         // check if we need to retrieve and set GRID_IMASK data on covering source cells
         if( size_imask_tag )

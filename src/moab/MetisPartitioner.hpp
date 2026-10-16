@@ -48,8 +48,6 @@ class MetisPartitioner : public PartitionerBase< idx_t >
                                                    const int part_dim           = 3,
                                                    const bool write_as_sets     = true,
                                                    const bool write_as_tags     = false,
-                                                   const int obj_weight         = 0,
-                                                   const int edge_weight        = 0,
                                                    const int projection_type    = 0,
                                                    const bool recompute_rcb_box = false,
                                                    const bool print_time        = false );
@@ -116,8 +114,6 @@ inline ErrorCode MetisPartitioner::partition_mesh_and_geometry( const double,
                                                                 const int part_dim,
                                                                 const bool write_as_sets,
                                                                 const bool write_as_tags,
-                                                                const int,
-                                                                const int,
                                                                 const int,
                                                                 const bool,
                                                                 const bool print_time )

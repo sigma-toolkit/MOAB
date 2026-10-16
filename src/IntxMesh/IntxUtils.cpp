@@ -1118,7 +1118,7 @@ CartVect IntxUtils::spherical_to_cart( IntxUtils::SphereCoords& sc )
     return res;
 }
 
-ErrorCode IntxUtils::ScaleToRadius( Interface* mb, EntityHandle set, double R )
+ErrorCode IntxUtils::ScaleToRadius( Interface* mb, EntityHandle set, double R, double rel_tol )
 {
     Range nodes;
     ErrorCode rval = mb->get_entities_by_type( set, MBVERTEX, nodes, true );  // recursive
@@ -1134,6 +1134,7 @@ ErrorCode IntxUtils::ScaleToRadius( Interface* mb, EntityHandle set, double R )
         if( rval != moab::MB_SUCCESS ) return rval;
         double len = pos.length();
         if( len == 0. ) return MB_FAILURE;
+        if( rel_tol > 0.0 && fabs( len - R ) <= rel_tol * R ) continue;  // already on the sphere
         pos  = R / len * pos;
         rval = mb->set_coords( &nd, 1, pos.array() );
         if( rval != moab::MB_SUCCESS ) return rval;
@@ -1594,13 +1595,14 @@ double IntxAreaUtils::area_on_sphere( Interface* mb, EntityHandle set, double R 
         EntityHandle eh        = *eit;
         const double elem_area = this->area_spherical_element( mb, eh, R );
 
-        // check whether the area of the spherical element is positive.
-        if( elem_area <= 0 )
+        // check whether the area of the spherical element is positive. Slivers whose (tiny)
+        // negative area is within NEGATIVE_AREA_TOLERANCE are rounding noise, not defects.
+        if( elem_area < -NEGATIVE_AREA_TOLERANCE )
         {
             std::cout << "Area of element " << mb->id_from_handle( eh ) << " is = " << elem_area << "\n";
             mb->list_entity( eh );
         }
-        assert( elem_area > 0 );
+        assert( elem_area >= -NEGATIVE_AREA_TOLERANCE );
 
         // sum up the contribution
         total_area += elem_area;

@@ -136,6 +136,10 @@ ErrorCode TempestRemapper::clear()
     m_covering_source_vertices.clear();
     m_target_entities.clear();
     m_target_vertices.clear();
+    m_source_ordered.clear();
+    m_covering_source_ordered.clear();
+    m_target_ordered.clear();
+    m_overlap_ordered.clear();
     m_overlap_entities.clear();
 
     return MB_SUCCESS;
@@ -226,14 +230,23 @@ ErrorCode TempestRemapper::ConvertTempestMesh( Remapper::IntersectionContext ctx
     if( ctx == Remapper::SourceMesh )
     {
         if( outputEnabled ) std::cout << "Converting (source) TempestRemap Mesh object to MOAB representation ...\n";
-        return convert_tempest_mesh_private( m_source_type, m_source, m_source_set, m_source_entities,
-                                             &m_source_vertices );
+        MB_CHK_ERR( convert_tempest_mesh_private( m_source_type, m_source, m_source_set, m_source_entities,
+                                                  &m_source_vertices ) );
+        // SetMeshSet is the other populator of the ordered lists (a MOAB mesh loaded from file,
+        // then converted TO Tempest); this is the reverse direction -- a Tempest Mesh built
+        // natively and converted here TO MOAB -- and every reader of GetMeshEntitiesOrdered
+        // (GetIMasks, SetDOFmapAssociation's tag_get_data on the ordered handle array, ...)
+        // needs the same invariant regardless of which direction populated m_source_entities.
+        set_ordered_from_range( m_source_entities, m_source_ordered );
+        return moab::MB_SUCCESS;
     }
     else if( ctx == Remapper::TargetMesh )
     {
         if( outputEnabled ) std::cout << "Converting (target) TempestRemap Mesh object to MOAB representation ...\n";
-        return convert_tempest_mesh_private( m_target_type, m_target, m_target_set, m_target_entities,
-                                             &m_target_vertices );
+        MB_CHK_ERR( convert_tempest_mesh_private( m_target_type, m_target, m_target_set, m_target_entities,
+                                                  &m_target_vertices ) );
+        set_ordered_from_range( m_target_entities, m_target_ordered );
+        return moab::MB_SUCCESS;
     }
     else if( ctx != Remapper::DEFAULT )
     {
@@ -600,7 +613,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         if( !m_source ) m_source = new Mesh();
         if( outputEnabled ) dbgprint.printf( 0, "Converting (source) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_source, m_source_set, m_source_entities,
-                                                         &m_source_vertices ),
+                                                         &m_source_vertices, m_source_ordered ),
                         "Can't convert source mesh to Tempest" );
         if( m_source_entities.size() == 0 && m_source_vertices.size() != 0 )
         {
@@ -613,7 +626,8 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         if( outputEnabled )
             dbgprint.printf( 0, "Converting (covering source) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_covering_source, m_covering_source_set,
-                                                         m_covering_source_entities, &m_covering_source_vertices ),
+                                                         m_covering_source_entities, &m_covering_source_vertices,
+                                                         m_covering_source_ordered ),
                         "Can't convert convering source mesh to TempestRemap format" );
     }
     else if( ctx == Remapper::TargetMesh )
@@ -621,7 +635,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         if( !m_target ) m_target = new Mesh();
         if( outputEnabled ) dbgprint.printf( 0, "Converting (target) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_target, m_target_set, m_target_entities,
-                                                         &m_target_vertices ),
+                                                         &m_target_vertices, m_target_ordered ),
                         "Can't convert target mesh to Tempest" );
         if( m_target_entities.size() == 0 && m_target_vertices.size() != 0 ) this->point_cloud_target = true;
     }
@@ -639,10 +653,80 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
     return moab::MB_SUCCESS;
 }
 
+void TempestRemapper::OrderedEntities::build_lookup()
+{
+    lookup.resize( handles.size() );
+    for( size_t i = 0; i < handles.size(); ++i ) lookup[i] = std::make_pair( handles[i], (int)i );
+    std::sort( lookup.begin(), lookup.end() );
+}
+
+int TempestRemapper::OrderedEntities::index_of( moab::EntityHandle eh ) const
+{
+    auto it = std::lower_bound( lookup.begin(), lookup.end(), std::make_pair( eh, -1 ) );
+    if( it == lookup.end() || it->first != eh ) return -1;
+    return it->second;
+}
+
+const std::vector< moab::EntityHandle >& TempestRemapper::GetMeshEntitiesOrdered(
+    Remapper::IntersectionContext ctx ) const
+{
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            return m_source_ordered.handles;
+        case Remapper::TargetMesh:
+            return m_target_ordered.handles;
+        case Remapper::OverlapMesh:
+            return m_overlap_ordered.handles;
+        case Remapper::CoveringMesh:
+            return m_covering_source_ordered.handles;
+        case Remapper::DEFAULT:
+        default:
+            MB_SET_ERR_RET_VAL( "Invalid context passed to GetMeshEntitiesOrdered", m_overlap_ordered.handles );
+    }
+}
+
+int TempestRemapper::GetMeshEntityIndex( Remapper::IntersectionContext ctx, moab::EntityHandle eh ) const
+{
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            return m_source_ordered.index_of( eh );
+        case Remapper::TargetMesh:
+            return m_target_ordered.index_of( eh );
+        case Remapper::OverlapMesh:
+            return m_overlap_ordered.index_of( eh );
+        case Remapper::CoveringMesh:
+            return m_covering_source_ordered.index_of( eh );
+        case Remapper::DEFAULT:
+        default:
+            return -1;
+    }
+}
+
+moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab::EntityHandle >& cells,
+                                                         const moab::Range& vertices )
+{
+    if( cells.empty() ) return MB_SUCCESS;
+    if( !m_covering_source_set ) MB_SET_ERR( MB_FAILURE, "no covering set to extend" );
+    for( EntityHandle eh : cells )
+        if( m_covering_source_ordered.index_of( eh ) >= 0 )
+            MB_SET_ERR( MB_FAILURE, "cell is already part of the coverage" );
+    MB_CHK_ERR( m_interface->add_entities( m_covering_source_set, cells.data(), (int)cells.size() ) );
+    if( !vertices.empty() ) MB_CHK_ERR( m_interface->add_entities( m_covering_source_set, vertices ) );
+    for( EntityHandle eh : cells )
+        m_covering_source_entities.insert( eh );
+    m_covering_source_vertices.merge( vertices );
+    m_covering_source_ordered.handles.insert( m_covering_source_ordered.handles.end(), cells.begin(), cells.end() );
+    m_covering_source_ordered.build_lookup();
+    return MB_SUCCESS;
+}
+
 ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
                                                             EntityHandle mesh_set,
                                                             moab::Range& elems,
-                                                            moab::Range* pverts )
+                                                            moab::Range* pverts,
+                                                            OrderedEntities& ordered )
 {
     NodeVector& nodes = mesh->nodes;
     FaceVector& faces = mesh->faces;
@@ -655,44 +739,104 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
     // resize the number of elements in Tempest mesh
     faces.resize( nelems );
 
-    // let us now get the vertices from all the elements
+    // Collect the unique vertices of all the elements, and a vertex handle -> local index lookup.
+    // Range::index() is O(#pairs) per call and std::map is O(log n) with poor locality, and
+    // Core::get_connectivity( Range, Range ) sorts and merges blockwise; for tens of millions of
+    // cells all three dominate the conversion. Vertex handles of one mesh are normally dense in
+    // [hmin, hmax], so a flat array indexed by (handle - hmin) gives an O(1) lookup and the
+    // sorted unique vertex Range falls out of a single scan of that array.
     Range verts;
-    MB_CHK_ERR( m_interface->get_connectivity( elems, verts ) );
+    std::vector< int > flatIndex;        // (handle - hmin) -> local vertex index, -1 if unused
+    EntityHandle hmin = 0;
+    std::vector< EntityHandle > sortedVerts;  // fallback: sorted unique vertex handles
+    bool useFlat = false;
+    if( nelems > 0 )
+    {
+        EntityHandle hmax = 0;
+        hmin              = ~(EntityHandle)0;
+        size_t nconn      = 0;
+        for( Range::const_iterator it = elems.begin(); it != elems.end(); ++it )
+        {
+            const EntityHandle* conn;
+            int nn;
+            MB_CHK_ERR( m_interface->get_connectivity( *it, conn, nn ) );
+            nconn += nn;
+            for( int k = 0; k < nn; ++k )
+            {
+                if( conn[k] < hmin ) hmin = conn[k];
+                if( conn[k] > hmax ) hmax = conn[k];
+            }
+        }
+        const size_t span = ( nconn > 0 ) ? (size_t)( hmax - hmin ) + 1 : 0;
+        // dense enough (handles of one entity type are contiguous in practice): use the flat array
+        useFlat = ( span > 0 && span <= 8 * nconn + 1024 );
+        if( useFlat )
+        {
+            flatIndex.assign( span, -1 );
+            for( Range::const_iterator it = elems.begin(); it != elems.end(); ++it )
+            {
+                const EntityHandle* conn;
+                int nn;
+                MB_CHK_ERR( m_interface->get_connectivity( *it, conn, nn ) );
+                for( int k = 0; k < nn; ++k )
+                    flatIndex[conn[k] - hmin] = 0;
+            }
+            int count = 0;
+            size_t runStart = 0;
+            bool inRun      = false;
+            for( size_t h = 0; h <= span; ++h )
+            {
+                const bool used = ( h < span && flatIndex[h] >= 0 );
+                if( used )
+                {
+                    flatIndex[h] = count++;
+                    if( !inRun ) runStart = h;
+                    inRun = true;
+                }
+                else if( inRun )
+                {
+                    verts.insert( verts.end(), hmin + runStart, hmin + h - 1 );
+                    inRun = false;
+                }
+            }
+        }
+        else
+        {
+            MB_CHK_ERR( m_interface->get_connectivity( elems, verts ) );
+            sortedVerts.assign( verts.begin(), verts.end() );
+        }
+    }
     if( verts.size() == 0 )
     {
         MB_CHK_ERR( m_interface->get_entities_by_dimension( mesh_set, 0, verts ) );
     }
     // assert(verts.size() > 0); // If not, this may be an invalid mesh ! possible for unbalanced loads
+    auto vertexIndex = [&]( EntityHandle h ) -> int {
+        if( useFlat ) return flatIndex[h - hmin];
+        auto it = std::lower_bound( sortedVerts.begin(), sortedVerts.end(), h );
+        return ( it != sortedVerts.end() && *it == h ) ? (int)( it - sortedVerts.begin() ) : -1;
+    };
 
-    std::map< EntityHandle, int > indxMap;
-    bool useRange = true;
-    if( verts.compactness() > 0.01 )
-    {
-        int j = 0;
-        for( Range::iterator it = verts.begin(); it != verts.end(); ++it )
-            indxMap[*it] = j++;
-        useRange = false;
-    }
-
+    // Tempest face order is ascending GLOBAL_ID, ties (e.g. GLOBAL_ID unset) broken by handle.
+    // Handle order is an accident of file layout and, in parallel, of migration arrival order;
+    // ordering by GLOBAL_ID makes every downstream accumulation over faces (areas, DoF maps,
+    // overlap-piece sums) identical for any element order and any decomposition. The ordered
+    // handle list is kept in `ordered` so callers can pair Tempest face i with its entity.
     std::vector< int > globIds( nelems );
     moab::Tag gid = m_interface->globalId_tag();
-    MB_CHK_ERR( m_interface->tag_get_data( gid, elems, &globIds[0] ) );
-    std::vector< size_t > sortedIdx;
-    if( offlineWorkflow )
-    {
-        sortedIdx.resize( nelems );
-        // initialize original index locations
-        std::iota( sortedIdx.begin(), sortedIdx.end(), 0 );
-        // sort indexes based on comparing values in v, using std::stable_sort instead of std::sort
-        // to avoid unnecessary index re-orderings when v contains elements of equal values
-        std::sort( sortedIdx.begin(), sortedIdx.end(),
-                   [&globIds]( size_t i1, size_t i2 ) { return globIds[i1] < globIds[i2]; } );
-    }
+    if( nelems ) MB_CHK_ERR( m_interface->tag_get_data( gid, elems, &globIds[0] ) );
+    std::vector< size_t > sortedIdx( nelems );
+    std::iota( sortedIdx.begin(), sortedIdx.end(), 0 );
+    std::stable_sort( sortedIdx.begin(), sortedIdx.end(),
+                      [&globIds]( size_t i1, size_t i2 ) { return globIds[i1] < globIds[i2]; } );
 
+    ordered.clear();
+    ordered.handles.resize( nelems );
     for( unsigned iface = 0; iface < nelems; ++iface )
     {
-        Face& face           = faces[iface];
-        EntityHandle ehandle = ( offlineWorkflow ? elems[sortedIdx[iface]] : elems[iface] );
+        Face& face             = faces[iface];
+        EntityHandle ehandle   = elems[sortedIdx[iface]];
+        ordered.handles[iface] = ehandle;
 
         // get the connectivity for each edge
         const EntityHandle* connectface;
@@ -705,11 +849,12 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
         face.edges.resize( nnodesf );
         for( int iverts = 0; iverts < nnodesf; ++iverts )
         {
-            int indx = ( useRange ? verts.index( connectface[iverts] ) : indxMap[connectface[iverts]] );
+            int indx = vertexIndex( connectface[iverts] );
             assert( indx >= 0 );
             face.SetNode( iverts, indx );
         }
     }
+    ordered.build_lookup();
 
     unsigned nnodes = verts.size();
     nodes.resize( nnodes );
@@ -749,12 +894,39 @@ ErrorCode TempestRemapper::convert_mesh_to_tempest_private( Mesh* mesh,
 
 ///////////////////////////////////////////////////////////////////////////////////
 
-bool IntPairComparator( const std::array< int, 3 >& a, const std::array< int, 3 >& b )
+// Canonical geometric key for an overlap polygon: its lexicographically smallest vertex.
+// A source cell and a target cell can meet in two disjoint polygons (routinely so where a
+// cubed-sphere cell wraps an RLL cell near the poles), and those two pieces share both parent
+// GLOBAL_IDs, so the parents alone do not order them. Their pre-sort index does, but that is
+// the assembly order -- it moves with the element order and with the decomposition, and two
+// adjacent terms exchanged in a running sum change the accumulated cell area in the last bit.
+// The overlap geometry itself is bitwise invariant (verified), so the vertex breaks the tie
+// identically everywhere.
+struct OverlapGeomKey
 {
-    if( std::get< 1 >( a ) == std::get< 1 >( b ) )
-        return std::get< 2 >( a ) < std::get< 2 >( b );
-    else
-        return std::get< 1 >( a ) < std::get< 1 >( b );
+    double x, y, z;
+    bool operator<( const OverlapGeomKey& o ) const
+    {
+        if( x != o.x ) return x < o.x;
+        if( y != o.y ) return y < o.y;
+        return z < o.z;
+    }
+    bool operator!=( const OverlapGeomKey& o ) const
+    {
+        return x != o.x || y != o.y || z != o.z;
+    }
+};
+
+static bool OverlapOrderComparator( const std::array< int, 4 >& a,
+                                    const std::array< int, 4 >& b,
+                                    const std::vector< OverlapGeomKey >& geom )
+{
+    if( std::get< 1 >( a ) != std::get< 1 >( b ) ) return std::get< 1 >( a ) < std::get< 1 >( b );
+    if( std::get< 3 >( a ) != std::get< 3 >( b ) ) return std::get< 3 >( a ) < std::get< 3 >( b );
+    const OverlapGeomKey& ga = geom[std::get< 0 >( a )];
+    const OverlapGeomKey& gb = geom[std::get< 0 >( b )];
+    if( ga != gb ) return ga < gb;
+    return std::get< 0 >( a ) < std::get< 0 >( b );
 }
 
 moab::ErrorCode moab::TempestRemapper::GetOverlapAugmentedEntities( moab::Range& sharedGhostEntities )
@@ -805,8 +977,13 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
     // Allocate for the overlap mesh
     if( !m_overlap ) m_overlap = new Mesh();
 
-    std::vector< std::array< int, 3 > > sorted_overlap_order( n_overlap_entitites,
-                                                              std::array< int, 3 >( { -1, -1, -1 } ) );
+    // Per overlap face: { original index, source local index, target local index, target GLOBAL_ID }.
+    // The sort key is (source local index, target GLOBAL_ID, original index): local indices are
+    // GLOBAL_ID-ordered, so within one source face the pieces are visited in ascending target
+    // GLOBAL_ID -- also for pieces whose target is owned by another rank (local index -1), which
+    // keeps the per-source accumulations identical on every rank that holds the source face.
+    std::vector< std::array< int, 4 > > sorted_overlap_order( n_overlap_entitites,
+                                                              std::array< int, 4 >( { -1, -1, -1, -1 } ) );
     {
         Tag srcParentTag, tgtParentTag;
         MB_CHK_ERR( m_interface->tag_get_handle( "SourceParent", srcParentTag ) );
@@ -817,9 +994,14 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
 
         // We need a global to local numbering
         Tag gidtag = m_interface->globalId_tag();
-        std::vector< int > gids_src( m_covering_source_entities.size(), -1 ), gids_tgt( m_target_entities.size(), -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( gidtag, m_covering_source_entities, gids_src.data() ) );
-        MB_CHK_ERR( m_interface->tag_get_data( gidtag, m_target_entities, gids_tgt.data() ) );
+        // Local (Tempest face) indices follow the GLOBAL_ID-ordered handle lists, not the ranges.
+        const std::vector< EntityHandle >& src_ordered = m_covering_source_ordered.handles;
+        const std::vector< EntityHandle >& tgt_ordered = m_target_ordered.handles;
+        std::vector< int > gids_src( src_ordered.size(), -1 ), gids_tgt( tgt_ordered.size(), -1 );
+        if( !src_ordered.empty() )
+            MB_CHK_ERR( m_interface->tag_get_data( gidtag, src_ordered.data(), src_ordered.size(), gids_src.data() ) );
+        if( !tgt_ordered.empty() )
+            MB_CHK_ERR( m_interface->tag_get_data( gidtag, tgt_ordered.data(), tgt_ordered.size(), gids_tgt.data() ) );
 
         // Global-id -> local-index lookup.
         //
@@ -881,16 +1063,42 @@ ErrorCode TempestRemapper::ConvertOverlapMeshSourceOrdered()
             }
             else
                 std::get< 2 >( sorted_overlap_order[ix] ) = find_lid( index_tgt, rbids_tgt[ix] );
+            std::get< 3 >( sorted_overlap_order[ix] ) = rbids_tgt[ix];
         }
-        // now sort the overlap elements such that they are ordered by source parent first
-        // and then target parent next
-        std::sort( sorted_overlap_order.begin(), sorted_overlap_order.end(), IntPairComparator );
+        // order by source parent, then target parent GLOBAL_ID, then original index (a fixed
+        // total order, so the result does not depend on how the overlap set was assembled)
+        // Lexicographically smallest vertex of each overlap polygon, to break ties between two
+        // pieces that share both parents.
+        std::vector< OverlapGeomKey > overlapGeom( n_overlap_entitites );
+        for( size_t ix = 0; ix < n_overlap_entitites; ++ix )
+        {
+            const EntityHandle* conn = nullptr;
+            int nconn                = 0;
+            MB_CHK_ERR( m_interface->get_connectivity( m_overlap_entities[ix], conn, nconn ) );
+            std::vector< double > xyz( 3 * nconn );
+            MB_CHK_ERR( m_interface->get_coords( conn, nconn, xyz.data() ) );
+            OverlapGeomKey best{ xyz[0], xyz[1], xyz[2] };
+            for( int iv = 1; iv < nconn; ++iv )
+            {
+                OverlapGeomKey cand{ xyz[3 * iv], xyz[3 * iv + 1], xyz[3 * iv + 2] };
+                if( cand < best ) best = cand;
+            }
+            overlapGeom[ix] = best;
+        }
+        std::sort( sorted_overlap_order.begin(), sorted_overlap_order.end(),
+                   [&overlapGeom]( const std::array< int, 4 >& a, const std::array< int, 4 >& b ) {
+                       return OverlapOrderComparator( a, b, overlapGeom );
+                   } );
 
+        m_overlap_ordered.clear();
+        m_overlap_ordered.handles.resize( n_overlap_entitites );
         for( unsigned ie = 0; ie < n_overlap_entitites; ++ie )
         {
-            m_overlap->vecSourceFaceIx[ie] = std::get< 1 >( sorted_overlap_order[ie] );
-            m_overlap->vecTargetFaceIx[ie] = std::get< 2 >( sorted_overlap_order[ie] );
+            m_overlap->vecSourceFaceIx[ie]  = std::get< 1 >( sorted_overlap_order[ie] );
+            m_overlap->vecTargetFaceIx[ie]  = std::get< 2 >( sorted_overlap_order[ie] );
+            m_overlap_ordered.handles[ie]   = m_overlap_entities[std::get< 0 >( sorted_overlap_order[ie] )];
         }
+        m_overlap_ordered.build_lookup();
     }
 
     FaceVector& faces = m_overlap->faces;
@@ -1005,6 +1213,28 @@ moab::ErrorCode moab::TempestRemapper::WriteTempestIntersectionMesh( std::string
     return moab::MB_SUCCESS;
 }
 
+// Fill an ordered handle list from a Range with the same rule convert_mesh_to_tempest_private
+// uses: ascending GLOBAL_ID, ties broken by handle. Needed when a context is populated directly
+// from a set (a map read from file) instead of by building a TempestRemap Mesh, so that the
+// entity order a map's local DoF indices refer to is the same in both cases -- and, being
+// GLOBAL_ID-based, independent of the decomposition.
+void TempestRemapper::set_ordered_from_range( const moab::Range& elems, OrderedEntities& ordered )
+{
+    ordered.clear();
+    const size_t n = elems.size();
+    if( !n ) return;
+    std::vector< int > globIds( n, -1 );
+    if( m_interface->tag_get_data( m_interface->globalId_tag(), elems, globIds.data() ) != MB_SUCCESS )
+        globIds.assign( n, -1 );  // no global IDs available: keep Range order
+    std::vector< size_t > idx( n );
+    std::iota( idx.begin(), idx.end(), 0 );
+    std::stable_sort( idx.begin(), idx.end(), [&globIds]( size_t i, size_t j ) { return globIds[i] < globIds[j]; } );
+    ordered.handles.resize( n );
+    for( size_t i = 0; i < n; ++i )
+        ordered.handles[i] = elems[idx[i]];
+    ordered.build_lookup();
+}
+
 void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper::CoveringMesh*/,
                                   moab::EntityHandle mset,
                                   moab::Range* entities )
@@ -1013,17 +1243,29 @@ void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper:
     if( ctx == Remapper::SourceMesh )  // should not be used
     {
         m_source_set = mset;
-        if( entities ) m_source_entities = *entities;
+        if( entities )
+        {
+            m_source_entities = *entities;
+            set_ordered_from_range( m_source_entities, m_source_ordered );
+        }
     }
     else if( ctx == Remapper::TargetMesh )
     {
         m_target_set = mset;
-        if( entities ) m_target_entities = *entities;
+        if( entities )
+        {
+            m_target_entities = *entities;
+            set_ordered_from_range( m_target_entities, m_target_ordered );
+        }
     }
     else if( ctx == Remapper::CoveringMesh )
     {
         m_covering_source_set = mset;
-        if( entities ) m_covering_source_entities = *entities;
+        if( entities )
+        {
+            m_covering_source_entities = *entities;
+            set_ordered_from_range( m_covering_source_entities, m_covering_source_ordered );
+        }
     }
     else
     {
@@ -1404,6 +1646,7 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
         MB_CHK_SET_ERR( m_interface->create_meshset( moab::MESHSET_SET, m_covering_source_set ),
                         "Can't create new set" );
 
+        mbintx->set_coverage_dof_tag_name( m_srcDofTagName );
         MB_CHK_ERR( mbintx->construct_covering_set( m_source_set, m_covering_source_set, gnomonic, nb_ghost_layers ) );
 #ifdef MOAB_DBG
         std::stringstream filename;
@@ -1430,6 +1673,7 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
                                                          // incrementing the reference?
         m_covering_source_vertices = m_source_vertices;  // this is a tempest mesh object; careful about
                                                          // incrementing the reference?
+        m_covering_source_ordered  = m_source_ordered;
 #ifdef MOAB_HAVE_MPI
     }
 #endif
@@ -2258,6 +2502,21 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
                                                  &def_val ),
                     "Trouble creating GRID_IMASK tag" );
 
+    // m_source_ordered/m_target_ordered are normally built by SetMeshSet (the "load from a MOAB
+    // file, then convert to Tempest" path); a caller that instead builds the mesh in Tempest and
+    // calls ConvertTempestMesh (native Mesh -> MOAB) populates m_source_entities/m_target_entities
+    // but never that ordered wrapper. tag_get_data on an empty handle array plus a 0 count is
+    // MOAB's "whole-mesh tag" convention (Core.cpp CHECK_MESH_NULL): it substitutes one root
+    // entity and writes through &masks[0] on an empty (unallocated, nullptr-backed) vector --
+    // a null-pointer write. Build the ordered list lazily from the Range that IS populated
+    // rather than pass through an accidentally-empty one.
+    if( ctx == Remapper::SourceMesh && !point_cloud_source && m_source_ordered.handles.empty() &&
+        m_source_entities.size() )
+        set_ordered_from_range( m_source_entities, m_source_ordered );
+    if( ctx == Remapper::TargetMesh && !point_cloud_target && m_target_ordered.handles.empty() &&
+        m_target_entities.size() )
+        set_ordered_from_range( m_target_entities, m_target_ordered );
+
     switch( ctx )
     {
         case Remapper::SourceMesh: {
@@ -2267,10 +2526,15 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
                 MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_source_vertices, &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
             }
+            else if( m_source_ordered.handles.empty() )
+            {
+                masks.clear();
+            }
             else
             {
-                masks.resize( m_source_entities.size() );
-                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_source_entities, &masks[0] ),
+                masks.resize( m_source_ordered.handles.size() );
+                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_source_ordered.handles.data(),
+                                                           m_source_ordered.handles.size(), &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
             }
             return MB_SUCCESS;
@@ -2282,10 +2546,15 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
                 MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_target_vertices, &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
             }
+            else if( m_target_ordered.handles.empty() )
+            {
+                masks.clear();
+            }
             else
             {
-                masks.resize( m_target_entities.size() );
-                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_target_entities, &masks[0] ),
+                masks.resize( m_target_ordered.handles.size() );
+                MB_CHK_SET_ERR( m_interface->tag_get_data( maskTag, m_target_ordered.handles.data(),
+                                                           m_target_ordered.handles.size(), &masks[0] ),
                                 "Trouble getting GRID_IMASK tag" );
             }
             return MB_SUCCESS;

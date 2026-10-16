@@ -405,7 +405,7 @@ int main( int argc, char* argv[] )
             const iMOAB_String disc_fv  = "fv";
             const iMOAB_String dof_tag  = "GLOBAL_ID";
             int disc_order              = 1;
-            int fNoBubble = 1, fMonotone = 1, fVolumetric = 0, fInvDist = 0, fNoConserve = 0, fValidate = 0;
+            int fNoBubble = 0, fMonotone = 1, fVolumetric = 0, fInvDist = 0, fNoConserve = 0, fValidate = 0;
 
             PUSH_TIMER( "Compute low-order (monotone) weights" )
             CHECKIERR( iMOAB_ComputeScalarProjectionWeights( cplDualMapPID, "scalar", disc_fv, &disc_order, disc_fv,

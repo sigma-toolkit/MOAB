@@ -17,6 +17,13 @@
 #include "FiniteElementTools.h"
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/TupleList.hpp"
+#include "moab/Remapping/SharedDofDirectory.hpp"
+#include "moab/Remapping/GllRowAssembler.hpp"
+#include <algorithm>
+#include <iomanip>
+#include <iostream>
+#include <array>
+#include <utility>
 
 #ifdef MOAB_HAVE_NETCDF
 #ifdef MOAB_HAVE_NETCDFPAR
@@ -188,7 +195,19 @@ int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigne
         }
         else
         {
-            vecFaceArea[current_size - 1] += tl.vr_wr[i1 * numr];  // accumulate areas; will come here only for cgll ?
+            // A DoF reported by several ranks (a CGLL node on a partition boundary). Each rank now
+            // sends the COMPLETE nodal area, assembled from every element meeting at the node in
+            // a fixed order, so the copies must be identical to the bit. They used to be partial
+            // sums added here in arrival order, which is where area_a and frac_a lost their last
+            // bit against serial. A mismatch means the assembly upstream is broken, not a
+            // rounding curiosity, so it is an error.
+            if( vecFaceArea[current_size - 1] != tl.vr_wr[i1 * numr] )
+            {
+                std::cerr << "[TempestOnlineMap] nodal area of global DoF " << tl.vi_wr[3 * i1 + 1]
+                          << " differs between ranks: " << std::setprecision( 17 ) << vecFaceArea[current_size - 1]
+                          << " vs " << tl.vr_wr[i1 * numr] << "\n";
+                return 1;
+            }
         }
     }
 
@@ -196,6 +215,75 @@ int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigne
     return 0;
 }
 #endif
+
+///////////////////////////////////////////////////////////////////////////////
+
+/* The nodal area of a continuous-GLL degree of freedom is J(n) = sum over the elements meeting
+ * at n of J_e(n). TempestRemap's GenerateUniqueJacobian sums that over the LOCAL mesh, so on a
+ * rank it is partial for any node whose other elements live elsewhere; the map writer then
+ * added the ranks' partials in whatever order they arrived. Same terms, different grouping:
+ * area_a (and frac_a, which divides by it) differed from serial in the last bit on exactly the
+ * partition-boundary nodes, while the weights were already identical.
+ *
+ * This replaces that with the direct-stiffness summation from GllRowAssembler: every element's
+ * term is shipped to every rank sharing the node and summed there in ascending element
+ * GLOBAL_ID order, so each rank holds the complete sum and all sharers hold the same bits.
+ * Serial runs the same code with nothing to exchange. The output is indexed like the local
+ * unique-DoF numbering of dataGLLNodes (the writer's convention), via gdofmap.
+ */
+moab::ErrorCode moab::TempestOnlineMap::AssembleNodalAreas( Remapper::IntersectionContext ctx,
+                                                            const DataArray3D< int >& dataGLLNodes,
+                                                            const DataArray3D< double >& dataGLLJacobian,
+                                                            const std::vector< unsigned >& gdofmap,
+                                                            DataArray1D< double >& nodalArea )
+{
+    const int nP        = dataGLLNodes.GetRows();
+    const int nElements = dataGLLNodes.GetSubColumns();
+
+    // local unique-DoF index -> global DoF, for every DoF that any local element touches
+    int nLocalDofs = 0;
+    for( int p = 0; p < nP; p++ )
+        for( int q = 0; q < nP; q++ )
+            for( int j = 0; j < nElements; j++ ) nLocalDofs = std::max( nLocalDofs, dataGLLNodes[p][q][j] );
+    std::vector< int > gdofs( nLocalDofs, -1 );
+    for( int p = 0; p < nP; p++ )
+        for( int q = 0; q < nP; q++ )
+            for( int j = 0; j < nElements; j++ )
+            {
+                const int ldof = dataGLLNodes[p][q][j] - 1;
+                if( ldof < 0 || (size_t)ldof >= gdofmap.size() || gdofmap[ldof] == UINT_MAX )
+                    MB_SET_ERR( MB_FAILURE, "GLL DoF " << ldof << " has no global id; cannot assemble nodal areas" );
+                gdofs[ldof] = (int)gdofmap[ldof];
+            }
+
+    // the element behind Tempest face j, by GLOBAL_ID -- the ordering key of the sum
+    const std::vector< EntityHandle >& elems = m_remapper->GetMeshEntitiesOrdered( ctx );
+    if( (int)elems.size() != nElements )
+        MB_SET_ERR( MB_FAILURE, "mesh has " << nElements << " faces but " << elems.size() << " ordered entities" );
+    std::vector< int > egid( nElements, -1 );
+    if( nElements )
+        MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), elems.data(), nElements, egid.data() ) );
+
+    SharedDofDirectory dir;
+    GllRowAssembler asm_;
+    for( int j = 0; j < nElements; j++ )
+        for( int p = 0; p < nP; p++ )
+            for( int q = 0; q < nP; q++ )
+                asm_.add_nodal( gdofs[dataGLLNodes[p][q][j] - 1], egid[j], dataGLLJacobian[p][q][j], p * nP + q );
+
+    std::vector< double > assembled;
+#ifdef MOAB_HAVE_MPI
+    MB_CHK_ERR( dir.build( gdofs, m_pcomm ) );
+    MB_CHK_ERR( asm_.assemble_nodal( dir, m_pcomm, assembled ) );
+#else
+    MB_CHK_ERR( dir.build( gdofs ) );
+    MB_CHK_ERR( asm_.assemble_nodal( dir, assembled ) );
+#endif
+
+    nodalArea.Allocate( nLocalDofs );
+    for( int ldof = 0; ldof < nLocalDofs; ldof++ ) nodalArea[ldof] = assembled[dir.unique_index( ldof )];
+    return moab::MB_SUCCESS;
+}
 
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -281,15 +369,20 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     else
     {
         DataArray3D< double > dataGLLJacobianSrc;
+        // Node numbering first, coordinates from it second. A discontinuous source numbers its
+        // nodes per element (face*nP*nP + p*nP + q, the convention the kernels and the DoF maps
+        // use), so the coordinate arrays get one entry per element node, like the DGLL areas;
+        // with continuous numbering they had one per unique node and the dimension check below
+        // failed for every DGLL map.
+        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, m_bNoBubble, dataGLLNodesSrc, dataGLLJacobianSrc,
+                          m_srcDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshInput, m_nDofsPEl_Src, dataGLLNodesSrc, dSourceCenterLon,
                                                dSourceCenterLat, dSourceVertexLon, dSourceVertexLat );
 
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc );
-
         if( m_srcDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesSrc, dataGLLJacobianSrc, vecSourceFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::SourceMesh, dataGLLNodesSrc, dataGLLJacobianSrc,
+                                                  srccol_gdofmap, vecSourceFaceArea ) );
         }
         else
         {
@@ -313,15 +406,15 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     else
     {
         DataArray3D< double > dataGLLJacobianDest;
+        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, m_bNoBubble, dataGLLNodesDest, dataGLLJacobianDest,
+                          m_destDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshOutput, m_nDofsPEl_Dest, dataGLLNodesDest, dTargetCenterLon,
                                                dTargetCenterLat, dTargetVertexLon, dTargetVertexLat );
 
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest );
-
         if( m_destDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesDest, dataGLLJacobianDest, vecTargetFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobianDest,
+                                                  row_gdofmap, vecTargetFaceArea ) );
         }
         else
         {
@@ -409,8 +502,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     }
 #endif
 
-    // Number of non-zeros in the remap matrix operator
-    int nS = m_weightMatrix.nonZeros();
+    // Number of non-zeros in the remap matrix operator, counting a row replicated on several
+    // sharers once (on its owner)
+    int nS = this->NumEmittedNonZeros();
 
 #if defined( MOAB_HAVE_MPI )
     int locbuf[5] = { (int)nA, (int)nB, nS, nSourceNodesPerFace, nTargetNodesPerFace };
@@ -479,7 +573,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     // value has to be sent to processor row/nB for for fracA and col/nA for fracB
     // vecTargetArea (indexRow ) has to be sent for fracA (index col?)
     // vecTargetFaceArea will have to be sent to col index, with its index !
-    tlValRow.initialize( 2, 0, 0, numr, nS );  // to proc(row),  global row , value
+    // The column travels with the row tuple purely so the fracB accumulation below can be put
+    // in (row, col) order: summing in crystal-router arrival order makes frac_b depend on the
+    // decomposition at the 1e-13 level.
+    tlValRow.initialize( 3, 0, 0, numr, nS );  // to proc(row),  global row, global col, value
     tlValCol.initialize( 3, 0, 0, numr, nS );  // to proc(col),  global row / col, value
     tlValRow.enableWriteAccess();
     tlValCol.enableWriteAccess();
@@ -494,6 +591,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 #endif
     for( int i = 0; i < m_weightMatrix.outerSize(); ++i )
     {
+        if( !this->IsRowEmitted( i ) ) continue;  // another rank owns this replicated row
         for( WeightMatrix::InnerIterator it( m_weightMatrix, i ); it; ++it )
         {
             vecRow[offset] = 1 + this->GetRowGlobalDoF( it.row() );  // row index
@@ -508,8 +606,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
                 int procCol = ( vecCol[offset] - 1 ) / nAbase;
                 if( procCol >= size ) procCol = size - 1;
                 int nrInd                     = tlValRow.get_n();
-                tlValRow.vi_wr[2 * nrInd]     = procRow;
-                tlValRow.vi_wr[2 * nrInd + 1] = vecRow[offset] - 1;
+                tlValRow.vi_wr[3 * nrInd]     = procRow;
+                tlValRow.vi_wr[3 * nrInd + 1] = vecRow[offset] - 1;
+                tlValRow.vi_wr[3 * nrInd + 2] = vecCol[offset] - 1;
                 tlValRow.vr_wr[nrInd]         = vecS[offset];
                 tlValRow.inc_n();
                 int ncInd                     = tlValCol.get_n();
@@ -519,7 +618,12 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
                 tlValCol.vr_wr[ncInd]         = vecS[offset];
                 tlValCol.inc_n();
             }
-
+#else
+            // Without MPI every DoF is local: accumulate the fractions directly, in matrix order.
+            // (Left at zero before, so a serial build wrote frac_a = frac_b = 0.)
+            dFracA[vecCol[offset] - 1] +=
+                vecS[offset] / vecSourceFaceArea[vecCol[offset] - 1] * vecTargetFaceArea[vecRow[offset] - 1];
+            dFracB[vecRow[offset] - 1] += vecS[offset];
 #endif
             offset++;
         }
@@ -534,15 +638,24 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     // so we know that on current task, we received tlValRow
     // reminder dFracA[ col ] += val / vecSourceFaceArea[ col ] * vecTargetFaceArea[ row ];
     //          dFracB[ row ] += val ;
-    for( unsigned i = 0; i < tlValRow.get_n(); i++ )
+    // Sum each row's contributions in ascending (row, col) order -- the order the serial path
+    // walks the matrix in -- rather than in the order the tuples happened to arrive.
     {
-        // int fromProc = tlValRow.vi_wr[2 * i];
-        int gRowInd       = tlValRow.vi_wr[2 * i + 1];
-        int localIndexRow = gRowInd - nBbase * rank;  // modulo nBbase rank is from 0 to size - 1;
-        double wgt        = tlValRow.vr_wr[i];
-        assert( localIndexRow >= 0 );
-        assert( nB - localIndexRow > 0 );
-        dFracB[localIndexRow] += wgt;
+        std::vector< std::pair< int, unsigned > > byRow( tlValRow.get_n() );
+        for( unsigned i = 0; i < tlValRow.get_n(); i++ )
+            byRow[i] = std::make_pair( tlValRow.vi_wr[3 * i + 1], i );
+        std::sort( byRow.begin(), byRow.end(), [&]( const std::pair< int, unsigned >& a,
+                                                    const std::pair< int, unsigned >& b ) {
+            if( a.first != b.first ) return a.first < b.first;
+            return tlValRow.vi_wr[3 * a.second + 2] < tlValRow.vi_wr[3 * b.second + 2];
+        } );
+        for( const auto& e : byRow )
+        {
+            const int localIndexRow = e.first - nBbase * rank;
+            assert( localIndexRow >= 0 );
+            assert( nB - localIndexRow > 0 );
+            dFracB[localIndexRow] += tlValRow.vr_wr[e.second];
+        }
     }
     // to compute dFracA we need vecTargetFaceArea[ row ]; we know the row, and we can get the proc we need it from
 
@@ -600,18 +713,25 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     // now compute reminder dFracA[ col ] += val / vecSourceFaceArea[ col ] * vecTargetFaceArea[ row ];
     // tgtAreaInfo will have at index i the area we need (from row)
     // there should be an easier way :(
-    for( unsigned i = 0; i < tlValCol.get_n(); i++ )
+    // Same for fracA, in ascending (col, row) order: walking the matrix row-major, as the serial
+    // path does, visits each column's contributions with the row index increasing.
     {
-        int rRowInd     = tlValCol.vi_wr[3 * i + 1];
-        int colInd      = tlValCol.vi_wr[3 * i + 2];
-        double val      = tlValCol.vr_wr[i];
-        int localColInd = colInd - rank * nAbase;  // < local nA
-        // we need vecTargetFaceAreaGlobal[ rRowInd ]; this exists on proc procRow
-        auto itMap = areaAtRow.find( rRowInd );  // it should be different from end
-        if( itMap != areaAtRow.end() )
+        std::vector< std::pair< int, unsigned > > byCol( tlValCol.get_n() );
+        for( unsigned i = 0; i < tlValCol.get_n(); i++ )
+            byCol[i] = std::make_pair( tlValCol.vi_wr[3 * i + 2], i );
+        std::sort( byCol.begin(), byCol.end(), [&]( const std::pair< int, unsigned >& a,
+                                                    const std::pair< int, unsigned >& b ) {
+            if( a.first != b.first ) return a.first < b.first;
+            return tlValCol.vi_wr[3 * a.second + 1] < tlValCol.vi_wr[3 * b.second + 1];
+        } );
+        for( const auto& e : byCol )
         {
-            double areaRow = itMap->second;  // we fished a lot for this !
-            dFracA[localColInd] += val / vecSourceFaceArea[localColInd] * areaRow;
+            const unsigned i = e.second;
+            const int rRowInd = tlValCol.vi_wr[3 * i + 1];
+            const int localColInd = e.first - rank * nAbase;  // < local nA
+            auto itMap = areaAtRow.find( rRowInd );
+            if( itMap != areaAtRow.end() )
+                dFracA[localColInd] += tlValCol.vr_wr[i] / vecSourceFaceArea[localColInd] * itMap->second;
         }
     }
 
@@ -810,15 +930,20 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     else
     {
         DataArray3D< double > dataGLLJacobianSrc;
+        // Node numbering first, coordinates from it second. A discontinuous source numbers its
+        // nodes per element (face*nP*nP + p*nP + q, the convention the kernels and the DoF maps
+        // use), so the coordinate arrays get one entry per element node, like the DGLL areas;
+        // with continuous numbering they had one per unique node and the dimension check below
+        // failed for every DGLL map.
+        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, m_bNoBubble, dataGLLNodesSrc, dataGLLJacobianSrc,
+                          m_srcDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshInput, m_nDofsPEl_Src, dataGLLNodesSrc, dSourceCenterLon,
                                                dSourceCenterLat, dSourceVertexLon, dSourceVertexLat );
 
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshInput, m_nDofsPEl_Src, false /* fBubble */, dataGLLNodesSrc, dataGLLJacobianSrc );
-
         if( m_srcDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesSrc, dataGLLJacobianSrc, vecSourceFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::SourceMesh, dataGLLNodesSrc, dataGLLJacobianSrc,
+                                                  srccol_gdofmap, vecSourceFaceArea ) );
         }
         else
         {
@@ -840,15 +965,15 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     else
     {
         DataArray3D< double > dataGLLJacobianDest;
+        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, m_bNoBubble, dataGLLNodesDest, dataGLLJacobianDest,
+                          m_destDiscType == DiscretizationType_CGLL );
         this->InitializeCoordinatesFromMeshFE( *m_meshOutput, m_nDofsPEl_Dest, dataGLLNodesDest, dTargetCenterLon,
                                                dTargetCenterLat, dTargetVertexLon, dTargetVertexLat );
 
-        // Generate the continuous Jacobian for input mesh
-        GenerateMetaData( *m_meshOutput, m_nDofsPEl_Dest, false /* fBubble */, dataGLLNodesDest, dataGLLJacobianDest );
-
         if( m_destDiscType == DiscretizationType_CGLL )
         {
-            GenerateUniqueJacobian( dataGLLNodesDest, dataGLLJacobianDest, vecTargetFaceArea );
+            MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobianDest,
+                                                  row_gdofmap, vecTargetFaceArea ) );
         }
         else
         {
@@ -864,7 +989,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     int tot_vsrc_size                    = dSourceVertexLon.GetRows() * dSourceVertexLon.GetColumns();
     int tot_vtgt_size                    = m_dTargetVertexLon.GetRows() * m_dTargetVertexLon.GetColumns();
 
-    const int weightMatNNZ = m_weightMatrix.nonZeros();
+    const int weightMatNNZ = this->NumEmittedNonZeros();
     moab::Tag tagMapMetaData, tagMapIndexRow, tagMapIndexCol, tagMapValues, srcEleIDs, tgtEleIDs;
     MB_CHK_SET_ERR( m_interface->tag_get_handle( "SMAT_DATA", 13, moab::MB_TYPE_INTEGER, tagMapMetaData,
                                                  moab::MB_TAG_CREAT | moab::MB_TAG_SPARSE ),
@@ -947,6 +1072,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     // Loop over the matrix entries and find the max global ID for rows and columns
     for( int k = 0, offset = 0; k < m_weightMatrix.outerSize(); ++k )
     {
+        if( !this->IsRowEmitted( k ) ) continue;  // another rank owns this replicated row
         for( moab::TempestOnlineMap::WeightMatrix::InnerIterator it( m_weightMatrix, k ); it; ++it, ++offset )
         {
             smatrowvals[offset] = this->GetRowGlobalDoF( it.row() );
@@ -1407,9 +1533,19 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             // tl_re shows to what proc do we need to send the tuple (row, col, val)
             moab::TupleList* tl_back = new moab::TupleList;
             unsigned numr            = 1;  //
-            // localSize is a good guess, but maybe it should be bigger ?
-            // this could be bigger for repeated dofs
-            tl_back->initialize( 3, 0, 0, numr, tl->get_n() );  // to proc, row, col, value
+            // One copy of every entry per rank that asked for its DoF. A finite-volume row has
+            // one requester; a continuous-GLL node on a partition boundary is requested by every
+            // rank sharing it, and TupleList::inc_n() does not check the bound.
+            size_t nBack = 0;
+            for( unsigned k = 0; k < tl->get_n(); k++ )
+            {
+                auto sit = startDofIndex.find( tl->vi_rd[3 * k + 1] );
+                if( sit != startDofIndex.end() ) nBack += endDofIndex[sit->first] - sit->second + 1;
+            }
+            // to proc, row, col, owned, value. A row several ranks requested (a continuous-GLL
+            // target node shared between them) goes to each of them; the lowest requesting rank
+            // owns it, so a later write or global check counts it once.
+            tl_back->initialize( 4, 0, 0, numr, std::max< size_t >( 1, nBack ) );
             tl_back->enableWriteAccess();
             // now loop over tl and tl_re to see where to send
             // form the new tuple, which will contain the desired dofs per task, per row or column distribution
@@ -1418,13 +1554,17 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             {
                 int valDof = tl->vi_rd[3 * k + 1];  // 1 for row, 2 for column // first value, it should be
                 if( startDofIndex.find( valDof ) == startDofIndex.end() ) continue;
+                int minProc = size;
+                for( int ire = startDofIndex[valDof]; ire <= endDofIndex[valDof]; ire++ )
+                    minProc = std::min( minProc, tl_re.vi_rd[2 * ire] );
                 for( int ire = startDofIndex[valDof]; ire <= endDofIndex[valDof]; ire++ )
                 {
                     int to_proc               = tl_re.vi_rd[2 * ire];
                     int n                     = tl_back->get_n();
-                    tl_back->vi_wr[3 * n]     = to_proc;
-                    tl_back->vi_wr[3 * n + 1] = tl->vi_rd[3 * k + 1];  // row
-                    tl_back->vi_wr[3 * n + 2] = tl->vi_rd[3 * k + 2];  // col
+                    tl_back->vi_wr[4 * n]     = to_proc;
+                    tl_back->vi_wr[4 * n + 1] = tl->vi_rd[3 * k + 1];  // row
+                    tl_back->vi_wr[4 * n + 2] = tl->vi_rd[3 * k + 2];  // col
+                    tl_back->vi_wr[4 * n + 3] = ( to_proc == minProc ? 1 : 0 );
                     tl_back->vr_wr[n]         = tl->vr_rd[k];
                     tl_back->inc_n();
                 }
@@ -1442,13 +1582,18 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         std::set< int > rowSet;
         std::set< int > colSet;
         // populate the sparsematrix, using rowMap and colMap
+        // tl has 3 ints per tuple when no redistribution happened, 4 (with the owned flag) after it
+        unsigned tw, tl_ml, tl_mul, tl_mr;
+        tl->getTupleSize( tw, tl_ml, tl_mul, tl_mr );
+        std::map< int, char > rowOwnedOfGid;
         int n = tl->get_n();
         for( int i = 0; i < n; i++ )
         {
-            const int vecRowValue = tl->vi_wr[3 * i + 1];
-            const int vecColValue = tl->vi_wr[3 * i + 2];
+            const int vecRowValue = tl->vi_wr[tw * i + 1];
+            const int vecColValue = tl->vi_wr[tw * i + 2];
             rowSet.insert( vecRowValue );
             colSet.insert( vecColValue );
+            if( tw > 3 ) rowOwnedOfGid[vecRowValue] = (char)tl->vi_wr[tw * i + 3];
         }
         int index = 0;
         row_gdofmap.resize( rowSet.size() );
@@ -1470,12 +1615,22 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         tripletList.reserve( n );
         for( int i = 0; i < n; i++ )
         {
-            const int vecRowValue = tl->vi_wr[3 * i + 1];
-            const int vecColValue = tl->vi_wr[3 * i + 2];
+            const int vecRowValue = tl->vi_wr[tw * i + 1];
+            const int vecColValue = tl->vi_wr[tw * i + 2];
             double value          = tl->vr_wr[i];
             tripletList.emplace_back( rowMap[vecRowValue], colMap[vecColValue], value );
         }
         tl->reset();
+        // The ownership mask is set only when some row here belongs to another rank; an FV
+        // target never shares a row and leaves the mask empty, as before.
+        m_rowOwned.clear();
+        bool anyForeign = false;
+        for( const auto& kv : rowOwnedOfGid ) anyForeign = anyForeign || !kv.second;
+        if( anyForeign )
+        {
+            m_rowOwned.assign( m_nTotDofs_Dest, 1 );
+            for( const auto& kv : rowOwnedOfGid ) m_rowOwned[rowMap[kv.first]] = kv.second;
+        }
     }
     else
 #endif
@@ -1528,6 +1683,7 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
     // from a complete one (== n_a but a column missing -> real error).
     m_nTotDofs_SrcGlobal = nA;
     m_weightMatrix.setFromTriplets( tripletList.begin(), tripletList.end() );
+    this->InvalidateApplyPlan();
     // Reset the source and target data first
     m_rowVector.setZero();
     m_colVector.setZero();
