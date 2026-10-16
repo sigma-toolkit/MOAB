@@ -146,7 +146,6 @@ workflows:
               only:
                 - master
                 - develop
-                - /vijaysm\/codex\/ci-.*/
   docker_build:
     jobs:
       # - dockerbuild
