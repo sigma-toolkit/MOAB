@@ -11,6 +11,9 @@ if( MOAB_HAVE_HDF5 )
   add_subdirectory(h5file)
 endif()
 add_subdirectory(obb)
+if( MOAB_HAVE_HDF5 )
+  add_subdirectory(tool_regression)
+endif()
 add_subdirectory(perf)
 
 set(TEST_COMP_FLAGS "-DMESHDIR=${MOAB_ABSSRC_DIR}/MeshFiles/unittest")
@@ -241,7 +244,7 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                     parallel/imoab_ptest2.cpp parallel/imoab_read_compute_map.cpp
                     parallel/imoab_scrip.cpp parallel/imoab_setwithGid.cpp parallel/imoab_phatm_ocn_coupler.cpp
                     parallel/imoab_apg2_ol_coupler.cpp parallel/imoab_spmv_bfb.cpp
-                    parallel/imoab_dualmap_caas.cpp )
+                    parallel/imoab_dualmap_caas.cpp parallel/imoab_gll_target.cpp )
     
     foreach( fname ${MBTR_TESTS} )
       string( REPLACE ".cpp" "" base ${fname} )
@@ -284,7 +287,7 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     # ${MOAB_BUILD}/test/parallel); MBCMPFILES is the h5m comparator the
     # tol-mode configs require. Both are wired through ENVIRONMENT below.
     set(_imoab_bfb_configs
-        dualmap_caas spmv_bfb
+        dualmap_caas spmv_bfb gll_target_fv_cgll gll_target_cgll_cgll
         coupler coupler_bfb coupler_bilin coupler_twohop
         map_target read_compute_map map_r2l
         phatm_ocn_coupler domain_culling scrip setwithgid ptest2)
@@ -337,3 +340,13 @@ endif ( MOAB_HAVE_MPI AND MPI_FOUND )
 if(MOAB_HAVE_TEMPESTREMAP AND MOAB_BUILD_MBTEMPEST_TESTS)
   add_subdirectory(mbtempest_regression)
 endif()
+
+# ------------------------------------------------------------------------------------------
+# ctest banners. Everything registered here is a mesh test unless it reads or writes a file
+# format (io), exercises the iMOAB interface (iMOAB), or drives something else on top of the
+# mesh rather than the mesh itself (general).
+# ------------------------------------------------------------------------------------------
+moab_banner_matching( io "^(mhdf_public_test|TestMHDFParallel|file_options_test)$" )
+moab_banner_matching( iMOAB "^imoab_" )
+moab_banner_matching( general "^(test_remapping$|gll_assembly_test|test_prog_opt$)" )
+moab_banner_remaining( core )

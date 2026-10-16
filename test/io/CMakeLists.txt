@@ -33,3 +33,5 @@ foreach( fname ${TESTS} )
   add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
 endforeach()
 
+# Readers and writers for the supported file formats.
+moab_banner_remaining( io )

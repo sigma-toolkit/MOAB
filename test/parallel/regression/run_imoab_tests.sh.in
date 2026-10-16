@@ -31,7 +31,7 @@ DISPATCHER="$RUNNER_DIR/imoab_test_runner.sh"
 
 export MOAB_BUILD MOAB_MESH_DIR MPIRUN MBCMPFILES
 
-IMOAB_CONFIGS="dualmap_caas spmv_bfb coupler coupler_bfb coupler_bilin coupler_twohop map_target read_compute_map map_r2l phatm_ocn_coupler domain_culling scrip setwithgid ptest2"
+IMOAB_CONFIGS="dualmap_caas spmv_bfb gll_target_fv_cgll gll_target_cgll_cgll coupler coupler_bfb coupler_bilin coupler_twohop map_target read_compute_map map_r2l phatm_ocn_coupler domain_culling scrip setwithgid ptest2"
 
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 

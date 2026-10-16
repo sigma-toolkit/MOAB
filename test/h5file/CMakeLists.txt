@@ -26,3 +26,6 @@ endforeach()
 add_executable( dump_sets dump_sets.c )
 set_target_properties( dump_sets PROPERTIES COMPILE_FLAGS "${MOAB_DEFINES} -DMESHDIR=${MOAB_ABSSRC_DIR}/MeshFiles/unittest" )
 target_link_libraries( dump_sets MOAB ${MOAB_LIBRARIES} ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES} )
+
+# The HDF5 (native .h5m) reader, writer and file layer.
+moab_banner_remaining( io )

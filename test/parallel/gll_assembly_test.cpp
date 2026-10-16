@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <vector>
@@ -64,20 +65,44 @@ static int col_of( int e, int c )
 }
 
 /// Serial reference: assemble everything on one rank, in the canonical order, by hand.
-static void reference( std::vector< double >& nodal, std::map< int, std::vector< std::pair< int, double > > >& rows )
+///
+/// @param[out] rowsSplit the same rows, but with every element's term delivered as two overlap
+///        pieces of 0.25 and 0.75 of it: the canonical order is (column, source element, target
+///        element, piece), so each element contributes 0.25 v then 0.75 v, elements ascending.
+///        A shared DoF gets terms from the two elements meeting at it, so this is NOT
+///        0.25 * total + 0.75 * total -- the re-association is per element, not per entry.
+static void reference( std::vector< double >& nodal,
+                       std::map< int, std::vector< std::pair< int, double > > >& rows,
+                       std::map< int, std::vector< std::pair< int, double > > >& rowsSplit )
 {
     nodal.assign( ndofs_total(), 0.0 );
     rows.clear();
+    rowsSplit.clear();
     // canonical order is (dof, [col,] element GLOBAL_ID) and element GLOBAL_ID increases with e
     for( int e = 0; e < NELEM; ++e )
         for( int s = 0; s < NP; ++s )
             nodal[dof_of( e, s )] += nodal_value( e, s );
 
-    std::map< int, std::map< int, double > > acc;
+    std::map< int, std::map< int, double > > acc, accSplit;
     for( int e = 0; e < NELEM; ++e )
         for( int s = 0; s < NP; ++s )
             for( int c = 0; c < NCOL; ++c )
-                acc[dof_of( e, s )][col_of( e, c )] += row_value( e, s, c );
+            {
+                // The pieces are rounded to double BEFORE being accumulated. Written as
+                // `sum += 0.25 * v` the compiler may contract the multiply and the add into one
+                // fused multiply-add -- it does, now that MOAB_STRICT_FP_TRAPS is off by
+                // default -- which rounds once where the assembler rounds twice: the assembler
+                // is handed the pieces as values and only ever adds them.
+                const double v  = row_value( e, s, c );
+                const double lo = 0.25 * v;
+                const double hi = 0.75 * v;
+                acc[dof_of( e, s )][col_of( e, c )] += v;
+                accSplit[dof_of( e, s )][col_of( e, c )] += lo;
+                accSplit[dof_of( e, s )][col_of( e, c )] += hi;
+            }
+    for( auto& r : accSplit )
+        for( auto& cv : r.second )
+            rowsSplit[r.first].emplace_back( cv.first, cv.second );
     for( auto& r : acc )
         for( auto& cv : r.second )
             rows[r.first].emplace_back( cv.first, cv.second );
@@ -129,8 +154,8 @@ void test_directory_and_assembly()
 
     // --- assembly against the serial reference --------------------------------------------
     std::vector< double > refNodal;
-    std::map< int, std::vector< std::pair< int, double > > > refRows;
-    reference( refNodal, refRows );
+    std::map< int, std::vector< std::pair< int, double > > > refRows, refRowsSplit;
+    reference( refNodal, refRows, refRowsSplit );
 
     // Add the element terms in reverse element order to prove the result does not depend on the
     // order they were handed to the assembler.
@@ -149,12 +174,15 @@ void test_directory_and_assembly()
                 asm1.add_row( dof_of( e, s ), e + 1, col_of( e, c ), row_value( e, s, c ) );
                 asm2.add_row( dof_of( myelems[j], s ), myelems[j] + 1, col_of( myelems[j], NCOL - 1 - c ),
                               row_value( myelems[j], s, NCOL - 1 - c ) );
-                // the same entry fed as two overlap pieces of one (source, target) pair, staged in
-                // reverse piece order: both must be kept (distinct piece indices, not a ghost
-                // duplicate) and summed in piece order, 0.25 v first
+                // The same entry fed as two overlap pieces of one (source, target) pair, staged
+                // in reverse piece order: both must be kept (distinct piece indices, not a ghost
+                // duplicate -- were pidx dropped from the identity, sum_run would see one term
+                // twice with different values and fail) and summed in piece order, 0.25 v first.
+                // The source element of the piece carries the element's own id, as it does in
+                // the kernels, so the canonical order over a shared DoF is elements ascending.
                 const double v = row_value( e, s, c );
-                asm3.add_row_piece( dof_of( e, s ), col_of( e, c ), 1000 + c, e + 1, 1, 0.75 * v );
-                asm3.add_row_piece( dof_of( e, s ), col_of( e, c ), 1000 + c, e + 1, 0, 0.25 * v );
+                asm3.add_row_piece( dof_of( e, s ), col_of( e, c ), e + 1, e + 1, 1, 0.75 * v );
+                asm3.add_row_piece( dof_of( e, s ), col_of( e, c ), e + 1, e + 1, 0, 0.25 * v );
             }
         }
     }
@@ -202,15 +230,22 @@ void test_directory_and_assembly()
         CHECK( it2 != rows2.end() );
         for( size_t k = 0; k < got.size(); ++k )
             CHECK( got[k].second == it2->second[k].second );
-        // staged pieces: same column set, each entry equal to 0.25 v + 0.75 v (one rounding)
+        // staged pieces: same column set, and each entry bitwise equal to the reference summed
+        // piece by piece -- so both pieces survived and were added in piece order. Splitting an
+        // element's term in two is only a re-association, so the value stays within an ulp of
+        // the unsplit one; it is not equal to it, and must not be asserted to be.
         auto it3 = rows3.find( r.first );
         CHECK( it3 != rows3.end() );
+        const std::vector< std::pair< int, double > >& expSplit = refRowsSplit[r.first];
         CHECK_EQUAL( (int)got.size(), (int)it3->second.size() );
+        CHECK_EQUAL( (int)got.size(), (int)expSplit.size() );
         for( size_t k = 0; k < got.size(); ++k )
         {
             CHECK_EQUAL( got[k].first, it3->second[k].first );
+            CHECK_EQUAL( expSplit[k].first, it3->second[k].first );
+            CHECK( expSplit[k].second == it3->second[k].second );
             const double v = got[k].second;
-            CHECK( it3->second[k].second == 0.25 * v + 0.75 * v );
+            CHECK( fabs( it3->second[k].second - v ) <= 2.0 * std::numeric_limits< double >::epsilon() * fabs( v ) );
         }
     }
     // every DoF owned exactly once across the ranks
@@ -307,8 +342,8 @@ void test_replicated_elements()
 #endif
 
     std::vector< double > refNodal;
-    std::map< int, std::vector< std::pair< int, double > > > refRows;
-    reference( refNodal, refRows );
+    std::map< int, std::vector< std::pair< int, double > > > refRows, refRowsSplitUnused;
+    reference( refNodal, refRows, refRowsSplitUnused );
     for( size_t iu = 0; iu < dir.num_unique(); ++iu )
         CHECK( refNodal[dir.unique_gdofs()[iu]] == nodal[iu] );
     for( const auto& r : rows )
