@@ -227,6 +227,7 @@ if ( MOAB_BUILD_MBPART )
   set(MOAB_BUILD_MBPART ON)
   # Build the mbpart executable
   add_moab_tool( mbpart mbpart.cpp MOAB_HAVE_MBPART "${ZOLTAN_LIBRARIES}" "${PARMETIS_LIBRARIES}" "${METIS_LIBRARIES}" )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbpart.md)
   include_directories( ${ZOLTAN_INCLUDES} ${PARMETIS_INCLUDES} ${METIS_INCLUDES} )
 endif ( MOAB_BUILD_MBPART )
 

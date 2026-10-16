@@ -118,11 +118,6 @@ int main( int argc, char* argv[] )
 
     double part_geom_mesh_size = -1.0;
 #ifdef MOAB_HAVE_ZOLTAN
-    int obj_weight = 0;
-    opts.addOpt< int >( "vertex_w,v", "(Zoltan) Number of weights associated with a graph vertex." );
-
-    int edge_weight = 0;
-    opts.addOpt< int >( "edge_w,e", "(Zoltan) Number of weights associated with an edge." );
 
     bool moab_partition_slave   = false;
     std::string slave_file_name = "";
@@ -130,6 +125,12 @@ int main( int argc, char* argv[] )
                                 "(Zoltan) Specify inferred slave mesh file name to impose "
                                 "partition based on cuts computed for original master mesh.",
                                 &slave_file_name );
+
+    std::string inferred_output_name;
+    opts.addOpt< std::string >( "inferred_output",
+                                "(Zoltan) Write the partitioned inferred slave mesh to this file "
+                                "(default: the slave file name with _inferred appended).",
+                                &inferred_output_name );
 
     bool rescale_spherical_radius = false;
     opts.addOpt< void >( "scale_sphere",
@@ -154,8 +155,11 @@ int main( int argc, char* argv[] )
     opts.addOpt< void >( ",T", "Print CPU time for each phase.", &print_time );
 
     int projection_type = 0;
-    opts.addOpt< int >( "project_on_sphere,p",
-                        "use spherical coordinates (1) or gnomonic projection (2) for partitioning ",
+    // Long form only: -p is --parmetis. (It was registered here too, and the later registration
+    // won, so with ParMETIS built -p silently meant --project_on_sphere.)
+    opts.addOpt< int >( "project_on_sphere",
+                        "Partition in spherical coordinates (1) or in a gnomonic projection onto the "
+                        "cube faces (2) instead of Cartesian coordinates. For meshes on a sphere.",
                         &projection_type );
 #ifdef MOAB_HAVE_METIS
     bool partition_tagged_sets = false;
@@ -364,7 +368,7 @@ int main( int argc, char* argv[] )
             MB_CHK_SET_ERR( zoltan_tool->partition_mesh_and_geometry(
                                 part_geom_mesh_size, num_parts, zoltan_method.c_str(),
                                 ( !parm_method.empty() ? parm_method.c_str() : oct_method.c_str() ), imbal_tol,
-                                part_dim, write_sets, write_tags, obj_weight, edge_weight, projection_type,
+                                part_dim, write_sets, write_tags, projection_type,
                                 recompute_box_rcb, print_time ),
                             "Zoltan partitioner failed." );
         }
@@ -513,9 +517,16 @@ int main( int argc, char* argv[] )
                           << " seconds" << std::endl;
             }
 
-            size_t lastindex                 = slave_file_name.find_last_of( "." );
-            std::string inferred_output_file = slave_file_name.substr( 0, lastindex ) + "_inferred" +
-                                               slave_file_name.substr( lastindex, slave_file_name.size() );
+            // The default name is derived from the slave file, so two runs that infer a
+            // partition for the same source mesh against different masters write the same
+            // file and race when run concurrently. --inferred_output names it directly.
+            std::string inferred_output_file = inferred_output_name;
+            if( inferred_output_file.empty() )
+            {
+                size_t lastindex     = slave_file_name.find_last_of( "." );
+                inferred_output_file = slave_file_name.substr( 0, lastindex ) + "_inferred" +
+                                       slave_file_name.substr( lastindex, slave_file_name.size() );
+            }
 
             // Save the resulting mesh
             std::cout << "Saving inferred file to " << inferred_output_file << "..." << std::endl;

@@ -147,7 +147,8 @@ MPI|mbtempest_remap_ne30_rll90_fv_fv_invdist_np2|2|-t 5 -l ne30_inferred2_ne30_r
 CMPMAP|mbtempest_compare_ne30_rll90_fv_fv_invdist_serial_vs_np2|0.0|1|map_ne30_rll90_fv_fv_invdist.nc|map_ne30_rll90_fv_fv_invdist_np2.nc
 MPI|mbtempest_remap_ne30_rll90_fv_fv_invdist_np4|4|-t 5 -l ne30_inferred4_ne30_rll90.h5m -l rll90_part4_ne30_rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod invdist --checkmap --verify --var SH -f map_ne30_rll90_fv_fv_invdist_np4.nc
 CMPMAP|mbtempest_compare_ne30_rll90_fv_fv_invdist_serial_vs_np4|0.0|1|map_ne30_rll90_fv_fv_invdist.nc|map_ne30_rll90_fv_fv_invdist_np4.nc
-MPI|mbtempest_remap_ne30_rll90_fv_fv_bilin_np2_noghost_must_fail|2|-t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod bilin --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_bilin_np2_noghost.nc
+MPI|mbtempest_remap_ne30_rll90_fv_fv_bilin_np2_noghost|2|-t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod bilin --ghost 0 --checkmap -f map_ne30_rll90_fv_fv_bilin_np2_noghost.nc
+CMPMAP|mbtempest_compare_ne30_rll90_fv_fv_bilin_serial_vs_np2_noghost|0.0|1|map_ne30_rll90_fv_fv_bilin.nc|map_ne30_rll90_fv_fv_bilin_np2_noghost.nc
 MPI|mbtempest_remap_ne30_icod30_fv_fv_o1_np4|4|-t 5 -l ne30_inferred4_ne30_icod30.h5m -l icod30_part4_ne30_icod30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH -f map_ne30_icod30_fv_fv_o1_np4.nc
 CMPMAP|mbtempest_compare_ne30_icod30_fv_fv_o1_serial_vs_np4|0.0|1|map_ne30_icod30_fv_fv_o1.nc|map_ne30_icod30_fv_fv_o1_np4.nc
 PART|mbtempest_partition_ne30_rll90_np5|5|rll90.h5m|ne30.h5m|rll90_part5_ne30_rll90.h5m|ne30_inferred5_ne30_rll90.h5m

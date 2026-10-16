@@ -31,6 +31,7 @@ EXTRA_DIST = docs/README.md \
              docs/measure.md \
              docs/hexmodops.md \
              docs/mbsize.md \
+             docs/mbpart.md \
              docs/mbskin.md \
              docs/mbsurfplot.md \
              docs/mbtagprop.md \
@@ -104,6 +105,7 @@ else
 endif
 
 if ENABLE_mbpart
+  doc_DATA += docs/mbpart.md
   bin_PROGRAMS += mbpart
   AM_CPPFLAGS += $(ZOLTAN_INC_FLAGS) 
   AM_CPPFLAGS += $(METIS_INCLUDES) 
