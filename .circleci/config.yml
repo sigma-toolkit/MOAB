@@ -141,11 +141,11 @@ workflows:
   coverage_build:
     jobs:
       - coverage-job:
-        filters:
-            branches:
-              only:
-                - master
-                - develop
+          filters:
+              branches:
+                only:
+                  - master
+                  - develop
   docker_build:
     jobs:
       # - dockerbuild
