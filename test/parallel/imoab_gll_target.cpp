@@ -442,6 +442,56 @@ int main( int argc, char* argv[] )
                        "Cannot read target DoF ids" )
             CHECKIERR( iMOAB_GetDoubleTagStorage( cplTgtPID, tgtField, &len, &entType, vals.data() ),
                        "Cannot read projected field" )
+        }
+
+        // A second map on the same intersection app. The first map's row assembly may have
+        // extended the coverage; every later association and kernel must see that extended
+        // coverage consistently (entity lists and TempestRemap mesh alike), and the second map,
+        // computed with the same options, must project the same field bitwise.
+        if( loadMapFile.empty() )
+        {
+            int fNoBubble = 0, fMonotone = 0, fVolumetric = 0, fInvDist = 0, fNoConserve = 0, fValidate = 1;
+            CHECKIERR( iMOAB_ComputeScalarProjectionWeights( cplIntxPID, "scalar2", srcDisc.c_str(), &srcOrder,
+                                                             tgtDisc.c_str(), &tgtOrder, nullptr, &fNoBubble,
+                                                             &fMonotone, &fVolumetric, &fInvDist, &fNoConserve,
+                                                             &fValidate, srcDofTag.c_str(), tgtDofTag.c_str() ),
+                       "Cannot compute a second map on the same intersection" )
+            const iMOAB_String tgtField2 = "GllTargetTgt2";
+            const iMOAB_String tgtOne2   = "GllTargetTgtOne2";
+            const std::string tgtFields2 = std::string( tgtField2 ) + ":" + tgtOne2;
+            int tagType = DENSE_DOUBLE, tagIndex2 = -1, nTgt2 = tgtNDofsPerEl;
+            CHECKIERR( iMOAB_DefineTagStorage( cplTgtPID, tgtFields2.c_str(), &tagType, &nTgt2, &tagIndex2 ),
+                       "Cannot define second target tags" )
+            CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplIntxPID, &filter_type, "scalar2", srcFields.c_str(),
+                                                           tgtFields2.c_str() ),
+                       "Cannot apply the second map" )
+            if( nOwned > 0 )
+            {
+                int len = nOwned * tgtNDofsPerEl;
+                std::vector< double > vals2( len, 0.0 );
+                CHECKIERR( iMOAB_GetDoubleTagStorage( cplTgtPID, tgtField2, &len, &entType, vals2.data() ),
+                           "Cannot read the second projected field" )
+                int nDiffer = 0;
+                for( int i = 0; i < len; ++i )
+                    if( std::memcmp( &vals[i], &vals2[i], sizeof( double ) ) != 0 )
+                    {
+                        if( nDiffer < 5 )
+                            std::cerr << "  rank " << rankInCouComm << " target DoF " << dofs[i] << ": first map "
+                                      << std::setprecision( 17 ) << vals[i] << ", second map " << vals2[i] << "\n";
+                        nDiffer++;
+                    }
+                if( nDiffer )
+                {
+                    std::cerr << "ERROR: " << nDiffer
+                              << " target slots differ between two maps computed on the same intersection\n";
+                    rc = 1;
+                }
+            }
+        }
+
+        if( nOwned > 0 )
+        {
+            int len = nOwned * tgtNDofsPerEl;
             std::vector< double > ones( len, 0.0 );
             CHECKIERR( iMOAB_GetDoubleTagStorage( cplTgtPID, tgtOne, &len, &entType, ones.data() ),
                        "Cannot read projected constant field" )
