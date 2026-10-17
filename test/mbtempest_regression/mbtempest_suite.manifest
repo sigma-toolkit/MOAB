@@ -133,10 +133,32 @@ SERIAL|mbtempest_remap_ne30_rll90_fv_fv_intbilin|-t 5 -l ne30.h5m -l rll90.h5m -
 CMPMAP|mbtempest_gold_ne30_rll90_fv_fv_intbilin|1e-12|0|@BASELINE@/gold_ne30_rll90_fv_fv_intbilin.nc|map_ne30_rll90_fv_fv_intbilin.nc
 SERIAL|mbtempest_remap_ne30_rll90_fv_fv_invdist|-t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod invdist --checkmap --verify --var SH --verify --var SH -f map_ne30_rll90_fv_fv_invdist.nc
 CMPMAP|mbtempest_gold_ne30_rll90_fv_fv_invdist|1e-12|0|@BASELINE@/gold_ne30_rll90_fv_fv_invdist.nc|map_ne30_rll90_fv_fv_invdist.nc
-SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_none|-t 5 -l @MESHDIR@/recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod none --checkmap -f map_recmeshocn_cs10_fv_fv_none.nc
-SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_bilin|-t 5 -l @MESHDIR@/recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --checkmap -f map_recmeshocn_cs10_fv_fv_bilin.nc
-SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_intbilin|-t 5 -l @MESHDIR@/recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod intbilin --checkmap -f map_recmeshocn_cs10_fv_fv_intbilin.nc
-SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_delaunay|-t 5 -l @MESHDIR@/recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --checkmap -f map_recmeshocn_cs10_fv_fv_delaunay.nc
+SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_none|-t 5 -l recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod none --checkmap -f map_recmeshocn_cs10_fv_fv_none.nc
+SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_bilin|-t 5 -l recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --checkmap -f map_recmeshocn_cs10_fv_fv_bilin.nc
+SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_intbilin|-t 5 -l recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod intbilin --checkmap -f map_recmeshocn_cs10_fv_fv_intbilin.nc
+SERIAL|mbtempest_remap_recmeshocn_cs10_fv_fv_delaunay|-t 5 -l recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --checkmap -f map_recmeshocn_cs10_fv_fv_delaunay.nc
+PART|mbtempest_partition_recmeshocn_cs10_np2|2|cs10.h5m|recMeshOcn.h5m|cs10_part2_recmeshocn_cs10.h5m|recMeshOcn_inferred2_recmeshocn_cs10.h5m
+CMPFILE|mbtempest_partition_recmeshocn_cs10_np2_target_fidelity|-c -p 2|cs10.h5m|cs10_part2_recmeshocn_cs10.h5m
+CMPFILE|mbtempest_partition_recmeshocn_cs10_np2_source_fidelity|-c -p 2|recMeshOcn.h5m|recMeshOcn_inferred2_recmeshocn_cs10.h5m
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_none_np2|2|-t 5 -l recMeshOcn_inferred2_recmeshocn_cs10.h5m -l cs10_part2_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod none --checkmap -f map_recmeshocn_cs10_fv_fv_none_np2.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_none_serial_vs_np2|0.0|1|map_recmeshocn_cs10_fv_fv_none.nc|map_recmeshocn_cs10_fv_fv_none_np2.nc
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_bilin_np2|2|-t 5 -l recMeshOcn_inferred2_recmeshocn_cs10.h5m -l cs10_part2_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --checkmap -f map_recmeshocn_cs10_fv_fv_bilin_np2.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_bilin_serial_vs_np2|0.0|1|map_recmeshocn_cs10_fv_fv_bilin.nc|map_recmeshocn_cs10_fv_fv_bilin_np2.nc
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_intbilin_np2|2|-t 5 -l recMeshOcn_inferred2_recmeshocn_cs10.h5m -l cs10_part2_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod intbilin --checkmap -f map_recmeshocn_cs10_fv_fv_intbilin_np2.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_intbilin_serial_vs_np2|0.0|1|map_recmeshocn_cs10_fv_fv_intbilin.nc|map_recmeshocn_cs10_fv_fv_intbilin_np2.nc
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_delaunay_np2|2|-t 5 -l recMeshOcn_inferred2_recmeshocn_cs10.h5m -l cs10_part2_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --ghost -2 --checkmap -f map_recmeshocn_cs10_fv_fv_delaunay_np2.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_delaunay_serial_vs_np2|0.0|1|map_recmeshocn_cs10_fv_fv_delaunay.nc|map_recmeshocn_cs10_fv_fv_delaunay_np2.nc
+PART|mbtempest_partition_recmeshocn_cs10_np4|4|cs10.h5m|recMeshOcn.h5m|cs10_part4_recmeshocn_cs10.h5m|recMeshOcn_inferred4_recmeshocn_cs10.h5m
+CMPFILE|mbtempest_partition_recmeshocn_cs10_np4_target_fidelity|-c -p 4|cs10.h5m|cs10_part4_recmeshocn_cs10.h5m
+CMPFILE|mbtempest_partition_recmeshocn_cs10_np4_source_fidelity|-c -p 4|recMeshOcn.h5m|recMeshOcn_inferred4_recmeshocn_cs10.h5m
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_none_np4|4|-t 5 -l recMeshOcn_inferred4_recmeshocn_cs10.h5m -l cs10_part4_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod none --checkmap -f map_recmeshocn_cs10_fv_fv_none_np4.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_none_serial_vs_np4|0.0|1|map_recmeshocn_cs10_fv_fv_none.nc|map_recmeshocn_cs10_fv_fv_none_np4.nc
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_bilin_np4|4|-t 5 -l recMeshOcn_inferred4_recmeshocn_cs10.h5m -l cs10_part4_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --checkmap -f map_recmeshocn_cs10_fv_fv_bilin_np4.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_bilin_serial_vs_np4|0.0|1|map_recmeshocn_cs10_fv_fv_bilin.nc|map_recmeshocn_cs10_fv_fv_bilin_np4.nc
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_intbilin_np4|4|-t 5 -l recMeshOcn_inferred4_recmeshocn_cs10.h5m -l cs10_part4_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod intbilin --checkmap -f map_recmeshocn_cs10_fv_fv_intbilin_np4.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_intbilin_serial_vs_np4|0.0|1|map_recmeshocn_cs10_fv_fv_intbilin.nc|map_recmeshocn_cs10_fv_fv_intbilin_np4.nc
+MPI|mbtempest_remap_recmeshocn_cs10_fv_fv_delaunay_np4|4|-t 5 -l recMeshOcn_inferred4_recmeshocn_cs10.h5m -l cs10_part4_recmeshocn_cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --ghost -2 --checkmap -f map_recmeshocn_cs10_fv_fv_delaunay_np4.nc
+CMPMAP|mbtempest_compare_recmeshocn_cs10_fv_fv_delaunay_serial_vs_np4|0.0|1|map_recmeshocn_cs10_fv_fv_delaunay.nc|map_recmeshocn_cs10_fv_fv_delaunay_np4.nc
 SERIAL|mbtempest_remap_rll90_ne30_fv_fv_delaunay|-t 5 -l rll90.h5m -l ne30.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --checkmap --verify --var SH -f map_rll90_ne30_fv_fv_delaunay.nc
 MPI|mbtempest_remap_ne30_rll90_fv_fv_bilin_np2|2|-t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod bilin --checkmap --verify --var SH -f map_ne30_rll90_fv_fv_bilin_np2.nc
 CMPMAP|mbtempest_compare_ne30_rll90_fv_fv_bilin_serial_vs_np2|0.0|1|map_ne30_rll90_fv_fv_bilin.nc|map_ne30_rll90_fv_fv_bilin_np2.nc

@@ -100,6 +100,16 @@ foreach(meshfile ne30.h5m ico30.h5m icod30.h5m rll90.h5m)
   endif()
 endforeach()
 
+# recMeshOcn.h5m is an ocean mesh with a coastline, shipped with the unit-test meshes. It is
+# linked in by name, like the meshes above, so that the partition steps can name it: mbpart
+# writes its output beside its input, and a record that names a file outside the work directory
+# cannot be replayed from the manifest.
+if(EXISTS ${MESH_DIR}/recMeshOcn.h5m)
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+    ${MESH_DIR}/recMeshOcn.h5m
+    ${MBTEMPEST_TEST_DIR}/recMeshOcn.h5m)
+endif()
+
 # ==============================================================================
 # Download golden reference files when not generating baselines
 # ==============================================================================
@@ -1347,10 +1357,50 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_invdist
 # rejects.
 foreach(fvmeth none bilin intbilin delaunay)
   add_mbtempest_test(NAME mbtempest_remap_recmeshocn_cs10_fv_fv_${fvmeth}
-    ARGS -t 5 -l ${MESH_DIR}/recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap
+    ARGS -t 5 -l recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap
          -f map_recmeshocn_cs10_fv_fv_${fvmeth}.nc
     LABELS "mbtempest_remap;mbtempest_boundary"
     DEPENDS mbtempest_gen_cs10)
+endforeach()
+
+# The same sources with a boundary in parallel, where the reference kernels have to work from a
+# coverage that the coastline and the partition cut both bite into. Every map here must still
+# equal its serial map to the bit. The conservative, bilinear and integrated-bilinear kernels
+# manage that with the halo the method asks for; TempestRemap's triangulation does not, because
+# a target near the edge of a thin coverage slice has too few source vertices to triangulate
+# (it aborts outright at four ranks, on master too), so the Delaunay case asks for the whole
+# source on every rank, which is what --ghost -2 means and what makes it decomposition-free.
+foreach(np 2 4)
+  get_property(_bnd_have GLOBAL PROPERTY MBT_PARTITIONS)
+  if(NOT "mbtempest_partition_recmeshocn_cs10_np${np}" IN_LIST _bnd_have)
+    add_partition_test(NAME mbtempest_partition_recmeshocn_cs10_np${np}
+      NPROCS ${np}
+      TARGET cs10.h5m SOURCE recMeshOcn.h5m
+      OUTPUT_TARGET cs10_part${np}_recmeshocn_cs10.h5m
+      LABELS "mbtempest_remap;mbtempest_boundary"
+      OUTPUT_INFERRED recMeshOcn_inferred${np}_recmeshocn_cs10.h5m
+      DEPENDS mbtempest_gen_cs10)
+  endif()
+  foreach(fvmeth none bilin intbilin delaunay)
+    set(_bnd_ghost)
+    if(fvmeth STREQUAL "delaunay")
+      set(_bnd_ghost --ghost -2)
+    endif()
+    add_mbtempest_mpi_test(NAME mbtempest_remap_recmeshocn_cs10_fv_fv_${fvmeth}_np${np}
+      NPROCS ${np}
+      ARGS -t 5 -l recMeshOcn_inferred${np}_recmeshocn_cs10.h5m -l cs10_part${np}_recmeshocn_cs10.h5m
+           -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} ${_bnd_ghost} --checkmap
+           -f map_recmeshocn_cs10_fv_fv_${fvmeth}_np${np}.nc
+      LABELS "mbtempest_remap;mbtempest_boundary"
+      DEPENDS mbtempest_partition_recmeshocn_cs10_np${np})
+    add_map_compare_test(CHECK_FIELDS
+      NAME mbtempest_compare_recmeshocn_cs10_fv_fv_${fvmeth}_serial_vs_np${np}
+      MAP1 map_recmeshocn_cs10_fv_fv_${fvmeth}.nc
+      MAP2 map_recmeshocn_cs10_fv_fv_${fvmeth}_np${np}.nc
+      TOL 0.0
+      LABELS "mbtempest_remap;mbtempest_boundary"
+      DEPENDS "mbtempest_remap_recmeshocn_cs10_fv_fv_${fvmeth};mbtempest_remap_recmeshocn_cs10_fv_fv_${fvmeth}_np${np}")
+  endforeach()
 endforeach()
 
 # --- RLL source for the Delaunay kernel ------------------------------------------------------
