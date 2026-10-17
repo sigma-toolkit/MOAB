@@ -26,10 +26,9 @@
  *
  *   Serial runs the same code with an empty exchange.
  *
- *   Neighbour terms reach the assembling rank in one of two ways (see the design note
- *   AI/plans/2026-09-21-parallel-se-target-assembly-design.md, section 5.3.1): shipped from the
- *   rank that computed them, or computed locally on a layer of ghost target elements. Both feed
- *   the same add_*() calls, so both must produce the same map.
+ *   Neighbour terms reach the assembling rank in one of two ways: shipped from the rank that
+ *   computed them, or computed locally on a layer of ghost target elements. Both feed the same
+ *   add_*() calls, so both must produce the same map.
  */
 
 #ifndef MOAB_GLL_ROW_ASSEMBLER_HPP
