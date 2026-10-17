@@ -82,7 +82,9 @@ test_script:
         ctest --output-on-failure
       elif [ "$CI_TEST_SUITE" = remap ]; then
         make -C build_atools/test/mbtempest_regression check TESTS=test_manifest_runner.sh VERBOSE=1
-        # Run the matrix in the foreground so each result reaches the CI log.
+        # Run the matrix in the foreground so each result reaches the CI log. The gold
+        # comparisons need the reference maps: fetch them, and fail (not skip) without them.
+        export MBTEMPEST_FETCH_BASELINES=1 MBTEMPEST_REQUIRE_BASELINES=1
         make -C build_atools/test/mbtempest_regression mbtempestcheck
       else
         # Only alter this job's generated Makefile. The remap job runs the
