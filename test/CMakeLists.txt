@@ -277,6 +277,19 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                       ${EXECUTABLE_OUTPUT_PATH}/coverage_extend_test ${MPIEXEC_POSTFLAGS} )
     set_tests_properties( coverage_extend_test PROPERTIES LABELS "mbtempest_se" TIMEOUT 120 )
 
+    # TempestRemapper::MeshHasBoundary answers for the mesh as a whole: the two-rank cases put
+    # the hole on the partition cut, where no rank can see it in its own share.
+    add_executable( mesh_boundary_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/mesh_boundary_test.cpp )
+    set_target_properties( mesh_boundary_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( mesh_boundary_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    foreach( np 1 2 )
+      add_test( NAME mesh_boundary_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/mesh_boundary_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( mesh_boundary_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np}
+                            TIMEOUT 120 )
+    endforeach()
+
     # iMOAB BfB / tolerance / exit-code regression harness.
     #
     # Each config under test/parallel/regression/configs/ becomes one CTest

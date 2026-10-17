@@ -88,6 +88,9 @@ if HAVE_TEMPESTREMAP
   HDF5_TESTS += coverage_extend_test
   coverage_extend_test_SOURCES = coverage_extend_test.cpp
   coverage_extend_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += mesh_boundary_test
+  mesh_boundary_test_SOURCES = mesh_boundary_test.cpp
+  mesh_boundary_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
   HDF5_TESTS += test_mapweights_bcast
   test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)

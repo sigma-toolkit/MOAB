@@ -21,6 +21,7 @@
 #include <unordered_map>  // global-id -> local-index lookup
 #include <map>
 #include <set>
+#include "moab/TupleList.hpp"
 
 #include "DebugOutput.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
@@ -818,10 +819,11 @@ moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext 
         return MB_SUCCESS;
     }
 
-    int local = 0;
+    // Edges used by exactly one local cell: this rank's skin, which is the mesh boundary plus
+    // the partition cuts.
+    std::vector< std::pair< EntityHandle, EntityHandle > > skin;
     if( !pointCloud && !entities->empty() )
     {
-        // Count the local cells using each edge; an edge used once is on this rank's skin.
         std::map< std::pair< EntityHandle, EntityHandle >, int > edgeUse;
         std::vector< EntityHandle > storage;
         for( Range::const_iterator it = entities->begin(); it != entities->end(); ++it )
@@ -838,7 +840,7 @@ moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext 
             }
         }
         for( std::map< std::pair< EntityHandle, EntityHandle >, int >::const_iterator kv = edgeUse.begin();
-             kv != edgeUse.end() && !local; ++kv )
+             kv != edgeUse.end(); ++kv )
         {
             if( kv->second != 1 ) continue;
             const EntityHandle ev[2] = { kv->first.first, kv->first.second };
@@ -846,21 +848,75 @@ moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext 
             double xyz[6];
             MB_CHK_ERR( m_interface->get_coords( ev, 2, xyz ) );
             if( xyz[0] == xyz[3] && xyz[1] == xyz[4] && xyz[2] == xyz[5] ) continue;
-#ifdef MOAB_HAVE_MPI
-            if( is_parallel && m_pcomm )
-            {
-                // The other face of a partition-cut edge lives on another rank, which then
-                // shares both vertices (resolve_shared_ents marks them). A skin edge whose
-                // vertices have no sharer in common has no other face anywhere.
-                std::set< int > procs;
-                MB_CHK_ERR( m_pcomm->get_sharing_data( ev, 2, procs, Interface::INTERSECT ) );
-                procs.erase( rank );
-                if( !procs.empty() ) continue;
-            }
-#endif
-            local = 1;
+            skin.push_back( kv->first );
         }
     }
+
+    int local = 0;
+#ifdef MOAB_HAVE_MPI
+    if( is_parallel && m_pcomm )
+    {
+        // An edge the partition cut in two carries one face on each of the two ranks that meet
+        // there, so a rank cannot tell it from a boundary edge by looking at its own share, nor
+        // at which ranks share its vertices: a hole whose rim lies along the cut has both
+        // endpoints shared and still has no second face anywhere. Sum the uses of each edge
+        // over the ranks instead. An edge is keyed by the (owning rank, owning handle) pair of
+        // each of its vertices, which every rank sharing that vertex agrees on; each rank sends
+        // its once-used edges to a rank derived from the key, and a key that arrives exactly
+        // once is used once in the whole mesh. Collective: every rank takes part, including one
+        // with no candidate edges at all.
+        moab::TupleList tl;
+        tl.initialize( 3, 0, 2, 0, std::max< size_t >( 1, skin.size() ) );
+        tl.enableWriteAccess();
+        tl.set_n( 0 );
+        for( size_t e = 0; e < skin.size(); e++ )
+        {
+            int pa = 0, pb = 0;
+            EntityHandle ha = 0, hb = 0;
+            MB_CHK_ERR( m_pcomm->get_owner_handle( skin[e].first, pa, ha ) );
+            MB_CHK_ERR( m_pcomm->get_owner_handle( skin[e].second, pb, hb ) );
+            if( pb < pa || ( pb == pa && hb < ha ) )
+            {
+                std::swap( pa, pb );
+                std::swap( ha, hb );
+            }
+            unsigned long long hash = 1469598103934665603ULL;
+            const unsigned long long parts[4] = { (unsigned long long)pa, (unsigned long long)ha,
+                                                  (unsigned long long)pb, (unsigned long long)hb };
+            for( int q = 0; q < 4; q++ )
+            {
+                hash ^= parts[q];
+                hash *= 1099511628211ULL;
+            }
+            const unsigned n       = tl.get_n();
+            tl.vi_wr[3 * n]        = (int)( hash % (unsigned long long)size );
+            tl.vi_wr[3 * n + 1]    = pa;
+            tl.vi_wr[3 * n + 2]    = pb;
+            tl.vul_wr[2 * n]       = ha;
+            tl.vul_wr[2 * n + 1]   = hb;
+            tl.inc_n();
+        }
+        ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+        std::map< std::array< unsigned long long, 4 >, int > uses;
+        for( unsigned i = 0; i < tl.get_n(); i++ )
+        {
+            const std::array< unsigned long long, 4 > key = { { (unsigned long long)tl.vi_wr[3 * i + 1],
+                                                                (unsigned long long)tl.vi_wr[3 * i + 2],
+                                                                (unsigned long long)tl.vul_wr[2 * i],
+                                                                (unsigned long long)tl.vul_wr[2 * i + 1] } };
+            uses[key]++;
+        }
+        for( std::map< std::array< unsigned long long, 4 >, int >::const_iterator kv = uses.begin();
+             kv != uses.end(); ++kv )
+            if( kv->second == 1 )
+            {
+                local = 1;
+                break;
+            }
+    }
+    else
+#endif
+        local = ( skin.empty() ? 0 : 1 );
 
     int global = local;
 #ifdef MOAB_HAVE_MPI
