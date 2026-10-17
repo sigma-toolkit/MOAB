@@ -1714,11 +1714,13 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // and a parallel run must not write such a map and exit 0. A row that is merely
             // short of one is reported, as TempestRemap's CheckMap does: a masked or regional
             // source legitimately leaves the rows of coastal targets short.
+            // A negative count means the map could not be judged complete at all, which the
+            // counter has already said why; it is not a reason to reject the map.
             const int nEmptyCoveredRows = this->CountEmptyRowsWithOverlap();
-            if( nEmptyCoveredRows != 0 )
+            if( nEmptyCoveredRows > 0 )
             {
                 if( is_root )
-                    dbgprint.printf( 0, "Map is incomplete: %d target rows with overlap pieces have no weights\n",
+                    dbgprint.printf( 0, "Map is incomplete: %d covered target rows have no weights\n",
                                      nEmptyCoveredRows );
                 return moab::MB_FAILURE;
             }
@@ -1754,6 +1756,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
 
 int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
 {
+    // -1 on any rank means the question cannot be answered for the whole map; the reduction
+    // below carries that verdict to every rank so the caller behaves the same everywhere.
+    int unverifiable = 0;
     const int nRows = m_mapRemap.GetRows();
     DataArray1D< int > dataRows;
     DataArray1D< int > dataCols;
@@ -1767,7 +1772,8 @@ int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
     // target is marked with a negative index and is assembled on its owner.
     const size_t nTgtFaces = m_meshOutput ? m_meshOutput->faces.size() : 0;
     std::vector< char > covered( nTgtFaces, 0 );
-    if( m_meshOverlap && m_meshInputCov )
+    const bool haveOverlap = ( m_meshOverlap && !m_meshOverlap->vecTargetFaceIx.empty() );
+    if( haveOverlap && m_meshInputCov )
     {
         const std::vector< int >& srcMask = m_meshInputCov->vecMask;
         for( size_t k = 0; k < m_meshOverlap->vecTargetFaceIx.size(); k++ )
@@ -1782,14 +1788,46 @@ int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
             covered[t] = 1;
         }
     }
+    else if( nTgtFaces )
+    {
+        // The bilinear and Delaunay kernels work off the coverage and build no overlap mesh, so
+        // which source pieces reach a target is unknown. A source that is closed and unmasked
+        // covers the sphere, and then every unmasked target must have a row; for any other
+        // source a target with no weights may simply lie outside it, which is not a defect, so
+        // the map cannot be judged complete here.
+        bool srcHasBoundary = true;
+        if( m_remapper && MB_SUCCESS != m_remapper->SourceMeshHasBoundary( srcHasBoundary ) ) srcHasBoundary = true;
+        const bool srcMasked = ( m_meshInputCov && !m_meshInputCov->vecMask.empty() );
+        if( srcHasBoundary || srcMasked )
+        {
+            if( !rank )
+                Announce( "TempestOnlineMap: map completeness is not verifiable without an overlap mesh for a %s",
+                          srcHasBoundary ? "source with a boundary" : "masked source" );
+            unverifiable = 1;
+        }
+        else
+            std::fill( covered.begin(), covered.end(), (char)1 );
+    }
     if( m_meshOutput && !m_meshOutput->vecMask.empty() )
         for( size_t t = 0; t < nTgtFaces && t < m_meshOutput->vecMask.size(); t++ )
             if( m_meshOutput->vecMask[t] == 0 ) covered[t] = 0;
 
-    // row_dtoc_dofmap holds, per target face and local node, the matrix row.
-    const size_t dofsPerFace = ( nTgtFaces > 0 && row_dtoc_dofmap.size() >= nTgtFaces )
-                                   ? row_dtoc_dofmap.size() / nTgtFaces
-                                   : 0;
+    // row_dtoc_dofmap holds, per target face and local node, the matrix row: a length that is
+    // not a whole number of DoFs per face is not that map, and indexing it would be guesswork.
+    size_t dofsPerFace = 0;
+    if( nTgtFaces )
+    {
+        if( row_dtoc_dofmap.size() < nTgtFaces || row_dtoc_dofmap.size() % nTgtFaces )
+        {
+            if( !rank )
+                Announce( "TempestOnlineMap: map completeness is not verifiable: %zu target DoF map entries for %zu "
+                          "target faces",
+                          row_dtoc_dofmap.size(), nTgtFaces );
+            unverifiable = 1;
+        }
+        else
+            dofsPerFace = row_dtoc_dofmap.size() / nTgtFaces;
+    }
     std::vector< char > reported( nRows > 0 ? nRows : 0, 0 );
     int nEmpty = 0;
     for( size_t t = 0; t < nTgtFaces && dofsPerFace > 0; t++ )
@@ -1804,19 +1842,20 @@ int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
             reported[row] = 1;
             nEmpty++;
             if( (size_t)row < row_gdofmap.size() )
-                Announce( "TempestOnlineMap row %i (global DoF %i) has overlap pieces but no weights", row,
+                Announce( "TempestOnlineMap row %i (global DoF %i) is covered by the source but has no weights", row,
                           row_gdofmap[row] + 1 );
         }
     }
 #ifdef MOAB_HAVE_MPI
     if( m_pcomm && size > 1 )
     {
-        int nEmptyGlobal = 0;
-        MPI_Allreduce( &nEmpty, &nEmptyGlobal, 1, MPI_INT, MPI_SUM, m_pcomm->comm() );
-        nEmpty = nEmptyGlobal;
+        int local[2] = { nEmpty, unverifiable }, global[2] = { 0, 0 };
+        MPI_Allreduce( local, global, 2, MPI_INT, MPI_SUM, m_pcomm->comm() );
+        nEmpty       = global[0];
+        unverifiable = global[1];
     }
 #endif
-    return nEmpty;
+    return ( unverifiable ? -1 : nEmpty );
 }
 
 ///////////////////////////////////////////////////////////////////////////////
