@@ -133,6 +133,9 @@ ErrorCode TempestRemapper::clear()
     point_cloud_source = false;
     point_cloud_target = false;
 
+    m_source_boundary_state = -1;
+    m_target_boundary_state = -1;
+
     m_source_entities.clear();
     m_source_vertices.clear();
     m_covering_source_entities.clear();
@@ -614,6 +617,9 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
     if( ctx == Remapper::SourceMesh )
     {
         if( !m_source ) m_source = new Mesh();
+        // the conversion rebuilds the entity range from the set, so a cached MeshHasBoundary()
+        // verdict for the previous contents no longer applies
+        m_source_boundary_state = -1;
         if( outputEnabled ) dbgprint.printf( 0, "Converting (source) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_source, m_source_set, m_source_entities,
                                                          &m_source_vertices, m_source_ordered ),
@@ -636,6 +642,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
     else if( ctx == Remapper::TargetMesh )
     {
         if( !m_target ) m_target = new Mesh();
+        m_target_boundary_state = -1;
         if( outputEnabled ) dbgprint.printf( 0, "Converting (target) MOAB to TempestRemap Mesh representation ...\n" );
         MB_CHK_SET_ERR( convert_mesh_to_tempest_private( m_target, m_target_set, m_target_entities,
                                                          &m_target_vertices, m_target_ordered ),
@@ -1449,6 +1456,8 @@ void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper:
     if( ctx == Remapper::SourceMesh )  // should not be used
     {
         m_source_set = mset;
+        // a different mesh may answer MeshHasBoundary() differently
+        m_source_boundary_state = -1;
         if( entities )
         {
             m_source_entities = *entities;
@@ -1457,7 +1466,8 @@ void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper:
     }
     else if( ctx == Remapper::TargetMesh )
     {
-        m_target_set = mset;
+        m_target_set            = mset;
+        m_target_boundary_state = -1;
         if( entities )
         {
             m_target_entities = *entities;

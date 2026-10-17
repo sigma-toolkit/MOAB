@@ -207,6 +207,42 @@ void test_hole_on_the_partition_cut_is_a_boundary()
     MPI_Comm_free( &pair );
 }
 
+// One remapper, two meshes. The verdict is cached, since the query reduces over the ranks, so
+// it has to be dropped whenever the mesh it describes is replaced.
+void test_the_verdict_follows_the_mesh()
+{
+    Core mb;
+    ParallelComm pcomm( &mb, MPI_COMM_SELF );
+    EntityHandle cubeSet, patchSet;
+    Range cubeCells, patchCells;
+    std::vector< int > all;
+    for( int f = 0; f < 6; f++ )
+        all.push_back( f );
+    build_cube_faces( mb, all, cubeSet, cubeCells );
+    build_patch( mb, patchSet, patchCells );
+
+    TempestRemapper remapper( &mb, &pcomm );
+    CHECK_ERR( remapper.initialize( false ) );
+    bool hasBoundary = true;
+    remapper.SetMeshSet( Remapper::SourceMesh, cubeSet, &cubeCells );
+    CHECK_ERR( remapper.SourceMeshHasBoundary( hasBoundary ) );
+    CHECK( !hasBoundary );
+    remapper.SetMeshSet( Remapper::SourceMesh, patchSet, &patchCells );
+    CHECK_ERR( remapper.SourceMeshHasBoundary( hasBoundary ) );
+    CHECK( hasBoundary );
+    remapper.SetMeshSet( Remapper::SourceMesh, cubeSet, &cubeCells );
+    CHECK_ERR( remapper.SourceMeshHasBoundary( hasBoundary ) );
+    CHECK( !hasBoundary );
+
+    // the target context keeps its own verdict
+    remapper.SetMeshSet( Remapper::TargetMesh, patchSet, &patchCells );
+    CHECK_ERR( remapper.MeshHasBoundary( Remapper::TargetMesh, hasBoundary ) );
+    CHECK( hasBoundary );
+    remapper.SetMeshSet( Remapper::TargetMesh, cubeSet, &cubeCells );
+    CHECK_ERR( remapper.MeshHasBoundary( Remapper::TargetMesh, hasBoundary ) );
+    CHECK( !hasBoundary );
+}
+
 int main( int argc, char** argv )
 {
 #ifdef MOAB_HAVE_MPI
@@ -214,6 +250,7 @@ int main( int argc, char** argv )
 #endif
     int result = RUN_TEST( test_open_patch_has_a_boundary );
     result += RUN_TEST( test_closed_surface_has_none );
+    result += RUN_TEST( test_the_verdict_follows_the_mesh );
 #ifdef MOAB_HAVE_MPI
     result += RUN_TEST( test_closed_surface_split_has_none );
     result += RUN_TEST( test_hole_on_the_partition_cut_is_a_boundary );
