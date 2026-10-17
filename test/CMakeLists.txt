@@ -264,8 +264,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       add_test( NAME gll_assembly_test_np${np}
                 COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
                         ${EXECUTABLE_OUTPUT_PATH}/gll_assembly_test ${MPIEXEC_POSTFLAGS} )
-      set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" TIMEOUT 120 )
+      set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
     endforeach()
+
+    # TempestRemapper::AppendCoverageEntities keeps the TempestRemap coverage mesh in step with
+    # the coverage entity list (the row assembly of a continuous-GLL target extends both).
+    add_executable( coverage_extend_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/coverage_extend_test.cpp )
+    set_target_properties( coverage_extend_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( coverage_extend_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    add_test( NAME coverage_extend_test
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                      ${EXECUTABLE_OUTPUT_PATH}/coverage_extend_test ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( coverage_extend_test PROPERTIES LABELS "mbtempest_se" TIMEOUT 120 )
 
     # iMOAB BfB / tolerance / exit-code regression harness.
     #

@@ -369,6 +369,21 @@ class TempestRemapper : public Remapper
                                             const moab::Range& vertices );
 
     /**
+     * @brief Whether the source mesh as a whole has a boundary, i.e. an edge with a single
+     *        face anywhere on any rank: a regional, land-only or culled-ocean mesh. Partition
+     *        cuts do not count. Collective over the communicator; every rank gets the same
+     *        answer, which is cached. The native dual-mesh and Delaunay kernels certify their
+     *        result only on a closed mesh and are bypassed when this is true.
+     */
+    moab::ErrorCode SourceMeshHasBoundary( bool& hasBoundary )
+    {
+        return MeshHasBoundary( Remapper::SourceMesh, hasBoundary );
+    }
+
+    /// The same for the source or the target mesh (any other context is an error).
+    moab::ErrorCode MeshHasBoundary( Remapper::IntersectionContext ctx, bool& hasBoundary );
+
+    /**
      * @brief Counts every change to the coverage set's contents. A communication graph built
      *        from the coverage (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) records the value
      *        it saw, so a receive through a graph older than the coverage can be refused
@@ -670,6 +685,8 @@ class TempestRemapper : public Remapper
     // cppcheck-suppress unusedStructMember
     OrderedEntities m_source_ordered, m_target_ordered, m_covering_source_ordered, m_overlap_ordered;
     int m_coverage_generation = 0;  // see GetCoverageGeneration()
+    int m_source_boundary_state = -1;  // see MeshHasBoundary(): -1 unknown, 0 closed, 1 boundary
+    int m_target_boundary_state = -1;
 
     /* Intersection context on a sphere */
     moab::Intx2MeshOnSphere* mbintx        = nullptr;

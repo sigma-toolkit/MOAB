@@ -85,6 +85,9 @@ if HAVE_TEMPESTREMAP
   HDF5_TESTS += gll_assembly_test
   gll_assembly_test_SOURCES = gll_assembly_test.cpp
   gll_assembly_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += coverage_extend_test
+  coverage_extend_test_SOURCES = coverage_extend_test.cpp
+  coverage_extend_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
   HDF5_TESTS += test_mapweights_bcast
   test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)

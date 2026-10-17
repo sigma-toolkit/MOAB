@@ -19,6 +19,8 @@
 #include <numeric>        // std::iota
 #include <algorithm>      // std::sort, std::stable_sort
 #include <unordered_map>  // global-id -> local-index lookup
+#include <map>
+#include <set>
 
 #include "DebugOutput.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
@@ -712,6 +714,7 @@ moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab
     for( EntityHandle eh : cells )
         if( m_covering_source_ordered.index_of( eh ) >= 0 )
             MB_SET_ERR( MB_FAILURE, "cell is already part of the coverage" );
+    const size_t nOrderedBefore = m_covering_source_ordered.handles.size();
     MB_CHK_ERR( m_interface->add_entities( m_covering_source_set, cells.data(), (int)cells.size() ) );
     if( !vertices.empty() ) MB_CHK_ERR( m_interface->add_entities( m_covering_source_set, vertices ) );
     for( EntityHandle eh : cells )
@@ -719,6 +722,137 @@ moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab
     m_covering_source_vertices.merge( vertices );
     m_covering_source_ordered.handles.insert( m_covering_source_ordered.handles.end(), cells.begin(), cells.end() );
     m_covering_source_ordered.build_lookup();
+
+    // Keep the TempestRemap coverage mesh, once built, in step with the entity list: every
+    // later DoF association, kernel and nodal-area assembly pairs Tempest face i with ordered
+    // entity i, and a second map on the same intersection would otherwise read past the
+    // mesh. The new faces go behind the existing ones, in the order given, so every index the
+    // current map holds stays valid; their areas are computed when the next map starts.
+    if( m_covering_source && !m_covering_source->faces.empty() )
+    {
+        Mesh& mesh = *m_covering_source;
+        if( mesh.faces.size() != nOrderedBefore )
+            MB_SET_ERR( MB_FAILURE, "coverage TempestRemap mesh has " << mesh.faces.size() << " faces for "
+                                                                       << nOrderedBefore
+                                                                       << " ordered cells; cannot extend it in place" );
+        // Nodes are found by exact coordinates: the conversion may have merged coincident
+        // nodes, so Tempest node i need not be coverage vertex i. Coverage vertices are exact
+        // copies of the owner's, so a shared vertex matches its node bitwise.
+        std::map< std::array< double, 3 >, int > nodeOf;
+        for( size_t i = 0; i < mesh.nodes.size(); i++ )
+            nodeOf[{ { mesh.nodes[i].x, mesh.nodes[i].y, mesh.nodes[i].z } }] = static_cast< int >( i );
+        for( EntityHandle eh : cells )
+        {
+            const EntityHandle* conn = nullptr;
+            int nconn                = 0;
+            MB_CHK_ERR( m_interface->get_connectivity( eh, conn, nconn ) );
+            // account for padded polygons
+            while( nconn > 3 && conn[nconn - 2] == conn[nconn - 1] )
+                nconn--;
+            Face face( nconn );
+            for( int k = 0; k < nconn; k++ )
+            {
+                double xyz[3];
+                MB_CHK_ERR( m_interface->get_coords( &conn[k], 1, xyz ) );
+                const std::array< double, 3 > key = { { xyz[0], xyz[1], xyz[2] } };
+                std::map< std::array< double, 3 >, int >::iterator it = nodeOf.find( key );
+                int idx;
+                if( it == nodeOf.end() )
+                {
+                    idx = static_cast< int >( mesh.nodes.size() );
+                    mesh.nodes.push_back( Node( xyz[0], xyz[1], xyz[2] ) );
+                    nodeOf[key] = idx;
+                }
+                else
+                    idx = it->second;
+                face.SetNode( k, idx );
+            }
+            mesh.faces.push_back( face );
+        }
+        // derived structures are rebuilt on demand by their users
+        mesh.edgemap.clear();
+        mesh.revnodearray.clear();
+    }
+    return MB_SUCCESS;
+}
+
+moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext ctx, bool& hasBoundary )
+{
+    int* state                  = nullptr;
+    const moab::Range* entities = nullptr;
+    bool pointCloud             = false;
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            state      = &m_source_boundary_state;
+            entities   = &m_source_entities;
+            pointCloud = point_cloud_source;
+            break;
+        case Remapper::TargetMesh:
+            state      = &m_target_boundary_state;
+            entities   = &m_target_entities;
+            pointCloud = point_cloud_target;
+            break;
+        default:
+            MB_SET_ERR( MB_FAILURE, "MeshHasBoundary: only the source and target contexts have a boundary" );
+    }
+    if( *state >= 0 )
+    {
+        hasBoundary = ( *state == 1 );
+        return MB_SUCCESS;
+    }
+
+    int local = 0;
+    if( !pointCloud && !entities->empty() )
+    {
+        // Count the local cells using each edge; an edge used once is on this rank's skin.
+        std::map< std::pair< EntityHandle, EntityHandle >, int > edgeUse;
+        std::vector< EntityHandle > storage;
+        for( Range::const_iterator it = entities->begin(); it != entities->end(); ++it )
+        {
+            const EntityHandle* conn = nullptr;
+            int nconn                = 0;
+            MB_CHK_ERR( m_interface->get_connectivity( *it, conn, nconn, true, &storage ) );
+            for( int j = 0; j < nconn; j++ )
+            {
+                EntityHandle a = conn[j], b = conn[( j + 1 ) % nconn];
+                if( a == b ) continue;  // degenerate (pole) edge of a collapsed quad
+                if( a > b ) std::swap( a, b );
+                edgeUse[std::make_pair( a, b )]++;
+            }
+        }
+        for( std::map< std::pair< EntityHandle, EntityHandle >, int >::const_iterator kv = edgeUse.begin();
+             kv != edgeUse.end() && !local; ++kv )
+        {
+            if( kv->second != 1 ) continue;
+            const EntityHandle ev[2] = { kv->first.first, kv->first.second };
+            // Two distinct vertices at one position (an unmerged pole) close the mesh geometrically.
+            double xyz[6];
+            MB_CHK_ERR( m_interface->get_coords( ev, 2, xyz ) );
+            if( xyz[0] == xyz[3] && xyz[1] == xyz[4] && xyz[2] == xyz[5] ) continue;
+#ifdef MOAB_HAVE_MPI
+            if( is_parallel && m_pcomm )
+            {
+                // The other face of a partition-cut edge lives on another rank, which then
+                // shares both vertices (resolve_shared_ents marks them). A skin edge whose
+                // vertices have no sharer in common has no other face anywhere.
+                std::set< int > procs;
+                MB_CHK_ERR( m_pcomm->get_sharing_data( ev, 2, procs, Interface::INTERSECT ) );
+                procs.erase( rank );
+                if( !procs.empty() ) continue;
+            }
+#endif
+            local = 1;
+        }
+    }
+
+    int global = local;
+#ifdef MOAB_HAVE_MPI
+    if( is_parallel && m_pcomm )
+        MPI_Allreduce( &local, &global, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+#endif
+    *state      = global;
+    hasBoundary = ( global == 1 );
     return MB_SUCCESS;
 }
 
