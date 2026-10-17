@@ -110,6 +110,7 @@ SERIAL|mbtempest_remap_fv_cgll_o2_o4|-t 5 -l ne30.h5m -l ne30_se_o4.h5m -w -m fv
 CMPMAP|mbtempest_gold_fv_cgll_o1_o4|1e-12|0|@BASELINE@/gold_fv_cgll_o1_o4.nc|map_fv_cgll_o1_o4.nc
 SERIAL|mbtempest_remap_cgll_cgll_o4_o4|-t 5 -l ne30_se_o4.h5m -l ne25_se_o4.h5m -w -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_cgll_cgll_o4_o4.nc
 CMPMAP|mbtempest_gold_cgll_cgll_o4_o4|1e-12|0|@BASELINE@/gold_cgll_cgll_o4_o4.nc|map_cgll_cgll_o4_o4.nc
+SERIAL|mbtempest_remap_cgll_cgll_o4_o4_noconserve|-t 5 -l ne30_se_o4.h5m -l ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --noconserve --verify --var SV -f map_cgll_cgll_o4_o4_noconserve.nc
 SERIAL|mbtempest_remap_dgll_fv_o4_o1|-t 5 -l ne30_se_o4.h5m -l rll90.h5m -w -m dgll -m fv -o 4 -o 1 -g DGLOBAL_DOFS -g GLOBAL_ID --verify --var SV -f map_dgll_fv_o4_o1.nc
 CMPMAP|mbtempest_gold_dgll_fv_o4_o1|1e-12|0|@BASELINE@/gold_dgll_fv_o4_o1.nc|map_dgll_fv_o4_o1.nc
 SERIAL|mbtempest_remap_fv_dgll_o1_o4|-t 5 -l rll90.h5m -l ne30_se_o4.h5m -w -m fv -m dgll -o 1 -o 4 -g GLOBAL_ID -g DGLOBAL_DOFS --verify --var SV -f map_fv_dgll_o1_o4.nc
@@ -238,6 +239,8 @@ CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np2_target_fidelity|-c -p 2|ne
 CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np2_source_fidelity|-c -p 2|ne30_se_o4.h5m|ne30_se_o4_inferred2_ne30_se_o4_ne25_se_o4.h5m
 MPI|mbtempest_remap_cgll_cgll_o4_o4_np2|2|-t 5 -l ne30_se_o4_inferred2_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part2_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_cgll_cgll_o4_o4_np2.nc
 CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_serial_vs_np2|0.0|1|map_cgll_cgll_o4_o4.nc|map_cgll_cgll_o4_o4_np2.nc
+MPI|mbtempest_remap_cgll_cgll_o4_o4_noconserve_np2|2|-t 5 -l ne30_se_o4_inferred2_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part2_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --noconserve --verify --var SV -f map_cgll_cgll_o4_o4_noconserve_np2.nc
+CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_noconserve_serial_vs_np2|0.0|1|map_cgll_cgll_o4_o4_noconserve.nc|map_cgll_cgll_o4_o4_noconserve_np2.nc
 MPI|mbtempest_remap_dgll_cgll_o4_o4_np2|2|-t 5 -l ne30_se_o4_inferred2_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part2_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m cgll -o 4 -o 4 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_dgll_cgll_o4_o4_np2.nc
 CMPMAP|mbtempest_compare_dgll_cgll_o4_o4_serial_vs_np2|0.0|1|map_dgll_cgll_o4_o4.nc|map_dgll_cgll_o4_o4_np2.nc
 MPI|mbtempest_remap_dgll_dgll_o4_o4_np2|2|-t 5 -l ne30_se_o4_inferred2_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part2_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m dgll -o 4 -o 4 -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV -f map_dgll_dgll_o4_o4_np2.nc
@@ -274,6 +277,8 @@ CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np4_target_fidelity|-c -p 4|ne
 CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np4_source_fidelity|-c -p 4|ne30_se_o4.h5m|ne30_se_o4_inferred4_ne30_se_o4_ne25_se_o4.h5m
 MPI|mbtempest_remap_cgll_cgll_o4_o4_np4|4|-t 5 -l ne30_se_o4_inferred4_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part4_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_cgll_cgll_o4_o4_np4.nc
 CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_serial_vs_np4|0.0|1|map_cgll_cgll_o4_o4.nc|map_cgll_cgll_o4_o4_np4.nc
+MPI|mbtempest_remap_cgll_cgll_o4_o4_noconserve_np4|4|-t 5 -l ne30_se_o4_inferred4_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part4_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --noconserve --verify --var SV -f map_cgll_cgll_o4_o4_noconserve_np4.nc
+CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_noconserve_serial_vs_np4|0.0|1|map_cgll_cgll_o4_o4_noconserve.nc|map_cgll_cgll_o4_o4_noconserve_np4.nc
 MPI|mbtempest_remap_dgll_cgll_o4_o4_np4|4|-t 5 -l ne30_se_o4_inferred4_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part4_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m cgll -o 4 -o 4 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_dgll_cgll_o4_o4_np4.nc
 CMPMAP|mbtempest_compare_dgll_cgll_o4_o4_serial_vs_np4|0.0|1|map_dgll_cgll_o4_o4.nc|map_dgll_cgll_o4_o4_np4.nc
 MPI|mbtempest_remap_dgll_dgll_o4_o4_np4|4|-t 5 -l ne30_se_o4_inferred4_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part4_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m dgll -o 4 -o 4 -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV -f map_dgll_dgll_o4_o4_np4.nc
@@ -318,6 +323,8 @@ CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np5_target_fidelity|-c -p 5|ne
 CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np5_source_fidelity|-c -p 5|ne30_se_o4.h5m|ne30_se_o4_inferred5_ne30_se_o4_ne25_se_o4.h5m
 MPI|mbtempest_remap_cgll_cgll_o4_o4_np5|5|-t 5 -l ne30_se_o4_inferred5_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part5_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_cgll_cgll_o4_o4_np5.nc
 CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_serial_vs_np5|0.0|1|map_cgll_cgll_o4_o4.nc|map_cgll_cgll_o4_o4_np5.nc
+MPI|mbtempest_remap_cgll_cgll_o4_o4_noconserve_np5|5|-t 5 -l ne30_se_o4_inferred5_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part5_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --noconserve --verify --var SV -f map_cgll_cgll_o4_o4_noconserve_np5.nc
+CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_noconserve_serial_vs_np5|0.0|1|map_cgll_cgll_o4_o4_noconserve.nc|map_cgll_cgll_o4_o4_noconserve_np5.nc
 MPI|mbtempest_remap_dgll_cgll_o4_o4_np5|5|-t 5 -l ne30_se_o4_inferred5_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part5_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m cgll -o 4 -o 4 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_dgll_cgll_o4_o4_np5.nc
 CMPMAP|mbtempest_compare_dgll_cgll_o4_o4_serial_vs_np5|0.0|1|map_dgll_cgll_o4_o4.nc|map_dgll_cgll_o4_o4_np5.nc
 MPI|mbtempest_remap_dgll_dgll_o4_o4_np5|5|-t 5 -l ne30_se_o4_inferred5_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part5_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m dgll -o 4 -o 4 -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV -f map_dgll_dgll_o4_o4_np5.nc
@@ -359,6 +366,8 @@ CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np7_target_fidelity|-c -p 7|ne
 CMPFILE|mbtempest_partition_ne30_se_o4_ne25_se_o4_np7_source_fidelity|-c -p 7|ne30_se_o4.h5m|ne30_se_o4_inferred7_ne30_se_o4_ne25_se_o4.h5m
 MPI|mbtempest_remap_cgll_cgll_o4_o4_np7|7|-t 5 -l ne30_se_o4_inferred7_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part7_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_cgll_cgll_o4_o4_np7.nc
 CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_serial_vs_np7|0.0|1|map_cgll_cgll_o4_o4.nc|map_cgll_cgll_o4_o4_np7.nc
+MPI|mbtempest_remap_cgll_cgll_o4_o4_noconserve_np7|7|-t 5 -l ne30_se_o4_inferred7_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part7_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m cgll -m cgll -o 4 -o 4 -g GLOBAL_DOFS -g GLOBAL_DOFS --noconserve --verify --var SV -f map_cgll_cgll_o4_o4_noconserve_np7.nc
+CMPMAP|mbtempest_compare_cgll_cgll_o4_o4_noconserve_serial_vs_np7|0.0|1|map_cgll_cgll_o4_o4_noconserve.nc|map_cgll_cgll_o4_o4_noconserve_np7.nc
 MPI|mbtempest_remap_dgll_cgll_o4_o4_np7|7|-t 5 -l ne30_se_o4_inferred7_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part7_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m cgll -o 4 -o 4 -g DGLOBAL_DOFS -g GLOBAL_DOFS --verify --var SV -f map_dgll_cgll_o4_o4_np7.nc
 CMPMAP|mbtempest_compare_dgll_cgll_o4_o4_serial_vs_np7|0.0|1|map_dgll_cgll_o4_o4.nc|map_dgll_cgll_o4_o4_np7.nc
 MPI|mbtempest_remap_dgll_dgll_o4_o4_np7|7|-t 5 -l ne30_se_o4_inferred7_ne30_se_o4_ne25_se_o4.h5m -l ne25_se_o4_part7_ne30_se_o4_ne25_se_o4.h5m -w --checkmap -m dgll -m dgll -o 4 -o 4 -g DGLOBAL_DOFS -g DGLOBAL_DOFS --verify --var SV -f map_dgll_dgll_o4_o4_np7.nc
