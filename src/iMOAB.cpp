@@ -3679,21 +3679,40 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
 
 #ifdef MOAB_HAVE_TEMPESTREMAP
     // Handle TempestRemap coverage mesh entities for intersection applications
-    if( data.tempestData.remapper != nullptr )  // This is the case for intersection operations
+    const moab::TempestRemapper* covRemapper = data.tempestData.remapper;
+    if( covRemapper != nullptr )  // This is the case for intersection operations
     {
-        cover_set = data.tempestData.remapper->GetMeshSet( Remapper::CoveringMesh );
+        cover_set = covRemapper->GetMeshSet( Remapper::CoveringMesh );
         MB_CHK_ERR( context.MBI->get_entities_by_dimension( cover_set, 2, owned ) );
-        // A graph built before the row assembly of a continuous-GLL target extended the
-        // coverage knows nothing of the added source cells; their tag values would stay
-        // undefined and the apply would read them.
-        const int gen = data.tempestData.remapper->GetCoverageGeneration();
-        if( cgraph->get_coverage_generation() >= 0 && cgraph->get_coverage_generation() != gen )
+    }
+    else if( 0 != cover_set )
+    {
+        // A graph from iMOAB_CoverageGraph is stored on the migrated app and feeds the
+        // intersection app's coverage set directly; find the remapper that owns that set.
+        for( auto& ad : context.appDatas )
+        {
+            const moab::TempestRemapper* rem = ad.second.tempestData.remapper;
+            if( rem != nullptr && rem->GetMeshSet( Remapper::CoveringMesh ) == cover_set )
+            {
+                covRemapper = rem;
+                break;
+            }
+        }
+    }
+    // A graph built before the row assembly of a continuous-GLL target extended the coverage
+    // knows nothing of the added source cells; their tag values would stay undefined and the
+    // apply would read them. Checked for every graph that feeds a coverage, whichever app
+    // receives through it.
+    if( covRemapper != nullptr && cgraph->get_coverage_generation() >= 0 )
+    {
+        const int gen = covRemapper->GetCoverageGeneration();
+        if( cgraph->get_coverage_generation() != gen )
             MB_SET_ERR( moab::MB_FAILURE,
-                        "the coverage of app " << data.name << " changed (generation "
-                                               << cgraph->get_coverage_generation() << " -> " << gen
-                                               << ") after its communication graph for context " << *context_id
-                                               << " was built; call iMOAB_CoverageGraph / iMOAB_ComputeCommGraph "
-                                                  "after iMOAB_ComputeScalarProjectionWeights" );
+                        "the coverage fed by the communication graph of app "
+                            << data.name << " for context " << *context_id << " changed (generation "
+                            << cgraph->get_coverage_generation() << " -> " << gen
+                            << ") after the graph was built; call iMOAB_CoverageGraph / iMOAB_ComputeCommGraph "
+                               "after iMOAB_ComputeScalarProjectionWeights" );
     }
 #endif
 
@@ -6340,6 +6359,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     if( fVolumetric && *fVolumetric ) mapOptions.strMethod += "volumetric;";
     if( fInverseDistanceMap && *fInverseDistanceMap ) mapOptions.strMethod += "invdist;";
 
+
     std::string metadataStr = mapOptions.strMethod + ";" + std::string( disc_method_source ) + ":" +
                               std::to_string( *disc_order_source ) + ":" + std::string( source_solution_tag_dof_name ) +
                               ";" + std::string( disc_method_target ) + ":" + std::to_string( *disc_order_target ) +
@@ -6350,13 +6370,38 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     // Now let us compute the local-global mapping and store it in the context
     // We need this mapping when computing matvec products and to do reductions in parallel
     // Additionally, the call below will also compute weights with TempestRemap
-    MB_CHK_ERR( weightMap->GenerateRemappingWeights(
+    moab::ErrorCode rval = weightMap->GenerateRemappingWeights(
         std::string( disc_method_source ),            // const std::string& strInputType
         std::string( disc_method_target ),            // const std::string& strOutputType
         mapOptions,                                   // GenerateOfflineMapAlgorithmOptions& mapOptions
         std::string( source_solution_tag_dof_name ),  // const std::string& srcDofTagName = "GLOBAL_ID"
         std::string( target_solution_tag_dof_name )   // const std::string& tgtDofTagName = "GLOBAL_ID"
-        ) );
+    );
+#ifdef MOAB_HAVE_MPI
+    // The bilin/intbilin/delaunay/invdist kernels build their stencil from the coverage mesh,
+    // which iMOAB_ComputeMeshIntersectionOnSphere built with the halo iMOAB_SetMapGhostLayers
+    // asked for (none unless called). Whether the margin of the coverage boxes is enough
+    // depends on the meshes, so the kernel decides, and errors at the first partition cut it
+    // cannot see across; that error is then given the iMOAB fix, with the halo mbtempest
+    // selects for the method (bilin and intbilin 2 layers, delaunay and invdist 3).
+    if( rval != moab::MB_SUCCESS && data_intx.pcomm && data_intx.pcomm->size() > 1 &&
+        tdata.num_src_ghost_layers != moab::Intx2MeshOnSphere::FULL_COVERAGE )
+    {
+        int suggested          = 0;
+        const std::string meth = ( fv_method ? std::string( fv_method ) : std::string() );
+        if( fInverseDistanceMap && *fInverseDistanceMap ) suggested = 3;
+        else if( meth == "bilin" || meth == "intbilin" ) suggested = 2;
+        else if( meth == "delaunay" ) suggested = 3;
+        if( suggested > tdata.num_src_ghost_layers )
+            MB_SET_ERR( rval, "the '" << ( suggested == 3 && meth != "delaunay" ? "invdist" : meth )
+                                      << "' map failed on " << data_intx.pcomm->size()
+                                      << " ranks with a coverage of " << tdata.num_src_ghost_layers
+                                      << " source ghost layers (mbtempest uses " << suggested
+                                      << "); if the error above names the coverage, call iMOAB_SetMapGhostLayers(pid, "
+                                      << suggested << ", 0) before iMOAB_ComputeMeshIntersectionOnSphere" );
+    }
+#endif
+    MB_CHK_ERR( rval );
 
     // print some map statistics
     weightMap->PrintMapStatistics();
@@ -6371,7 +6416,8 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     // rebuilt from here; iMOAB_ReceiveElementTag refuses it and names the fix.
     if( data_intx.pcomm && data_intx.pcomm->size() > 1 )
     {
-        const int gen = tdata.remapper->GetCoverageGeneration();
+        const int gen             = tdata.remapper->GetCoverageGeneration();
+        const EntityHandle covSet = tdata.remapper->GetMeshSet( Remapper::CoveringMesh );
         std::vector< int > staleKeys;
         for( auto& kv : data_intx.pgraph )
             if( kv.second->get_coverage_generation() >= 0 && kv.second->get_coverage_generation() != gen )
@@ -6382,20 +6428,23 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
             int ok   = ( rit != data_intx.graph_recipes.end() ) ? 1 : 0;
             if( ok )
             {
+                // The rebuild is collective over the recipe's communicator; any communicator
+                // with exactly this app's processes (in any rank order) is safe to re-enter here.
                 int cmp = MPI_UNEQUAL;
                 MPI_Comm_compare( rit->second.comm_c, data_intx.pcomm->comm(), &cmp );
-                ok = ( cmp == MPI_IDENT || cmp == MPI_CONGRUENT ) ? 1 : 0;
+                ok = ( cmp == MPI_IDENT || cmp == MPI_CONGRUENT || cmp == MPI_SIMILAR ) ? 1 : 0;
             }
             MPI_Allreduce( MPI_IN_PLACE, &ok, 1, MPI_INT, MPI_MIN, data_intx.pcomm->comm() );
+            // Refused here, uniformly on every rank and before any send is posted: refusing at
+            // receive time would leave the senders' messages unmatched.
             if( !ok )
-            {
-                if( !rank )
-                    std::cout << "[iMOAB_ComputeScalarProjectionWeights]: the communication graph for context "
-                              << key << " predates the coverage extension and was not built over this "
-                                        "communicator; rebuild it (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) "
-                                        "before receiving onto the coverage\n";
-                continue;
-            }
+                MB_SET_ERR( moab::MB_FAILURE,
+                            "the communication graph of app "
+                                << data_intx.name << " for context " << key
+                                << " predates the coverage extension of its continuous-GLL target and was "
+                                   "not built over this app's communicator, so it cannot be rebuilt here; "
+                                   "call iMOAB_ComputeCommGraph after iMOAB_ComputeScalarProjectionWeights "
+                                   "(or set MOAB_GLL_ASSEMBLY=legacy)" );
             appData::CommGraphRecipe r = rit->second;  // the rebuild overwrites the stored recipe
             if( !rank )
                 std::cout << "[iMOAB_ComputeScalarProjectionWeights]: rebuilding the communication graph for "
@@ -6403,6 +6452,23 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
                           << key << " over the extended coverage\n";
             MB_CHK_ERR( iMOAB_ComputeCommGraph( &r.pid1, &r.pid2, &r.comm_raw, &r.group1_raw, &r.group2_raw,
                                                 &r.type1, &r.type2, &r.comp1, &r.comp2 ) );
+        }
+        // A graph from iMOAB_CoverageGraph lives on the migrated app and feeds this coverage
+        // directly; it spans component and coupler ranks and cannot be rebuilt from here.
+        for( auto& ad : context.appDatas )
+        {
+            if( ad.first == *pid_intx ) continue;
+            for( auto& kv : ad.second.pgraph )
+                if( kv.second->get_cover_set() == covSet && kv.second->get_coverage_generation() >= 0 &&
+                    kv.second->get_coverage_generation() != gen )
+                    MB_SET_ERR( moab::MB_FAILURE,
+                                "the coverage graph of app "
+                                    << ad.second.name << " for context " << kv.first
+                                    << " (iMOAB_CoverageGraph) predates the coverage extension of the "
+                                       "continuous-GLL target of app "
+                                    << data_intx.name
+                                    << " and cannot be rebuilt from here; call iMOAB_CoverageGraph after "
+                                       "iMOAB_ComputeScalarProjectionWeights (or set MOAB_GLL_ASSEMBLY=legacy)" );
         }
     }
 #endif

@@ -89,7 +89,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `--gnomonic` | flag | off | Project to gnomonic plane when computing the coverage mesh. |
 | `--enforce_convexity` | flag | off | Check convexity of input meshes before intersection. |
 | `--rrmgrids` | flag | off | The source and target domains need not coincide (e.g. a regionally-refined mesh, or meshes with holes). Cell areas are taken from the actual overlap where a cell is only partially covered, and the covered fraction is reported. |
-| `--ghost <N>` | int | auto | Number of ghost layers in the coverage mesh. Auto-selects `0` for FV order 1, `p+1` for FV order `p > 1`. Override only if you know you need more. |
+| `--ghost <N>` | int | auto | Number of ghost layers in the coverage mesh. Auto-selects `0` for FV order 1, `p+1` for FV order `p > 1`, `2` for `--fvmethod bilin` or `intbilin`, and `3` for `--fvmethod delaunay` or `--fvmethod invdist`, whose stencils read the coverage mesh. `-2` gives every rank the whole source mesh. Override only if you know you need more. |
 | `--boxeps <eps>` | double | `1e-7` | Tolerance used for bounding-box checks during the intersection. |
 
 ### Weights & filters

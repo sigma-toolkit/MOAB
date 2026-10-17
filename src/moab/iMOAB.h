@@ -1110,6 +1110,14 @@ ErrCode iMOAB_MergeVertices( iMOAB_AppID pid );
 /**
  * @brief Set the number of ghost layers for the map.
  *
+ * Call before iMOAB_ComputeMeshIntersectionOnSphere(), which builds the coverage mesh with this
+ * many layers of source cells around each rank's share (none unless called). The conservative
+ * FV and SE maps need none. The FV methods whose stencils read the coverage mesh (bilin,
+ * intbilin, delaunay, invdist) may need a halo on more than one rank: when the coverage is cut
+ * inside a stencil, iMOAB_ComputeScalarProjectionWeights() fails and names this call with the
+ * halo mbtempest selects (2 layers for bilin and intbilin, 3 for delaunay and invdist). A value
+ * of -2 gives every rank the whole source mesh.
+ *
  * @param[in] pid (iMOAB_AppID) The unique pointer to the map application ID.
  * @param[in] n_src_ghost_layers (int*) The number of ghost layers for source.
  * @param[in] n_tgt_ghost_layers (int*) The number of ghost layers for target.
