@@ -749,7 +749,8 @@ moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab
             // account for padded polygons
             while( nconn > 3 && conn[nconn - 2] == conn[nconn - 1] )
                 nconn--;
-            Face face( nconn );
+            std::vector< int > nodeIdx;
+            nodeIdx.reserve( nconn );
             for( int k = 0; k < nconn; k++ )
             {
                 double xyz[3];
@@ -765,8 +766,23 @@ moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab
                 }
                 else
                     idx = it->second;
-                face.SetNode( k, idx );
+                nodeIdx.push_back( idx );
             }
+            // Merging coincident nodes can leave an edge of zero length, which is how a cell
+            // touching a pole is stored; the converter removes those edges (RemoveZeroEdges),
+            // so a collapsed quad is a triangle in the mesh and must be one here too.
+            std::vector< int > collapsed;
+            collapsed.reserve( nodeIdx.size() );
+            for( size_t k = 0; k < nodeIdx.size(); k++ )
+                if( collapsed.empty() || collapsed.back() != nodeIdx[k] ) collapsed.push_back( nodeIdx[k] );
+            while( collapsed.size() > 1 && collapsed.front() == collapsed.back() )
+                collapsed.pop_back();
+            if( collapsed.size() < 3 )
+                MB_SET_ERR( MB_FAILURE, "coverage cell " << eh << " collapses to " << collapsed.size()
+                                                         << " distinct nodes; it has no area" );
+            Face face( static_cast< int >( collapsed.size() ) );
+            for( size_t k = 0; k < collapsed.size(); k++ )
+                face.SetNode( static_cast< int >( k ), collapsed[k] );
             mesh.faces.push_back( face );
         }
         // derived structures are rebuilt on demand by their users
