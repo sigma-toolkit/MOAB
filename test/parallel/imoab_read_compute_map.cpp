@@ -39,6 +39,32 @@
 #endif
 
 #define VERBOSE
+// Write a baseline file from a field distributed over the ranks of comm, in rank order (rank 0
+// truncates the file, the others append after it) so no rank's lines are lost to another rank's
+// open; values are written with enough digits to reproduce the double exactly.
+static void write_baseline_ranked( MPI_Comm comm,
+                                   int rank,
+                                   const std::string& path,
+                                   const std::vector< int >& gids,
+                                   const std::vector< double >& vals )
+{
+    int nranks = 1;
+    MPI_Comm_size( comm, &nranks );
+    for( int r = 0; r < nranks; r++ )
+    {
+        if( r == rank )
+        {
+            std::fstream fs;
+            fs.open( path, r == 0 ? std::fstream::out : ( std::fstream::out | std::fstream::app ) );
+            fs.precision( std::numeric_limits< double >::max_digits10 );
+            for( size_t i = 0; i < gids.size(); i++ )
+                fs << gids[i] << " " << vals[i] << "\n";
+            fs.close();
+        }
+        MPI_Barrier( comm );
+    }
+}
+
 int main( int argc, char* argv[] )
 {
     // Timer data
@@ -634,9 +660,9 @@ int main( int argc, char* argv[] )
                            "failed to get bottomProjectedFieldsM field" );
                 // check against the baseline
                 check_baseline_file( baseline, gidElems, tempElems, epsilon+1e-12, err_code );
-                if( 0 == err_code )
-                    std::cout << " passed baseline test atm2ocn (in-memory map projection) on ocean task "
-                              << rankInOcnComm << "\n";
+                CHECKIERR( err_code, "baseline test atm2ocn (in-memory map projection) failed" )
+                std::cout << " passed baseline test atm2ocn (in-memory map projection) on ocean task "
+                          << rankInOcnComm << "\n";
 #endif
 
 #ifdef COMPUTE_TRANSPOSE_FILE_MAP
@@ -660,26 +686,14 @@ int main( int argc, char* argv[] )
 #endif  // VERBOSE
 
                 if( gen_baseline )
-                {
-                    // int tag_type = DENSE_INTEGER, ncomp = 1, tagInd = 0;
-                    // // we should not have to define global id tag, it is always defined
-                    // // CHECKIERR( iMOAB_DefineTagStorage( cmpAtmPID, gidStr, &tag_type, &ncomp, &tagInd ), "Failed to define GLOBAL_ID tag" );
-
-                    std::fstream fs;
-                    fs.open( baselineATM, std::fstream::out );
-                    fs.precision(std::numeric_limits<double>::max_digits10);
-                    //fs << std::setprecision( 18 );  // maximum precision for doubles
-                    for( int i = 0; i < nelem[2]; i++ )
-                        fs << gidElems[i] << " " << tempElems[i] << "\n";
-                    fs.close();
-                }
+                    write_baseline_ranked( atmComm, rankInAtmComm, baselineATM, gidElems, tempElems );
                 else
                 {
                     // check against the baseline
                     check_baseline_file( baselineATM, gidElems, tempElems, epsilon, err_code );
-                    if( 0 == err_code )
-                        std::cout << " passed baseline test ocn2atm (file-based map projection) on ocean task "
-                                  << rankInOcnComm << "\n";
+                    CHECKIERR( err_code, "baseline test ocn2atm (file-based map projection) failed" )
+                    std::cout << " passed baseline test ocn2atm (file-based map projection) on ocean task "
+                              << rankInOcnComm << "\n";
                 }
 #endif
 
@@ -694,23 +708,15 @@ int main( int argc, char* argv[] )
                                                       tempElems.data() ),
                            "failed to get bottomProjectedFieldsF field" );
 
-                 if( gen_baseline )
-                {
-                    std::fstream fs;
-                    fs.open( baseline, std::fstream::out );
-                    fs.precision(std::numeric_limits<double>::max_digits10);
-                    //fs << std::setprecision( 18 );  // maximum precision for doubles
-                    for( int i = 0; i < nelem[2]; i++ )
-                        fs << gidElems[i] << " " << tempElems[i] << "\n";
-                    fs.close();
-                }
+                if( gen_baseline )
+                    write_baseline_ranked( ocnComm, rankInOcnComm, baseline, gidElems, tempElems );
                 else
                 {
                     // check against the baseline
                     check_baseline_file( baseline, gidElems, tempElems, epsilon, err_code );
-                    if( 0 == err_code )
-                        std::cout << " passed baseline test atm2ocn (file-based map projection) on ocean task "
-                                  << rankInOcnComm << "\n";
+                    CHECKIERR( err_code, "baseline test atm2ocn (file-based map projection) failed" )
+                    std::cout << " passed baseline test atm2ocn (file-based map projection) on ocean task "
+                              << rankInOcnComm << "\n";
                 }
 #endif
             }

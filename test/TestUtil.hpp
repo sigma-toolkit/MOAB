@@ -800,7 +800,7 @@ void check_baseline_file( std::string basefile,
 
         if( fabs( it->second - vals[i] ) > eps )
         {
-            printf( "[%d]: value out of range. Index: %zu, GID: %d, Value: %2.14f, Expected: %3.14f, Error: %3.14f\n", 
+            printf( "[%d]: value out of range. Index: %zu, GID: %d, Value: %.17g, Expected: %.17g, Error: %.3g\n", 
                     rank, i, gids[i], vals[i], it->second, fabs( it->second - vals[i] ) );
             return;  // err_code stays 1; the caller decides how to fail
         }
