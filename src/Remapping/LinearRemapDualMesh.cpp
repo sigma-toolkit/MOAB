@@ -680,7 +680,13 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
         // Processed in a canonical order and iterated to a fixed point.
         const int nT = static_cast< int >( pt.tri.size() / 3 );
         auto gid_of  = [&]( int panelPt ) { return faceGID[pt.global[panelPt]]; };
-        for( int pass = 0; pass < 8; pass++ )
+        // A ring of n co-circular points (the first latitude ring of an RLL source around a
+        // pole) converges to the fan from its smallest id only after up to n-3 dependent flips,
+        // so the pass count is bounded by the number of interior edges, not by a constant, and
+        // stopping short is an error: the diagonals left would be Triangle's, i.e. rank-local.
+        const int maxPasses = std::max( 8, 3 * nT );
+        bool converged      = false;
+        for( int pass = 0; pass < maxPasses && !converged; pass++ )
         {
             std::vector< std::pair< long long, std::pair< int, int > > > work;  // (key, (tri, edge k))
             for( int t = 0; t < nT; t++ )
@@ -716,7 +722,11 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
                     work.push_back( std::make_pair( ( (long long)gmin << 32 ) | (unsigned)std::min( gid_of( c ), gid_of( d ) ),
                                                     std::make_pair( t, k ) ) );
                 }
-            if( work.empty() ) break;
+            if( work.empty() )
+            {
+                converged = true;
+                break;
+            }
             std::sort( work.begin(), work.end() );
             std::vector< char > dirty( nT, 0 );
             long flipped = 0;
@@ -757,8 +767,13 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapDelaunay_MOAB()
                 flipped++;
             }
             nCoCircularFlips += flipped;
-            if( flipped == 0 ) break;
+            if( flipped == 0 ) converged = true;
         }
+        if( !converged )
+            MB_SET_ERR( moab::MB_FAILURE, "[LinearRemapDelaunay_MOAB] rank "
+                                              << rank << ": the co-circular diagonal rule did not reach a fixed point in "
+                                              << maxPasses << " passes on panel " << i
+                                              << "; the triangulation would depend on the decomposition" );
 
         // Projected coverage-boundary segments for this panel's certificate.
         for( auto& e : boundaryEdges )
