@@ -2224,6 +2224,24 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
     // Continuous target rows are assembled across ranks (direct stiffness summation in element
     // GLOBAL_ID order) unless the legacy per-rank emission was asked for.
     const bool fAssemble = fContinuousOut && ( m_gllAssembly == GllRowAssembly::Exchange );
+    if( fAssemble && fNoConservation )
+    {
+        // Without conservation the rows are normalised by the geometric nodal area, which must
+        // be the complete sum over every element meeting at the node, like J(n) above: summed
+        // over this rank's faces alone, a node on a partition boundary would be divided by a
+        // partial area and its assembled row would differ from the serial one.
+        DataArray3D< double > dGeometricNodeArea( nPout, nPout, static_cast< int >( m_meshOutput->faces.size() ) );
+        for( size_t ixSecond = 0; ixSecond < m_meshOutput->faces.size(); ixSecond++ )
+            for( int s = 0; s < nPout; s++ )
+                for( int t = 0; t < nPout; t++ )
+                    dGeometricNodeArea[s][t][ixSecond] = dGeometricOutputArea[ixSecond][s * nPout + t];
+        DataArray1D< double > dAssembled;
+        if( MB_SUCCESS != this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesOut, dGeometricNodeArea,
+                                                    row_gdofmap, dAssembled ) )
+            _EXCEPTIONT( "cannot assemble the geometric nodal areas of the target across ranks" );
+        for( size_t n = 0; n < dTotalGeometricArea.GetRows() && n < dAssembled.GetRows(); n++ )
+            dTotalGeometricArea[n] = dAssembled[n];
+    }
     GllRowAssembler asmb;
     std::vector< int > tgtGid, covGid;
     if( fAssemble )
