@@ -1298,8 +1298,11 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( srcHasBoundary && is_root )
                     std::cout << "[TempestOnlineMap] WARNING: the source mesh has a boundary; the certified native '"
                               << strMapAlgorithm
-                              << "' kernel needs a closed mesh, so TempestRemap's kernel is used instead. In parallel "
-                                 "its weights near partition boundaries are not guaranteed to match the serial map.\n";
+                              << "' kernel needs a closed mesh, so TempestRemap's kernel is used instead. Its stencil "
+                                 "is built from whatever the coverage holds, so in parallel the weights near a "
+                                 "partition cut need not match the serial map, and a coverage too thin to build a "
+                                 "stencil from is an error. Giving every rank the whole source (--ghost -2, or "
+                                 "iMOAB_SetMapGhostLayers with -2) restores the serial map exactly.\n";
             }
 
             // Construct OfflineMap
