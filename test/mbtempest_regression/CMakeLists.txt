@@ -21,14 +21,14 @@
 #   # Upload generated baselines from ${MBTEMPEST_BASELINE_DIR}
 #
 # URL: https://web.cels.anl.gov/projects/sigma/downloads/regression_baseline/
-#      File: gold_mbtempest_baselines_v1.tar.gz (36 golden files, 137 MB)
+#      File: gold_mbtempest_baselines_v2.tar.gz (35 golden files, 140 MB)
 #
 #      To update baselines:
 #        1. cmake -DMOAB_MBTEMPEST_GENERATE_BASELINES=ON ..
 #        2. ctest -L mbtempest  (or run generate_baselines.sh)
-#        3. tar czf gold_mbtempest_baselines_v1.tar.gz -C baselines/ gold_*.nc
+#        3. tar czf gold_mbtempest_baselines_vN.tar.gz -C baselines/ gold_*.nc
 #        4. Upload to server
-#        5. Update SHA256 in test/mbtempest_regression/CMakeLists.txt
+#        5. Update MBTEMPEST_BASELINE_TARBALL and MBTEMPEST_BASELINE_SHA256 below
 # ==============================================================================
 
 add_test(NAME mbtempest_manifest_runner
@@ -108,8 +108,8 @@ endforeach()
 set(MBTEMPEST_BASELINE_URL
   "https://web.cels.anl.gov/projects/sigma/downloads/regression_baseline"
   CACHE STRING "URL prefix for downloading mbtempest regression baselines")
-set(MBTEMPEST_BASELINE_TARBALL "gold_mbtempest_baselines_v1.tar.gz")
-set(MBTEMPEST_BASELINE_SHA256  "d479f3219248bb8ef2fbac07589154938bde712f4ad6504274710433897f1ce1")
+set(MBTEMPEST_BASELINE_TARBALL "gold_mbtempest_baselines_v2.tar.gz")
+set(MBTEMPEST_BASELINE_SHA256  "98435bc619524124cf4a3b914b010c7045b4b195356b972557f480ead29a2cda")
 
 # Download and extract baselines at configure time if not generating and not already present
 if(NOT MOAB_MBTEMPEST_GENERATE_BASELINES)
@@ -200,6 +200,7 @@ set(MBTEMPEST_MESH_FIXTURE "mbtempest_base_meshes")
 macro(_mbt_record line)
   string(REPLACE "${MBTEMPEST_TEST_DIR}/" "" _mbt_rec "${line}")
   string(REPLACE "${MBTEMPEST_BASELINE_DIR}/" "@BASELINE@/" _mbt_rec "${_mbt_rec}")
+  string(REPLACE "${MESH_DIR}/" "@MESHDIR@/" _mbt_rec "${_mbt_rec}")
   string(REPLACE ";" " " _mbt_rec "${_mbt_rec}")
   set_property(GLOBAL APPEND PROPERTY MBT_MANIFEST "${_mbt_rec}")
 endmacro()
@@ -1326,6 +1327,30 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_invdist
   LABELS "mbtempest_remap;mbtempest_fvmethod"
   DEPENDS mbtempest_remap_ne30_rll90_fv_fv_invdist)
 
+# --- Sources with a boundary ---------------------------------------------------------------
+# recMeshOcn.h5m is an ocean mesh with a coastline. The native bilin/intbilin/delaunay kernels
+# certify their stencil only on a closed mesh; on a source with a boundary the TempestRemap
+# kernels are used (serial result: TempestRemap's), so these must run, not refuse. A
+# conservative map from such a source legitimately leaves coastal target rows short of one,
+# which --checkmap reports but must not reject; a target with pieces and no weights is what it
+# rejects.
+foreach(fvmeth none bilin intbilin delaunay)
+  add_mbtempest_test(NAME mbtempest_remap_recmeshocn_cs10_fv_fv_${fvmeth}
+    ARGS -t 5 -l ${MESH_DIR}/recMeshOcn.h5m -l cs10.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --checkmap
+         -f map_recmeshocn_cs10_fv_fv_${fvmeth}.nc
+    LABELS "mbtempest_remap;mbtempest_boundary"
+    DEPENDS mbtempest_gen_cs10)
+endforeach()
+
+# --- RLL source for the Delaunay kernel ------------------------------------------------------
+# The centroids of the first latitude ring around each pole are exactly co-circular, so the
+# triangulation's diagonals there are fixed by the GLOBAL_ID rule alone, iterated to a fixed
+# point; the serial-vs-parallel compares below are what prove that rule decomposition-free.
+add_mbtempest_test(NAME mbtempest_remap_rll90_ne30_fv_fv_delaunay
+  ARGS -t 5 -l rll90.h5m -l ne30.h5m -w -m fv -m fv -o 1 -o 1 --fvmethod delaunay --checkmap --verify --var SH
+       -f map_rll90_ne30_fv_fv_delaunay.nc
+  LABELS "mbtempest_remap;mbtempest_fvmethod")
+
 # --- FV sub-methods in parallel ---------------------------------------------------------
 # bilin/delaunay build their stencil from a dual mesh over the coverage (3 ghost layers, and
 # they skip the intersection entirely); intbilin/invdist quadrature over the overlap. All four
@@ -1415,42 +1440,43 @@ add_map_compare_test(CHECK_FIELDS
 # and the compare against the serial map. The serial remap test producing SERIAL_MAP must exist.
 macro(add_bfb_parallel_case)
   cmake_parse_arguments(BP "" "CASE;NPROCS;SOURCE;TARGET;SERIAL_MAP;SERIAL_TEST;PAIR" "ARGS;LABELS" ${ARGN})
-  if(NOT DEFINED MPIEXEC_MAX_NUMPROCS OR MPIEXEC_MAX_NUMPROCS GREATER_EQUAL ${BP_NPROCS})
-    string(REGEX REPLACE "\\.h5m$" "" _bp_src "${BP_SOURCE}")
-    string(REGEX REPLACE "\\.h5m$" "" _bp_tgt "${BP_TARGET}")
-    # PAIR names an existing partition to reuse (a pair already partitioned elsewhere in this
-    # file under a different test name); otherwise the pair is named after its two meshes.
-    if(BP_PAIR)
-      set(_bp_pair "${BP_PAIR}")
-    else()
-      set(_bp_pair "${_bp_src}_${_bp_tgt}")
-    endif()
-    # Every generated input is named for the test that writes it: two pairs partitioning the
-    # same target into the same number of parts must not race on one file under ctest -j.
-    set(_bp_tgt_part "${_bp_tgt}_part${BP_NPROCS}_${_bp_pair}.h5m")
-    set(_bp_src_inf  "${_bp_src}_inferred${BP_NPROCS}_${_bp_pair}.h5m")
-    get_property(_bp_have GLOBAL PROPERTY MBT_PARTITIONS)
-    if(NOT "mbtempest_partition_${_bp_pair}_np${BP_NPROCS}" IN_LIST _bp_have)
-      add_partition_test(NAME mbtempest_partition_${_bp_pair}_np${BP_NPROCS}
-        NPROCS ${BP_NPROCS}
-        TARGET ${BP_TARGET} SOURCE ${BP_SOURCE}
-        OUTPUT_TARGET ${_bp_tgt_part}
-        LABELS "mbtempest_remap;mbtempest_oddranks"
-        OUTPUT_INFERRED ${_bp_src_inf})
-    endif()
-    add_mbtempest_mpi_test(NAME mbtempest_remap_${BP_CASE}_np${BP_NPROCS}
-      NPROCS ${BP_NPROCS}
-      ARGS -t 5 -l ${_bp_src_inf} -l ${_bp_tgt_part} ${BP_ARGS} -f map_${BP_CASE}_np${BP_NPROCS}.nc
-      LABELS "mbtempest_remap;mbtempest_oddranks;${BP_LABELS}"
-      DEPENDS "mbtempest_partition_${_bp_pair}")
-    add_map_compare_test(CHECK_FIELDS
-      NAME mbtempest_compare_${BP_CASE}_serial_vs_np${BP_NPROCS}
-      MAP1 ${MBTEMPEST_TEST_DIR}/${BP_SERIAL_MAP}
-      MAP2 ${MBTEMPEST_TEST_DIR}/map_${BP_CASE}_np${BP_NPROCS}.nc
-      TOL 0.0
-      LABELS "mbtempest_parallel;mbtempest_oddranks;${BP_LABELS}"
-      DEPENDS "${BP_SERIAL_TEST};mbtempest_remap_${BP_CASE}_np${BP_NPROCS}")
+  # Registered at every rank count: the launcher oversubscribes (the runners and CI set the
+  # OpenMPI/PRRTE oversubscribe variables), and PROCESSORS lets ctest -j throttle. Gating on the
+  # host's core count silently dropped every np5/np7 and SE-target case on small machines and in CI.
+  string(REGEX REPLACE "\\.h5m$" "" _bp_src "${BP_SOURCE}")
+  string(REGEX REPLACE "\\.h5m$" "" _bp_tgt "${BP_TARGET}")
+  # PAIR names an existing partition to reuse (a pair already partitioned elsewhere in this
+  # file under a different test name); otherwise the pair is named after its two meshes.
+  if(BP_PAIR)
+    set(_bp_pair "${BP_PAIR}")
+  else()
+    set(_bp_pair "${_bp_src}_${_bp_tgt}")
   endif()
+  # Every generated input is named for the test that writes it: two pairs partitioning the
+  # same target into the same number of parts must not race on one file under ctest -j.
+  set(_bp_tgt_part "${_bp_tgt}_part${BP_NPROCS}_${_bp_pair}.h5m")
+  set(_bp_src_inf  "${_bp_src}_inferred${BP_NPROCS}_${_bp_pair}.h5m")
+  get_property(_bp_have GLOBAL PROPERTY MBT_PARTITIONS)
+  if(NOT "mbtempest_partition_${_bp_pair}_np${BP_NPROCS}" IN_LIST _bp_have)
+    add_partition_test(NAME mbtempest_partition_${_bp_pair}_np${BP_NPROCS}
+      NPROCS ${BP_NPROCS}
+      TARGET ${BP_TARGET} SOURCE ${BP_SOURCE}
+      OUTPUT_TARGET ${_bp_tgt_part}
+      LABELS "mbtempest_remap;mbtempest_oddranks"
+      OUTPUT_INFERRED ${_bp_src_inf})
+  endif()
+  add_mbtempest_mpi_test(NAME mbtempest_remap_${BP_CASE}_np${BP_NPROCS}
+    NPROCS ${BP_NPROCS}
+    ARGS -t 5 -l ${_bp_src_inf} -l ${_bp_tgt_part} ${BP_ARGS} -f map_${BP_CASE}_np${BP_NPROCS}.nc
+    LABELS "mbtempest_remap;mbtempest_oddranks;${BP_LABELS}"
+    DEPENDS "mbtempest_partition_${_bp_pair}_np${BP_NPROCS}")
+  add_map_compare_test(CHECK_FIELDS
+    NAME mbtempest_compare_${BP_CASE}_serial_vs_np${BP_NPROCS}
+    MAP1 ${MBTEMPEST_TEST_DIR}/${BP_SERIAL_MAP}
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_${BP_CASE}_np${BP_NPROCS}.nc
+    TOL 0.0
+    LABELS "mbtempest_parallel;mbtempest_oddranks;${BP_LABELS}"
+    DEPENDS "${BP_SERIAL_TEST};mbtempest_remap_${BP_CASE}_np${BP_NPROCS}")
 endmacro()
 
 foreach(np 5 7)
@@ -1474,12 +1500,23 @@ foreach(np 5 7)
       LABELS "mbtempest_fvmethod"
       ARGS -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth} --verify --var SH)
   endforeach()
+  # Delaunay with the co-circular polar rings of an RLL source
+  add_bfb_parallel_case(CASE rll90_ne30_fv_fv_delaunay NPROCS ${np} SOURCE rll90.h5m TARGET ne30.h5m
+    SERIAL_MAP map_rll90_ne30_fv_fv_delaunay.nc SERIAL_TEST mbtempest_remap_rll90_ne30_fv_fv_delaunay
+    LABELS "mbtempest_fvmethod"
+    ARGS -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod delaunay --verify --var SH)
   # CGLL source -> FV target
   add_bfb_parallel_case(CASE cgll_fv_o4_o1 NPROCS ${np} SOURCE ne30_se_o4.h5m TARGET rll90.h5m PAIR se_cgll_fv
     SERIAL_MAP map_cgll_fv_o4_o1.nc SERIAL_TEST mbtempest_remap_cgll_fv_o4_o1
     LABELS "mbtempest_se"
     ARGS -w -m cgll -m fv -o 4 -o 1 -g GLOBAL_DOFS -g GLOBAL_ID --verify --var SH)
 endforeach()
+
+# Delaunay with an RLL source at two ranks as well (the pair is partitioned above).
+add_bfb_parallel_case(CASE rll90_ne30_fv_fv_delaunay NPROCS 2 SOURCE rll90.h5m TARGET ne30.h5m
+  SERIAL_MAP map_rll90_ne30_fv_fv_delaunay.nc SERIAL_TEST mbtempest_remap_rll90_ne30_fv_fv_delaunay
+  LABELS "mbtempest_fvmethod"
+  ARGS -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod delaunay --verify --var SH)
 
 # ------------------------------------------------------------------------------
 # Spectral-element TARGETS in parallel, at every rank count.

@@ -28,6 +28,14 @@
 set -u
 
 MANIFEST="@abs_top_srcdir@/test/mbtempest_regression/mbtempest_suite.manifest"
+MESHDIR="@abs_top_srcdir@/MeshFiles/unittest"
+# The gold tarball is named, with its checksum and URL, in CMakeLists.txt (the single source
+# of truth for both build systems); read them from there.
+CMAKELISTS="@abs_top_srcdir@/test/mbtempest_regression/CMakeLists.txt"
+cmake_var() { sed -n "s/^set(${1}[[:space:]]*\"\{0,1\}\([^\")]*\)\"\{0,1\}.*/\1/p" "$CMAKELISTS" | head -1; }
+BASELINE_URL=$(sed -n '/^set(MBTEMPEST_BASELINE_URL/,/)/p' "$CMAKELISTS" | sed -n 's/^[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+BASELINE_TARBALL=$(cmake_var MBTEMPEST_BASELINE_TARBALL)
+BASELINE_SHA256=$(cmake_var MBTEMPEST_BASELINE_SHA256)
 BINDIR="@abs_top_builddir@/tools"
 WORKDIR="@abs_top_builddir@/test/mbtempest_regression/work"
 BASELINE_DIR="@abs_top_builddir@/test/mbtempest_regression/baselines"
@@ -122,6 +130,9 @@ report() {  # report <status> <name> [detail]
 
 # Run a command, keeping its output in a per-step log that is shown only on failure.
 STEP_TIMEOUT=300
+# A manifest argument naming a mesh shipped in the source tree is recorded as @MESHDIR@/<file>.
+expand_meshdir() { printf '%s\n' "$*" | sed "s|@MESHDIR@/|$MESHDIR/|g"; }
+
 run_step() {  # run_step <name> <command...>
     name="$1"; shift
     log="$WORKDIR/$name.log"
@@ -161,6 +172,28 @@ resolve() {  # resolve <manifest path> -> absolute path
 # The -f argument of an mbtempest invocation, i.e. the file the step produces.
 output_of() { printf '%s\n' "$*" | sed -n 's/.*-f \([^ ][^ ]*\).*/\1/p'; }
 
+# MBTEMPEST_FETCH_BASELINES=1 downloads the gold maps when none are present (checksum
+# verified); MBTEMPEST_REQUIRE_BASELINES=1 makes a gold comparison without its gold a failure
+# rather than a skip, so a CI job cannot go green by comparing nothing.
+fetch_baselines() {
+    [ -f "$BASELINE_DIR/gold_ne30_rll90_fv_fv_o1.nc" ] && return 0
+    [ -n "$BASELINE_URL" ] && [ -n "$BASELINE_TARBALL" ] || { echo "  baselines: no tarball named in $CMAKELISTS" >&2; return 1; }
+    mkdir -p "$BASELINE_DIR"
+    echo "  fetching $BASELINE_URL/$BASELINE_TARBALL"
+    curl -sSL -o "$BASELINE_DIR/$BASELINE_TARBALL.part" "$BASELINE_URL/$BASELINE_TARBALL" || return 1
+    if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$BASELINE_DIR/$BASELINE_TARBALL.part" | cut -d' ' -f1)
+    else got=$(shasum -a 256 "$BASELINE_DIR/$BASELINE_TARBALL.part" | cut -d' ' -f1); fi
+    if [ "$got" != "$BASELINE_SHA256" ]; then
+        echo "  baselines: checksum mismatch ($got, expected $BASELINE_SHA256); discarding" >&2
+        rm -f "$BASELINE_DIR/$BASELINE_TARBALL.part"; return 1
+    fi
+    mv "$BASELINE_DIR/$BASELINE_TARBALL.part" "$BASELINE_DIR/$BASELINE_TARBALL"
+    tar xzf "$BASELINE_DIR/$BASELINE_TARBALL" -C "$BASELINE_DIR"
+}
+if [ "${MBTEMPEST_FETCH_BASELINES:-0}" = 1 ]; then
+    fetch_baselines || { [ "${MBTEMPEST_REQUIRE_BASELINES:-0}" = 1 ] && { echo "ERROR: baselines required but unavailable" >&2; exit 1; }; }
+fi
+
 echo "mbtempest regression suite (autotools): $MANIFEST"
 [ "$have_mpi" = 1 ]  || echo "  note: no usable MPI launcher, parallel steps will be skipped"
 [ "$have_part" = 1 ] || echo "  note: mbpart lacks Zoltan, partition steps will be skipped"
@@ -188,11 +221,11 @@ while IFS= read -r line; do
         # shellcheck disable=SC2086
         run_step "$name" "$MBCONVERT" $args ;;
     SERIAL)
-        args=$rest
+        args=$(expand_meshdir "$rest")
         # shellcheck disable=SC2086
         run_step "$name" "$MBTEMPEST" $args ;;
     MPI)
-        nprocs=${rest%%|*}; args=${rest#*|}
+        nprocs=${rest%%|*}; args=$(expand_meshdir "${rest#*|}")
         if [ "$have_mpi" = 0 ]; then report SKIP "$name" "no MPI"; continue; fi
         # shellcheck disable=SC2086
         STEP_TIMEOUT=600
@@ -225,7 +258,12 @@ while IFS= read -r line; do
         fields=${rest%%|*}; rest=${rest#*|}
         m1=${rest%%|*};     m2=${rest#*|}
         if [ "$have_cmpmaps" = 0 ]; then report SKIP "$name" "no mbcmpmaps"; continue; fi
-        if ! inputs_present "$m1" "$m2"; then report SKIP "$name" "a map is missing"; continue; fi
+        if ! inputs_present "$m1" "$m2"; then
+            case "$m1$m2" in
+                *@BASELINE@*) if [ "${MBTEMPEST_REQUIRE_BASELINES:-0}" = 1 ]; then report FAIL "$name" "gold map missing"; continue; fi ;;
+            esac
+            report SKIP "$name" "a map is missing"; continue
+        fi
         set -- -i "$(resolve "$m1")" -j "$(resolve "$m2")" -t "$tol"
         [ "$fields" = 1 ] && set -- "$@" -a
         run_step "$name" "$MBCMPMAPS" "$@" ;;
