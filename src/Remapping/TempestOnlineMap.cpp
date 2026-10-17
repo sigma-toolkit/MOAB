@@ -1286,6 +1286,22 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Construct remap for FV-FV
             if( is_root ) dbgprint.printf( 0, "Calculating remap weights\n" );
 
+            // The native bilin/intbilin/delaunay kernels certify their stencil against the
+            // coverage boundary, which presumes the global mesh is closed: on a regional,
+            // land-only or culled-ocean source every coastline edge would be taken for a
+            // coverage cut and the kernel would refuse. Such a source gets TempestRemap's own
+            // kernel, as before. Collective: every rank must take the same branch.
+            bool srcHasBoundary = false;
+            if( strMapAlgorithm == "delaunay" || strMapAlgorithm == "fvintbilin" || strMapAlgorithm == "fvbilin" )
+            {
+                MB_CHK_ERR( m_remapper->SourceMeshHasBoundary( srcHasBoundary ) );
+                if( srcHasBoundary && is_root )
+                    std::cout << "[TempestOnlineMap] WARNING: the source mesh has a boundary; the certified native '"
+                              << strMapAlgorithm
+                              << "' kernel needs a closed mesh, so TempestRemap's kernel is used instead. In parallel "
+                                 "its weights near partition boundaries are not guaranteed to match the serial map.\n";
+            }
+
             // Construct OfflineMap
             if( strMapAlgorithm == "invdist" )
             {
@@ -1300,10 +1316,19 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (delaunay)\n" );
-                    // Native kernel: per-panel triangulation of the local coverage with a
-                    // circumcircle certificate, instead of TempestRemap's
-                    // LinearRemapTriangulation, whose result depends on the point set given.
-                    MB_CHK_ERR( this->LinearRemapDelaunay_MOAB() );
+                    if( srcHasBoundary )
+                    {
+                        Mesh dummy;
+                        LinearRemapTriangulation( *m_meshInputCov, *m_meshOutput, m_meshOverlap ? *m_meshOverlap : dummy,
+                                                  *this );
+                    }
+                    else
+                    {
+                        // Native kernel: per-panel triangulation of the local coverage with a
+                        // circumcircle certificate, instead of TempestRemap's
+                        // LinearRemapTriangulation, whose result depends on the point set given.
+                        MB_CHK_ERR( this->LinearRemapDelaunay_MOAB() );
+                    }
                 }
             }
             else if( strMapAlgorithm == "fvintbilin" )
@@ -1311,10 +1336,15 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (intbilin)\n" );
-                    // Native kernel: the certified global dual built from the local coverage,
-                    // instead of TempestRemap's LinearRemapIntegratedBilinear, which switches to
-                    // a local-dual branch as soon as its input mesh has a boundary edge.
-                    MB_CHK_ERR( this->LinearRemapIntegratedBilinear_MOAB() );
+                    if( srcHasBoundary )
+                        LinearRemapIntegratedBilinear( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
+                    else
+                    {
+                        // Native kernel: the certified global dual built from the local coverage,
+                        // instead of TempestRemap's LinearRemapIntegratedBilinear, which switches to
+                        // a local-dual branch as soon as its input mesh has a boundary edge.
+                        MB_CHK_ERR( this->LinearRemapIntegratedBilinear_MOAB() );
+                    }
                 }
             }
             else if( strMapAlgorithm == "fvintbilingb" )
@@ -1344,10 +1374,19 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (bilin)\n" );
-                    // Native kernel: the global dual, built from the local coverage with a
-                    // completeness certificate, instead of TempestRemap's LinearRemapBilinear,
-                    // which changes algorithm as soon as its input mesh has a boundary edge.
-                    MB_CHK_ERR( this->LinearRemapBilinear_MOAB() );
+                    if( srcHasBoundary )
+                    {
+                        Mesh dummy;
+                        LinearRemapBilinear( *m_meshInputCov, *m_meshOutput, m_meshOverlap ? *m_meshOverlap : dummy,
+                                             *this );
+                    }
+                    else
+                    {
+                        // Native kernel: the global dual, built from the local coverage with a
+                        // completeness certificate, instead of TempestRemap's LinearRemapBilinear,
+                        // which changes algorithm as soon as its input mesh has a boundary edge.
+                        MB_CHK_ERR( this->LinearRemapBilinear_MOAB() );
+                    }
                 }
             }
             else
@@ -1670,18 +1709,22 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
         if( !mapOptions.fNoCheck )
         {
             if( is_root ) dbgprint.printf( 0, "Verifying map" );
-            // A row whose weights do not sum to one -- including a row with no entries at all,
-            // which is what a target cell gets when the coverage around it is incomplete --
-            // is an error in the map, not a diagnostic. Until now the count was only printed,
-            // so a parallel run could write a map with empty target rows and exit 0.
-            const int nInconsistentRows = this->IsConsistent( 1.0e-8 );
-            if( nInconsistentRows != 0 )
+            // A target with overlap pieces but no weights at all is what a cell gets when the
+            // coverage around it is incomplete; that is a defect in the map, not a diagnostic,
+            // and a parallel run must not write such a map and exit 0. A row that is merely
+            // short of one is reported, as TempestRemap's CheckMap does: a masked or regional
+            // source legitimately leaves the rows of coastal targets short.
+            const int nEmptyCoveredRows = this->CountEmptyRowsWithOverlap();
+            if( nEmptyCoveredRows != 0 )
             {
                 if( is_root )
-                    dbgprint.printf( 0, "Map is not consistent: %d target rows do not sum to one\n",
-                                     nInconsistentRows );
+                    dbgprint.printf( 0, "Map is incomplete: %d target rows with overlap pieces have no weights\n",
+                                     nEmptyCoveredRows );
                 return moab::MB_FAILURE;
             }
+            const int nInconsistentRows = this->IsConsistent( 1.0e-8 );
+            if( nInconsistentRows != 0 && is_root )
+                dbgprint.printf( 0, "Map is not consistent: %d target rows do not sum to one\n", nInconsistentRows );
             if( !mapOptions.fNoConservation ) this->IsConservative( 1.0e-8 );
 
             if( nMonotoneType != 0 )
@@ -1705,6 +1748,75 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
         MB_SET_ERR( moab::MB_FAILURE, "unknown exception in GenerateRemappingWeights" );
     }
     return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
+{
+    const int nRows = m_mapRemap.GetRows();
+    DataArray1D< int > dataRows;
+    DataArray1D< int > dataCols;
+    DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
+    std::vector< char > hasEntry( nRows > 0 ? nRows : 0, 0 );
+    for( unsigned i = 0; i < dataRows.GetRows(); i++ )
+        if( dataRows[i] >= 0 && dataRows[i] < nRows ) hasEntry[dataRows[i]] = 1;
+
+    // Target faces with at least one overlap piece whose source is not masked. A ghost
+    // target is marked with a negative index and is assembled on its owner.
+    const size_t nTgtFaces = m_meshOutput ? m_meshOutput->faces.size() : 0;
+    std::vector< char > covered( nTgtFaces, 0 );
+    if( m_meshOverlap && m_meshInputCov )
+    {
+        const std::vector< int >& srcMask = m_meshInputCov->vecMask;
+        for( size_t k = 0; k < m_meshOverlap->vecTargetFaceIx.size(); k++ )
+        {
+            const int t = m_meshOverlap->vecTargetFaceIx[k];
+            if( t < 0 || (size_t)t >= nTgtFaces ) continue;
+            if( k < m_meshOverlap->vecSourceFaceIx.size() )
+            {
+                const int sIx = m_meshOverlap->vecSourceFaceIx[k];
+                if( !srcMask.empty() && sIx >= 0 && (size_t)sIx < srcMask.size() && srcMask[sIx] == 0 ) continue;
+            }
+            covered[t] = 1;
+        }
+    }
+    if( m_meshOutput && !m_meshOutput->vecMask.empty() )
+        for( size_t t = 0; t < nTgtFaces && t < m_meshOutput->vecMask.size(); t++ )
+            if( m_meshOutput->vecMask[t] == 0 ) covered[t] = 0;
+
+    // row_dtoc_dofmap holds, per target face and local node, the matrix row.
+    const size_t dofsPerFace = ( nTgtFaces > 0 && row_dtoc_dofmap.size() >= nTgtFaces )
+                                   ? row_dtoc_dofmap.size() / nTgtFaces
+                                   : 0;
+    std::vector< char > reported( nRows > 0 ? nRows : 0, 0 );
+    int nEmpty = 0;
+    for( size_t t = 0; t < nTgtFaces && dofsPerFace > 0; t++ )
+    {
+        if( !covered[t] ) continue;
+        for( size_t q = 0; q < dofsPerFace; q++ )
+        {
+            const int row = row_dtoc_dofmap[t * dofsPerFace + q];
+            if( row < 0 || row >= nRows || reported[row] ) continue;
+            if( !IsRowEmitted( row ) ) continue;  // assembled on another rank
+            if( hasEntry[row] ) continue;
+            reported[row] = 1;
+            nEmpty++;
+            if( (size_t)row < row_gdofmap.size() )
+                Announce( "TempestOnlineMap row %i (global DoF %i) has overlap pieces but no weights", row,
+                          row_gdofmap[row] + 1 );
+        }
+    }
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm && size > 1 )
+    {
+        int nEmptyGlobal = 0;
+        MPI_Allreduce( &nEmpty, &nEmptyGlobal, 1, MPI_INT, MPI_SUM, m_pcomm->comm() );
+        nEmpty = nEmptyGlobal;
+    }
+#endif
+    return nEmpty;
 }
 
 ///////////////////////////////////////////////////////////////////////////////

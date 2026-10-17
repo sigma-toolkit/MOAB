@@ -140,6 +140,13 @@ class TempestOnlineMap : public OfflineMap
     ///	</summary>
     virtual int IsConsistent( double dTolerance );
 
+    /**
+     * @brief Count the target rows that have at least one overlap piece (with an unmasked
+     *        source) but no weights: the signature of a coverage cut through a target's
+     *        stencil. Reduced over the communicator; the same value on every rank.
+     */
+    int CountEmptyRowsWithOverlap();
+
     ///	<summary>
     ///		Determine if the map is conservative.
     ///	</summary>

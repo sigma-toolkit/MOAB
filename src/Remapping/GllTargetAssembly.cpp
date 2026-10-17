@@ -254,6 +254,10 @@ moab::ErrorCode moab::TempestOnlineMap::ExtendCoverageForAssembledRows()
     int anyAppended = m_nColsAppended, anyAppendedAll = 0;
     MPI_Allreduce( &anyAppended, &anyAppendedAll, 1, MPI_INT, MPI_SUM, m_pcomm->comm() );
     if( !anyAppendedAll ) return MB_SUCCESS;
+    if( !rank )
+        std::cout << "[ExtendCoverageForAssembledRows] " << anyAppendedAll
+                  << " assembled-row columns name source cells outside their rank's coverage; extending the "
+                     "coverage (generation " << m_remapper->GetCoverageGeneration() + 1 << ")\n";
 
     Tag gidTag = m_interface->globalId_tag();
     Tag origProcTag = 0, imaskTag = 0;
@@ -746,12 +750,28 @@ moab::ErrorCode moab::TempestOnlineMap::CheckGllDofCounts( DiscretizationType sr
             rule     = "F*(nP-1)^2 + 2 for a closed all-quadrilateral mesh";
         }
         if( expected >= 0 && nDofsGlobal != expected )
+        {
+            // The continuous closed form assumes a closed genus-0 surface. A regional or
+            // limited-area spectral-element mesh has boundary nodes with fewer sharers, so its
+            // count is legitimately different; only a closed mesh with the wrong count has a
+            // bad DoF tag. (The mismatch is a global fact, so this query is reached uniformly.)
+            bool open = false;
+            if( sd.type == DiscretizationType_CGLL ) MB_CHK_ERR( m_remapper->MeshHasBoundary( sd.ctx, open ) );
+            if( open )
+            {
+                if( is_root )
+                    std::cout << "  DoF count check (" << sd.name << "): " << nDofsGlobal
+                              << " distinct global ids; the mesh has a boundary, so the closed form " << rule
+                              << " (" << expected << ") does not apply\n";
+                continue;
+            }
             MB_SET_ERR( MB_FAILURE, sd.name << " " << ( sd.type == DiscretizationType_CGLL ? "CGLL" : "DGLL" )
                                             << " space has " << nDofsGlobal << " distinct global DoF ids for "
                                             << nElemsGlobal << " elements at nP=" << sd.nP << "; the closed form "
                                             << rule << " gives " << expected
-                                            << ". Either the DoF tag is not the numbering this discretization "
-                                               "expects, or the mesh is not closed." );
+                                            << " on a closed mesh. The DoF tag is not the numbering this "
+                                               "discretization expects." );
+        }
         if( is_root )
             std::cout << "  DoF count check (" << sd.name << "): " << nDofsGlobal << " distinct global ids"
                       << ( expected >= 0 ? " = " : " (no closed form for this mesh)" ) << ( expected >= 0 ? rule : "" )
