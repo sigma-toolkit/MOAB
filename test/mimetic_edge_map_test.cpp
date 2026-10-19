@@ -1062,7 +1062,11 @@ void test_materialized_conforming_map_matches_factorized_application()
     }
 }
 
-void test_materialized_conforming_map_applies_closed_sphere_projection_per_column()
+// The materialized map must equal the factorized solve column by column, including whatever
+// compatibility projection applies. The two-quad mesh is open, so the per-component rule
+// centers nothing here and the reference uses the un-projected right-hand side; the closed
+// case is covered by test_closed_component_divergence_is_still_mean_centered.
+void test_materialized_conforming_map_applies_component_compatibility_per_column()
 {
     Core core;
     TwoQuadMesh mesh;
@@ -1090,13 +1094,92 @@ void test_materialized_conforming_map_applies_closed_sphere_projection_per_colum
 
     const Eigen::VectorXd g = raw_map.weights * u_s;
     Eigen::VectorXd b       = divergence_operator * u_s;
-    double residual         = 0.0;
-    CHECK_ERR( enforce_closed_sphere_compatibility( b, 5.0e-13, true, residual ) );
+    GraphLaplacianSolver schur;
+    CHECK_ERR( schur.factorize( incidence.A ) );
+    CHECK_EQUAL( 0, schur.num_singular_components() );  // open mesh: nothing to center
+    double singular_residual = 0.0, centering_offset = 0.0;
+    const Eigen::VectorXd b_before = b;
+    CHECK_ERR( project_singular_component_compatibility( b, schur, true, singular_residual, centering_offset ) );
+    CHECK_REAL_EQUAL( 0.0, ( b - b_before ).cwiseAbs().maxCoeff(), 0.0 );
+    CHECK_REAL_EQUAL( 0.0, singular_residual, 0.0 );
+    CHECK_REAL_EQUAL( 0.0, centering_offset, 0.0 );
     ConformingProjectionResult factorized;
     CHECK_ERR( solve_hdiv_conforming_projection( incidence, multiplicity, g, b, factorized ) );
 
     for( int row = 0; row < 7; ++row )
         CHECK_REAL_EQUAL( factorized.unique_edge_fluxes( row ), materialized_result( row ), 5.0e-13 );
+}
+
+// Builds the self-map fixtures for a mesh used as both source and target: the raw transfer
+// is the identity, and the divergence operator IS the incidence operator, because the
+// divergence of a unit flux on edge e integrated over a cell is that cell's signed
+// incidence with e. Any correction the conforming projection then applies is spurious.
+void build_self_map_fixtures( const EdgeDofTopology& topology,
+                              const TargetIncidenceOperator& incidence,
+                              RawUniqueEdgeMap& raw_map,
+                              Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator )
+{
+    const Eigen::Index n = incidence.A.cols();
+    raw_map.weights.resize( n, n );
+    raw_map.weights.setIdentity();
+    raw_map.weights.makeCompressed();
+    for( size_t i = 0; i < topology.edges().size(); ++i )
+    {
+        raw_map.target_edge_gids.push_back( topology.edges()[i].global_id );
+        raw_map.source_edge_gids.push_back( topology.edges()[i].global_id );
+    }
+    divergence_operator = incidence.A;
+    divergence_operator.makeCompressed();
+}
+
+// A self-map on an OPEN mesh must come out exactly the identity. The two-quad mesh has 7
+// edges, 6 of them on the boundary with a single adjacent cell, so a boundary-edge column's
+// divergence column legitimately sums to +-1: in an open domain a boundary edge is a real
+// net source. Mean-centering such a column is required only on CLOSED components, where
+// A*A^T is singular and the right-hand side must lie in its range. Applying it here injects
+// a uniform fictitious source into every cell, so the Laplacian solve returns a global
+// potential and the identity column fills in across the whole mesh (observed on a 29,591-cell
+// regional ocean mesh: 1,253 boundary columns held 99.1% of the map's 111M entries).
+void test_open_mesh_self_map_is_exact_identity()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+
+    const Eigen::Index n = incidence.A.cols();
+    CHECK_EQUAL( 7, static_cast< int >( n ) );
+    int boundary_edges = 0;
+    for( Eigen::Index e = 0; e < n; ++e )
+        if( multiplicity( e ) == 1.0 ) ++boundary_edges;
+    CHECK_EQUAL( 6, boundary_edges );
+
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_self_map_fixtures( topology, incidence, raw_map, divergence_operator );
+
+    // Both the lossless and the truncated path must reproduce the identity exactly.
+    const double taus[2] = { 0.0, MIMETIC_DEFAULT_TRUNCATION_TOLERANCE };
+    for( int k = 0; k < 2; ++k )
+    {
+        ConformingMapOptions options;
+        options.apply_closed_sphere_projection = true;
+        options.closed_sphere_tolerance        = 5.0e-13;
+        options.relative_truncation_tolerance  = taus[k];
+        MaterializedConformingMap materialized;
+        CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                    incidence.target_cell_gids, options, materialized ) );
+        const Eigen::MatrixXd dense( materialized.matrix );
+        CHECK_REAL_EQUAL( 0.0, ( dense - Eigen::MatrixXd::Identity( n, n ) ).cwiseAbs().maxCoeff(), 5.0e-13 );
+        // No singular component means nothing to center: no inconsistency, nothing spread.
+        CHECK_REAL_EQUAL( 0.0, materialized.diagnostics.max_compatibility_residual, 0.0 );
+        CHECK( materialized.diagnostics.max_conservation_residual <= 5.0e-13 );
+    }
 }
 
 void test_materialized_conforming_map_rejects_incompatible_operators()
@@ -1201,6 +1284,44 @@ Eigen::VectorXd minimum_norm_dense_solve( const RowSparse& A, const Eigen::Vecto
     const Eigen::MatrixXd Ad( A );
     const Eigen::MatrixXd K = Ad * Ad.transpose();
     return K.completeOrthogonalDecomposition().solve( r );
+}
+
+// Centering must still happen on CLOSED components. A tetrahedron surface is closed (every
+// edge has two cells), so A*A^T is singular and an inconsistent right-hand side is not
+// solvable as given. Perturbing one divergence column to sum to delta mimics the
+// intersection undercoverage seen at coarse cubed-sphere levels: centering spreads delta/4
+// over the four cells, the map is still produced rather than failing the patch feasibility
+// check, and both the inconsistency and the spread offset are reported.
+void test_closed_component_divergence_is_still_mean_centered()
+{
+    const double delta = 0.25;
+    TargetIncidenceOperator incidence;
+    incidence.A = tetrahedron_incidence();
+    for( int c = 0; c < 4; ++c ) incidence.target_cell_gids.push_back( c + 1 );
+    const Eigen::VectorXd multiplicity = Eigen::VectorXd::Constant( 6, 2.0 );
+
+    RawUniqueEdgeMap raw_map;
+    raw_map.weights.resize( 6, 6 );
+    raw_map.weights.setIdentity();
+    raw_map.weights.makeCompressed();
+    for( int i = 0; i < 6; ++i )
+    {
+        raw_map.target_edge_gids.push_back( i + 1 );
+        raw_map.source_edge_gids.push_back( i + 1 );
+    }
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator = incidence.A;
+    divergence_operator.coeffRef( 0, 0 ) += delta;  // column 0 now sums to delta, not 0
+    divergence_operator.makeCompressed();
+
+    ConformingMapOptions options;
+    options.apply_closed_sphere_projection = true;
+    options.closed_sphere_tolerance        = 5.0e-13;
+    options.relative_truncation_tolerance  = MIMETIC_DEFAULT_TRUNCATION_TOLERANCE;
+    MaterializedConformingMap materialized;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                incidence.target_cell_gids, options, materialized ) );
+    CHECK_REAL_EQUAL( delta, materialized.diagnostics.max_compatibility_residual, 1.0e-13 );
+    CHECK_REAL_EQUAL( delta / 4.0, materialized.diagnostics.max_conservation_residual, 1.0e-13 );
 }
 
 void test_graph_laplacian_solver_closed_component_matches_minimum_norm()
@@ -2123,7 +2244,9 @@ int main()
     failures += RUN_TEST( test_hdiv_conforming_projection_leaves_already_stationary_flux_unchanged );
     failures += RUN_TEST( test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_metric );
     failures += RUN_TEST( test_materialized_conforming_map_matches_factorized_application );
-    failures += RUN_TEST( test_materialized_conforming_map_applies_closed_sphere_projection_per_column );
+    failures += RUN_TEST( test_materialized_conforming_map_applies_component_compatibility_per_column );
+    failures += RUN_TEST( test_open_mesh_self_map_is_exact_identity );
+    failures += RUN_TEST( test_closed_component_divergence_is_still_mean_centered );
     failures += RUN_TEST( test_materialized_conforming_map_rejects_incompatible_operators );
 #endif
     return failures;

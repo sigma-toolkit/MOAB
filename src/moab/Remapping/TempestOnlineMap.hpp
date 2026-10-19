@@ -137,9 +137,12 @@ class TempestOnlineMap : public OfflineMap
     ///     other function in MimeticEdgeMap.hpp makes).
     ///
     ///     closedSphereTarget selects whether the target-cell divergence right-hand side is
-    ///     mean-centered (enforce_closed_sphere_compatibility) before the conforming solve: set
-    ///     true only when the target mesh is a closed (global) sphere, false for a regional/open
-    ///     target mesh.
+    ///     projected onto the range of A*A^T before the conforming solve
+    ///     (project_singular_component_compatibility). The projection mean-centers only the
+    ///     closed (singular) components of the target-cell graph and leaves open ones alone, so
+    ///     true is safe for a regional/open target mesh as well: a self-map on an open mesh
+    ///     stays exactly the identity. Pass false only to require the divergence data to be
+    ///     consistent on every closed component instead of repairing it.
     ///
     ///     truncationTolerance is the relative per-column truncation of the materialized
     ///     conforming map (ConformingMapOptions::relative_truncation_tolerance): entries below

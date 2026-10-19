@@ -311,6 +311,29 @@ ErrorCode enforce_closed_sphere_compatibility( Eigen::VectorXd& rhs,
                                                bool apply_projection,
                                                double& residual );
 
+/** Project `rhs` onto the range of `K = A A^T`, component by component.
+ *
+ * Only a *singular* (closed) component constrains `rhs`: there `K` has the
+ * constant null vector, so `K x = r` is solvable if and only if the component's
+ * entries sum to zero, and subtracting the component mean is exactly the
+ * orthogonal projection onto the range. An *open* component (one with at least
+ * one boundary edge, so `A^T 1_C != 0`) has a nonsingular block that admits any
+ * right-hand side; centering it would inject a uniform fictitious source, so it
+ * is left untouched. `schur` must already be factorized, and its cell count must
+ * match `rhs.size()`.
+ *
+ * `singular_residual` reports `max_C |sum_C(rhs)|` over the singular components
+ * *before* centering, i.e. the genuine inconsistency (0 for a well-posed mesh,
+ * nonzero only when a closed component's divergence data is itself inconsistent,
+ * as under intersection undercoverage). `max_centering_offset` reports the
+ * largest per-cell constant actually subtracted, and is 0 when
+ * `apply_projection` is false or no component is singular. */
+ErrorCode project_singular_component_compatibility( Eigen::VectorXd& rhs,
+                                                    const GraphLaplacianSolver& schur,
+                                                    bool apply_projection,
+                                                    double& singular_residual,
+                                                    double& max_centering_offset );
+
 /** Result of the factorized H(div)-conforming projection: the minimal, metric
  * (`M`)-weighted correction of a raw unique-edge flux vector that satisfies
  * the target-cell divergence constraint `A * unique_edge_fluxes ==
@@ -358,11 +381,16 @@ const double MIMETIC_DEFAULT_TRUNCATION_TOLERANCE = 1.0e-5;
 /** Options for `materialize_hdiv_conforming_map`. */
 struct ConformingMapOptions
 {
-    /** Mean-center every column's divergence right-hand side first
-     * (enforce_closed_sphere_compatibility); only for closed target meshes. */
+    /** Project every column's divergence right-hand side onto the range of
+     * `A A^T` before solving, via `project_singular_component_compatibility`.
+     * This mean-centers the *closed* (singular) components only and leaves open
+     * components alone, so it is safe for meshes with a boundary; a self-map on
+     * an open mesh stays exactly the identity. Set false to skip the projection
+     * entirely, which then requires the divergence data to be consistent on
+     * every closed component. */
     bool apply_closed_sphere_projection;
-    /** Tolerance for the closed-sphere compatibility residual and for the
-     * per-patch feasibility check of the truncation re-projection. */
+    /** Tolerance for the per-patch feasibility check of the truncation
+     * re-projection. */
     double closed_sphere_tolerance;
     /** Relative per-column truncation `tau` in [0, 1): entries with
      * |w| < tau * max|w| are dropped, then the kept entries are re-projected
@@ -434,9 +462,11 @@ struct MaterializedConformingMap
  * and `divergence_operator` must agree on both row count and the target-cell
  * row ordering (`divergence_target_cell_gids == incidence.target_cell_gids`,
  * checked exactly, not just by size). When `apply_closed_sphere_projection`
- * is true, each column's divergence right-hand side is mean-centered first
- * via `enforce_closed_sphere_compatibility` (itself linear, so the composite
- * `raw_map -> W_c` map remains linear in the source vector). */
+ * is true, each column's divergence right-hand side is first projected onto
+ * the range of `A A^T` via `project_singular_component_compatibility`, which
+ * mean-centers the closed (singular) components only and leaves open ones
+ * untouched (itself linear, so the composite `raw_map -> W_c` map remains
+ * linear in the source vector). */
 ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
                                            const TargetIncidenceOperator& incidence,
                                            const Eigen::VectorXd& edge_multiplicity,
