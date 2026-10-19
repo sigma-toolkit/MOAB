@@ -980,6 +980,62 @@ ErrorCode enforce_closed_sphere_compatibility( Eigen::VectorXd& rhs,
     return MB_SUCCESS;
 }
 
+ErrorCode project_singular_component_compatibility( Eigen::VectorXd& rhs,
+                                                    const GraphLaplacianSolver& schur,
+                                                    bool apply_projection,
+                                                    double& singular_residual,
+                                                    double& max_centering_offset )
+{
+    singular_residual    = 0.0;
+    max_centering_offset = 0.0;
+    const std::vector< int >& component_of_cell = schur.component_of_cell();
+    if( component_of_cell.size() != static_cast< size_t >( rhs.size() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Divergence right-hand side size " << rhs.size()
+                                                                       << " does not match the factorized operator's "
+                                                                          "cell count "
+                                                                       << component_of_cell.size() );
+    const int num_components = schur.num_components();
+    if( num_components <= 0 ) return MB_SUCCESS;
+    const std::vector< int >& component_is_singular = schur.component_is_singular();
+
+    // Neumaier-compensated accumulation, not a plain loop or Eigen's blocked reduction. On a
+    // consistent closed component this sum cancels to round-off by construction, yet it is
+    // compared against closed_sphere_tolerance and divided out as the centering offset, so an
+    // order-dependent last bit here would flip entries sitting exactly at the truncation
+    // threshold and make the map depend on the reduction's vector width.
+    std::vector< double > sum( static_cast< size_t >( num_components ), 0.0 );
+    std::vector< double > compensation( static_cast< size_t >( num_components ), 0.0 );
+    std::vector< size_t > count( static_cast< size_t >( num_components ), 0 );
+    for( Eigen::Index i = 0; i < rhs.size(); ++i )
+    {
+        const size_t comp = static_cast< size_t >( component_of_cell[static_cast< size_t >( i )] );
+        const double value = rhs( i );
+        const double t     = sum[comp] + value;
+        compensation[comp] +=
+            std::fabs( sum[comp] ) >= std::fabs( value ) ? ( sum[comp] - t ) + value : ( value - t ) + sum[comp];
+        sum[comp] = t;
+        ++count[comp];
+    }
+    for( size_t comp = 0; comp < sum.size(); ++comp )
+        sum[comp] += compensation[comp];
+
+    // The inconsistency measure counts only closed components; an open component's nonzero
+    // sum is legitimate (its boundary edges are genuine net sources), not a defect.
+    std::vector< double > offset( static_cast< size_t >( num_components ), 0.0 );
+    for( size_t comp = 0; comp < offset.size(); ++comp )
+    {
+        if( !component_is_singular[comp] ) continue;
+        singular_residual = std::max( singular_residual, std::fabs( sum[comp] ) );
+        if( !apply_projection || count[comp] == 0 ) continue;
+        offset[comp]         = sum[comp] / static_cast< double >( count[comp] );
+        max_centering_offset = std::max( max_centering_offset, std::fabs( offset[comp] ) );
+    }
+    if( max_centering_offset == 0.0 ) return MB_SUCCESS;
+    for( Eigen::Index i = 0; i < rhs.size(); ++i )
+        rhs( i ) -= offset[static_cast< size_t >( component_of_cell[static_cast< size_t >( i )] )];
+    return MB_SUCCESS;
+}
+
 ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incidence,
                                             const Eigen::VectorXd& edge_multiplicity,
                                             const Eigen::VectorXd& raw_unique_fluxes,
@@ -1377,24 +1433,23 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
             // Scatter g_j and b_j into the dense work vectors (zeroed again at the end).
             for( Eigen::SparseMatrix< double >::InnerIterator it( raw_col, column ); it; ++it )
                 ws.g( it.row() ) = it.value();
-            double raw_divergence_sum = 0.0;
             for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
-            {
                 ws.b( it.row() ) = it.value();
-                raw_divergence_sum += it.value();
-            }
-            double centering_offset = 0.0;
-            if( options.apply_closed_sphere_projection )
+
+            // Project onto range(A A^T) per component: closed components are mean-centered,
+            // open ones are left alone (their block is nonsingular and takes any RHS, and
+            // centering them would turn a self-map's identity column into a global
+            // correction). centering_offset is the constant that centering added to cells
+            // outside the stored support, which the truncation path accounts for.
+            double centering_offset  = 0.0;
+            double singular_residual = 0.0;
+            if( MB_SUCCESS != project_singular_component_compatibility( ws.b, schur,
+                                                                        options.apply_closed_sphere_projection,
+                                                                        singular_residual, centering_offset ) )
             {
-                double residual = 0.0;
-                if( MB_SUCCESS !=
-                    enforce_closed_sphere_compatibility( ws.b, options.closed_sphere_tolerance, true, residual ) )
-                {
-                    had_error        = true;
-                    first_bad_column = column;
-                    continue;
-                }
-                if( num_cells > 0 ) centering_offset = residual / static_cast< double >( num_cells );
+                had_error        = true;
+                first_bad_column = column;
+                continue;
             }
 
             ws.r = incidence.A * ws.g - ws.b;
@@ -1407,7 +1462,7 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
             ws.w = ws.g - incidence.A.transpose() * ws.lambda;
 
             ColumnStats& stats  = column_stats[static_cast< size_t >( column )];
-            stats.compatibility = std::fabs( raw_divergence_sum );
+            stats.compatibility = singular_residual;
             if( tau == 0.0 )
                 emit_lossless_column( incidence.A, ws.w, ws.b, static_cast< int >( column ), local, stats );
             else if( MB_SUCCESS != truncate_and_reproject_column( incidence.A, edge_cell_a, edge_cell_b, ws.w, ws.b,
