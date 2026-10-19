@@ -139,6 +139,3 @@ if ( ENABLE_IMESH )
     add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
   endforeach()
 endif ( ENABLE_IMESH )
-
-# Example programs run as tests: drivers, not library tests.
-moab_banner_remaining( general )
