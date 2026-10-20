@@ -72,7 +72,11 @@ int main( int argc, char* argv[] )
     double timer_ops;
     std::string opName;
     constexpr bool gen_baseline = false;
-    constexpr double epsilon = 0.0;
+    // The apply sums each row in the order the DoF map hands it back, so the last bit of a
+    // projected value follows the compiler, the libm and the architecture: the same source
+    // differs by up to 3 ulp between arm64/clang and x86-64/gcc. Compare to a few ulp at these
+    // magnitudes (values are O(1)) -- a real regression is orders of magnitude larger.
+    constexpr double epsilon = 1e-15;
 
     int rankInGlobalComm, numProcesses;
     MPI_Group jgroup;
