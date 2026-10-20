@@ -325,6 +325,15 @@ int main( int argc, char* argv[] )
     opts.addOpt< int >( "print_differences,p", "print differences ", &print_diff );
     double tolerance = -1.0;
     opts.addOpt< double >( "tolerance,t", "tolerance for pass/fail (exit code 1 if diff norm exceeds this)", &tolerance );
+    // An absolute bound on ||W1-W2|| is a different bound per map: the norm accumulates over
+    // every nonzero, so the same few-ulp-per-weight agreement reads as 1e-12 on a 38k-entry map
+    // and 1e-11 on a 3.8M-entry one. Dividing by ||W1|| gives a size-independent measure, so one
+    // number can hold across the suite without being slack on the small maps.
+    double rel_tolerance = -1.0;
+    opts.addOpt< double >( "rel_tolerance,r",
+                           "relative tolerance for pass/fail: compare ||W1-W2||/||W1|| instead of ||W1-W2||, so the "
+                           "bound does not tighten per weight as the map grows. Combined with -t when both are given",
+                           &rel_tolerance );
     bool check_areas = false;
     opts.addOpt< void >( "check_areas,A",
                          "also apply the tolerance to area_a/area_b (the fields the weights are normalised by), "
@@ -470,10 +479,28 @@ int main( int argc, char* argv[] )
     diff_2d_vect( "yv_b", nb1 * nv_b );
 
     double diffNorm = diff.norm();
+
+    // ||W1|| is the reference the relative bound is taken against. A zero reference means map 1
+    // has no weights at all, in which case any difference is total: report it rather than
+    // dividing by zero.
+    const double refNorm = weight1.norm();
+    const double relDiffNorm = ( refNorm > 0.0 ? diffNorm / refNorm : ( diffNorm > 0.0 ? HUGE_VAL : 0.0 ) );
+    if( rel_tolerance >= 0.0 )
+    {
+        std::cout << " relative diff norm: " << std::setprecision( 16 ) << relDiffNorm << " ( ||W1-W2|| " << diffNorm
+                  << " / ||W1|| " << refNorm << " )\n";
+    }
+
     if( tolerance >= 0.0 && diffNorm > tolerance )
     {
         std::cout << " FAILED: diff norm " << std::setprecision( 16 ) << diffNorm << " exceeds tolerance " << tolerance
                   << "\n";
+        return 1;
+    }
+    if( rel_tolerance >= 0.0 && relDiffNorm > rel_tolerance )
+    {
+        std::cout << " FAILED: relative diff norm " << std::setprecision( 16 ) << relDiffNorm
+                  << " exceeds relative tolerance " << rel_tolerance << "\n";
         return 1;
     }
     if( check_areas && tolerance >= 0.0 && g_max_area_diff > tolerance )
@@ -493,6 +520,11 @@ int main( int argc, char* argv[] )
     {
         std::cout << " PASSED: diff norm " << std::setprecision( 16 ) << diffNorm << " within tolerance " << tolerance
                   << "\n";
+    }
+    if( rel_tolerance >= 0.0 )
+    {
+        std::cout << " PASSED: relative diff norm " << std::setprecision( 16 ) << relDiffNorm
+                  << " within relative tolerance " << rel_tolerance << "\n";
     }
 
     return 0;

@@ -328,9 +328,10 @@ macro(add_mbtempest_mpi_test)
 endmacro()
 
 # Add a map comparison test using mbcmpmaps
-# Usage: add_map_compare_test(NAME test_name MAP1 file1 MAP2 file2 TOL tolerance [DEPENDS ...])
+# Usage: add_map_compare_test(NAME test_name MAP1 file1 MAP2 file2 TOL tolerance
+#                             [RELTOL r] [DEPENDS ...])
 macro(add_map_compare_test)
-  cmake_parse_arguments(MC "CHECK_FIELDS;RELAXED" "NAME;MAP1;MAP2;TOL" "LABELS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(MC "CHECK_FIELDS;RELAXED" "NAME;MAP1;MAP2;TOL;RELTOL" "LABELS;DEPENDS" ${ARGN})
   # CHECK_FIELDS also holds area_a/b, frac_a/b and the coordinate arrays to the tolerance.
   # Without it only the weight matrix is compared, so a map whose areas or fractions differ
   # still passes -- which is not what "bit-for-bit" should mean for a serial-vs-parallel test.
@@ -351,6 +352,17 @@ macro(add_map_compare_test)
   if(MC_RELAXED AND MC_TOL STREQUAL "0.0")
     set(_mc_tol 1e-12)
   endif()
+  # RELTOL bounds ||W1-W2||/||W1|| instead of ||W1-W2||. An absolute bound is a different bound
+  # per map -- the norm accumulates over every nonzero, so the same few-ulp-per-weight agreement
+  # reads as 1e-12 on a 38k-entry map and 1e-11 on a 3.8M-entry one, and the gold comparisons of
+  # the largest maps failed on nothing worse than a change of compiler. The relative measure is
+  # size-independent, so one number holds across the suite without going slack on the small maps.
+  set(_mc_rel_args "")
+  set(_mc_reltol "")
+  if(MC_RELTOL)
+    set(_mc_rel_args -r ${MC_RELTOL})
+    set(_mc_reltol "${MC_RELTOL}")
+  endif()
   # Skip the comparison when a test it depends on was never registered: the MPI and partition
   # macros add nothing without MPI or Zoltan, so in a serial build every serial-vs-parallel
   # compare would otherwise fail on a map file that nothing in this build can produce.
@@ -363,7 +375,7 @@ macro(add_map_compare_test)
   endforeach()
   if(NOT _mc_skip)
     add_test(NAME ${MC_NAME}
-      COMMAND ${MBCMPMAPS_EXE} -i ${MC_MAP1} -j ${MC_MAP2} -t ${_mc_tol} ${MC_EXTRA_ARGS}
+      COMMAND ${MBCMPMAPS_EXE} -i ${MC_MAP1} -j ${MC_MAP2} -t ${_mc_tol} ${_mc_rel_args} ${MC_EXTRA_ARGS}
       WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR}
     )
     set_tests_properties(${MC_NAME} PROPERTIES
@@ -381,7 +393,9 @@ macro(add_map_compare_test)
   if(MC_CHECK_FIELDS)
     set(_mc_fields 1)
   endif()
-  _mbt_record("CMPMAP|${MC_NAME}|${_mc_tol}|${_mc_fields}|${MC_MAP1}|${MC_MAP2}")
+  # reltol goes before the two paths: the replayer reads map2 as "the rest of the line", so a
+  # field appended after it would be swallowed into the filename.
+  _mbt_record("CMPMAP|${MC_NAME}|${_mc_tol}|${_mc_fields}|${_mc_reltol}|${MC_MAP1}|${MC_MAP2}")
 endmacro()
 
 # Add a mesh/tag comparison test using mbcmpfiles
@@ -421,6 +435,15 @@ endmacro()
 
 # Conditionally copy output as baseline or compare against baseline
 # Usage: add_baseline_test(NAME test_name OUTPUT output_file BASELINE baseline_name TOL tol DEPENDS dep)
+#
+# TOL is a RELATIVE bound here -- ||W1-W2||/||W1|| -- not the absolute one add_map_compare_test
+# takes. A gold file is compared across compilers, libms and architectures, where agreement is
+# per weight, while ||W1-W2|| accumulates over every nonzero: at a fixed 1e-12 absolute the same
+# few-ulp agreement passed on a 38k-entry map and failed on a 3.8M-entry one, so the largest maps
+# failed on nothing worse than a change of compiler. The relative measure is size-independent.
+# Agreement across platforms measures 1e-14 at worst, and a map built on a different input mesh
+# (a discrete kd-tree/stencil tie-break flipping) measures 1e-5, so 1e-12 separates the two by
+# orders of magnitude in both directions.
 macro(add_baseline_test)
   cmake_parse_arguments(BL "" "NAME;OUTPUT;BASELINE;TOL" "LABELS;DEPENDS" ${ARGN})
   if(MOAB_MBTEMPEST_GENERATE_BASELINES)
@@ -440,7 +463,8 @@ macro(add_baseline_test)
     add_map_compare_test(NAME ${BL_NAME}
       MAP1 ${MBTEMPEST_BASELINE_DIR}/${BL_BASELINE}
       MAP2 ${MBTEMPEST_TEST_DIR}/${BL_OUTPUT}
-      TOL ${BL_TOL}
+      TOL -1
+      RELTOL ${BL_TOL}
       LABELS "${BL_LABELS}"
     )
     # A missing baseline is a missing reference, not a regression. Marking the test DISABLED
@@ -2168,9 +2192,12 @@ set(_mbt_manifest_header
 # SERIAL|name|mbtempest args
 # MPI|name|nprocs|mbtempest args
 # PART|name|nprocs|target|source|out_target|out_inferred
-# CMPMAP|name|tol|check_fields|map1|map2  (map under @BASELINE@/ is skipped when absent)
+# CMPMAP|name|tol|check_fields|reltol|map1|map2  (map under @BASELINE@/ is skipped when absent)
 # CMPFILE|name|extra flags|file1|file2
-# CMPMAP tol is used as given; a test that cannot be bitwise opts in to 1e-12 via RELAXED.")
+# CMPMAP tol is used as given; a test that cannot be bitwise opts in to 1e-12 via RELAXED.
+# reltol, when set, bounds ||W1-W2||/||W1|| instead; the gold comparisons use it (tol -1) so the
+# bound does not tighten per weight as the map grows. It precedes the paths because map2 is read
+# as the rest of the line.")
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/mbtempest_suite.manifest
      "${_mbt_manifest_header}\n${_mbt_manifest_text}\n")
 list(LENGTH _mbt_manifest _mbt_manifest_n)

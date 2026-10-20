@@ -262,6 +262,7 @@ while IFS= read -r line; do
     CMPMAP)
         tol=${rest%%|*};    rest=${rest#*|}
         fields=${rest%%|*}; rest=${rest#*|}
+        reltol=${rest%%|*}; rest=${rest#*|}
         m1=${rest%%|*};     m2=${rest#*|}
         if [ "$have_cmpmaps" = 0 ]; then report SKIP "$name" "no mbcmpmaps"; continue; fi
         if ! inputs_present "$m1" "$m2"; then
@@ -271,6 +272,7 @@ while IFS= read -r line; do
             report SKIP "$name" "a map is missing"; continue
         fi
         set -- -i "$(resolve "$m1")" -j "$(resolve "$m2")" -t "$tol"
+        [ -n "$reltol" ] && set -- "$@" -r "$reltol"
         [ "$fields" = 1 ] && set -- "$@" -a
         run_step "$name" "$MBCMPMAPS" "$@" ;;
     CMPFILE)
