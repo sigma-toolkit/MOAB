@@ -136,7 +136,12 @@ macro(FILTER_LINK_LIBRARIES _var)
         endif()
 
         if(IS_ABSOLUTE "${_flb_item}")
-            if(EXISTS "${_flb_item}" AND NOT IS_DIRECTORY "${_flb_item}")
+            # Apple's FindBLAS/FindLAPACK report a framework as the absolute path of its
+            # .framework bundle, which is a directory. CMake links such a path natively, so
+            # keep it; dropping it silently loses Accelerate and the LAPACK symbols with it.
+            if(APPLE AND IS_DIRECTORY "${_flb_item}" AND "${_flb_item}" MATCHES "\\.framework/?$")
+                list(APPEND _flb_out "${_flb_item}")
+            elseif(EXISTS "${_flb_item}" AND NOT IS_DIRECTORY "${_flb_item}")
                 list(APPEND _flb_out "${_flb_item}")
             else()
                 message(STATUS "Dropping non-file path from link libraries: ${_flb_item}")
