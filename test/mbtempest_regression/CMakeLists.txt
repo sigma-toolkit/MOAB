@@ -21,7 +21,7 @@
 #   # Upload generated baselines from ${MBTEMPEST_BASELINE_DIR}
 #
 # URL: https://web.cels.anl.gov/projects/sigma/downloads/regression_baseline/
-#      File: gold_mbtempest_baselines_v2.tar.gz (35 golden files, 140 MB)
+#      File: gold_mbtempest_baselines_v3.tar.gz (35 golden files, 140 MB)
 #
 #      To update baselines:
 #        1. cmake -DMOAB_MBTEMPEST_GENERATE_BASELINES=ON ..
@@ -118,7 +118,7 @@ endif()
 set(MBTEMPEST_BASELINE_URL
   "https://web.cels.anl.gov/projects/sigma/downloads/regression_baseline"
   CACHE STRING "URL prefix for downloading mbtempest regression baselines")
-set(MBTEMPEST_BASELINE_TARBALL "gold_mbtempest_baselines_v2.tar.gz")
+set(MBTEMPEST_BASELINE_TARBALL "gold_mbtempest_baselines_v3.tar.gz")
 set(MBTEMPEST_BASELINE_SHA256  "98435bc619524124cf4a3b914b010c7045b4b195356b972557f480ead29a2cda")
 
 # Download and extract baselines at configure time if not generating and not already present
