@@ -994,7 +994,10 @@ add_custom_target(uninstall
 
 _moab_add_dist_targets()
 DISTCHECK_SETUP()
-message(STATUS "MOAB: Configured 'distcheck' target")
+# DISTCHECK_SETUP declines on a non-UNIX host and with the deprecated PyMOAB install.
+if(TARGET distcheck)
+  message(STATUS "MOAB: Configured 'distcheck' target")
+endif()
 ###################
 # INSTALL documentation and examples
 ####################
