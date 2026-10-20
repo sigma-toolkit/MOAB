@@ -623,7 +623,10 @@ if ( ENABLE_TEMPESTREMAP )
       file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}")
       file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne4pg2_o240")
       file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG")
-      set(MOAB_DEFINES "${MOAB_DEFINES} -DEXT_DATA_DIR=${EXT_DATA_DIR}/")
+      # Quote the path into the macro. Unquoted, every path component is macro-expanded first,
+      # and GCC predefines "linux" as 1, so a build directory such as moab-linux-full compiles
+      # to moab-1-full and the tests look for meshes in a directory that does not exist.
+      set(MOAB_DEFINES "${MOAB_DEFINES} -DEXT_DATA_DIR=\\\"${EXT_DATA_DIR}/\\\"")
 
       # file(DOWNLOAD url dest) truncates dest before it starts and, with no STATUS argument,
       # reports nothing when it fails -- so every reconfigure on a machine that cannot reach the

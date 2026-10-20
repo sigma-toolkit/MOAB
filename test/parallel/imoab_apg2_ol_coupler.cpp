@@ -35,10 +35,13 @@
 #include "imoab_coupler_utils.hpp"
 
 #ifdef EXT_DATA_DIR
+// EXT_DATA_DIR is defined as a string literal, not stringified here: stringifying expands the
+// path through the preprocessor first, and GCC's predefined linux=1 would rewrite a build
+// directory such as moab-linux-full into moab-1-full.
 #ifdef __cplusplus
-const std::string ExtMeshDir( STRINGIFY(EXT_DATA_DIR) );
+const std::string ExtMeshDir( EXT_DATA_DIR );
 #else
-const char* ExtMeshDir = STRINGIFY(EXT_DATA_DIR);
+const char* ExtMeshDir = EXT_DATA_DIR;
 #endif
 #else
 #error Specify EXT_DATA_DIR to compile test

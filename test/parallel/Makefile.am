@@ -112,7 +112,10 @@ endif
 
 if HAVE_EXTMESHES
   HDF5_TESTS +=  imoab_apg2_ol_coupler
-  DEFS += -DEXT_DATA_DIR="$(builddir)/../../sandbox/MeshFiles/"
+# The inner quotes have to survive the shell so the macro expands to a string literal: unquoted,
+# GCC's predefined linux=1 rewrites any path component spelled "linux" (moab-linux-full ->
+# moab-1-full) and the test reads from a directory that does not exist.
+  DEFS += -DEXT_DATA_DIR='"$(builddir)/../../sandbox/MeshFiles/"'
   imoab_apg2_ol_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 endif
 
