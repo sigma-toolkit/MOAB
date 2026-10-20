@@ -2045,12 +2045,10 @@ add_convergence_test(NAME mbtempest_conv_cgll_o2_vs_o4
   LABELS "mbtempest_remap;mbtempest_se"
   DEPENDS "mbtempest_se_convert_cs30_o2;mbtempest_se_convert_cs30_o4")
 
-# --- CGLL-FV vs CGLL-CGLL: SE-SE should be more accurate than SE-FV ---
-add_convergence_test(NAME mbtempest_conv_cgll_fv_vs_cgll_cgll
-  COARSE_ARGS "-t;5;-l;ne30_se_o4.h5m;-l;rll90.h5m;-w;-m;cgll;-m;fv;-o;4;-o;1;-g;GLOBAL_DOFS;-g;GLOBAL_ID;--verify;--var;SV;-f;conv_cgll_fv.nc"
-  FINE_ARGS   "-t;5;-l;ne30_se_o4.h5m;-l;ne25_se_o4.h5m;-w;-m;cgll;-m;cgll;-o;4;-o;4;-g;GLOBAL_DOFS;-g;GLOBAL_DOFS;--verify;--var;SV;-f;conv_cgll_cgll.nc"
-  LABELS "mbtempest_remap;mbtempest_se"
-  DEPENDS "mbtempest_se_convert_cs30_o4;mbtempest_se_convert_cs25_o4")
+# There is deliberately no CGLL-FV vs CGLL-CGLL comparison here. The two runs project onto
+# different targets (rll90 at order 1 against ne25_se_o4 at order 4), so the L_inf errors are
+# measured at different points of different meshes and neither ordering of them says anything
+# about accuracy. The other convergence cases hold the target fixed and vary only the order.
 
 # ==============================================================================
 # Category 11: Bit-for-bit parity with native TempestRemap (opt-in)
