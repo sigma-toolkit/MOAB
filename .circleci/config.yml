@@ -79,7 +79,13 @@ jobs:
           curl -sSL https://github.com/E3SM-Project/tempestremap/archive/refs/heads/master.tar.gz | tar xz
           cd tempestremap-master
           autoreconf -fi
-          ./configure --prefix=$HOME/tpl/tempestremap --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi \
+          # TempestRemap is LT_INIT([disable-shared]), so it ships a static archive, and
+          # libtool adds the PIC flag to those objects only when pic_mode is exactly "yes"
+          # (bare --with-pic; --with-pic=1 leaves it at "default"). MOAB defaults to
+          # BUILD_SHARED_LIBS=ON, and libMOAB.so cannot absorb a non-PIC archive
+          # (ld: "relocation R_X86_64_PC32 ... recompile with -fPIC").
+          ./configure --prefix=$HOME/tpl/tempestremap --with-pic \
+            --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi \
             --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi CC=mpicc CXX=mpicxx \
             LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi -L/usr/lib/x86_64-linux-gnu/openblas-serial"
           make -j4 install
