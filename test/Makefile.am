@@ -263,6 +263,10 @@ if HAVE_TEMPESTREMAP
   imoab_remapping_SOURCES = imoab_remap.cpp
   imoab_remapping_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/Remapping -I$(top_srcdir)/src/IntxMesh $(TEMPESTREMAP_INCLUDE)
   imoab_remapping_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  imoab_spmv_bench_SOURCES = imoab_spmv_bench.cpp
+  imoab_spmv_bench_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/Remapping -I$(top_srcdir)/src/IntxMesh $(TEMPESTREMAP_INCLUDE)
+  imoab_spmv_bench_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  check_PROGRAMS += imoab_spmv_bench
   TESTS += test_remapping imoab_remapping
 endif
 endif

@@ -74,6 +74,7 @@
 #endif
 #include "DebugOutput.hpp"
 #include "moab/iMOAB.h"
+#include <cstdlib>
 
 /* this is needed because of direct access to hdf5/mhdf */
 #ifdef MOAB_HAVE_HDF5
@@ -6696,10 +6697,24 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     }
     else
     {
-        for( size_t i = 0; i < srcTagHandles.size(); i++ )
+        // All fields at once as one sparse-matrix times dense-block product. Bit-for-bit with
+        // the per-field loop (same per-row accumulation order). CAAS needs per-field limiter
+        // state, so it keeps the per-field loop. MOAB_SPMV_BATCHED=0 forces the per-field loop
+        // (A/B switch for production runs; read at every call so tests can toggle it).
+        const char* batchedEnv = std::getenv( "MOAB_SPMV_BATCHED" );
+        const bool useBatched =
+            ( caasType == moab::TempestOnlineMap::CAAS_NONE ) && !( batchedEnv && std::string( batchedEnv ) == "0" );
+        if( useBatched )
         {
-            // Standard: apply projection with optional overlap-based CAAS
-            MB_CHK_ERR( weightMap->ApplyWeights( srcTagHandles[i], tgtTagHandles[i], false, caasType ) );
+            MB_CHK_ERR( weightMap->ApplyWeightsBatched( srcTagHandles, tgtTagHandles ) );
+        }
+        else
+        {
+            for( size_t i = 0; i < srcTagHandles.size(); i++ )
+            {
+                // Standard: apply projection with optional overlap-based CAAS
+                MB_CHK_ERR( weightMap->ApplyWeights( srcTagHandles[i], tgtTagHandles[i], false, caasType ) );
+            }
         }
     }
 

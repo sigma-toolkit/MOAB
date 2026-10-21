@@ -98,6 +98,11 @@ if(MOAB_HAVE_TEMPESTREMAP)
     add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
   endforeach()
 
+  # Benchmark harness for the weight-application (SpMV / SpMM) kernels; built, not run by ctest
+  add_executable( imoab_spmv_bench ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp imoab_spmv_bench.cpp )
+  set_target_properties( imoab_spmv_bench PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+  target_link_libraries( imoab_spmv_bench MOAB ${TEMPESTREMAP_LIBRARIES} )
+
 endif()
 
 if(ENABLE_PYMOAB)
