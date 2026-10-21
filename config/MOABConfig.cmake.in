@@ -45,6 +45,7 @@ set(MOAB_FFLAGS "@FFLAGS@")
 
 set(MOAB_BUILT_SHARED @enable_shared@)
 set(MOAB_USE_MPI @enablempi@)
+set(MOAB_USE_OPENMP @ENABLE_OPENMP@)
 set(MPI_DIR "@MPI_DIR@")
 set(MOAB_USE_HDF5 @enablehdf5@)
 set(MOAB_USE_HDF5_PARALLEL @enablehdf5parallel@)

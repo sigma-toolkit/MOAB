@@ -139,6 +139,7 @@ option( ENABLE_BLASLAPACK   "Should require BLAS/LAPACK?"                       
 option( ENABLE_EIGEN       "Should require Eigen3 header-only library?"                  OFF ) #
 option( ENABLE_CGNS         "Should build with CGNS support?"                             OFF ) #
 option( ENABLE_MPI          "Should MOAB be compiled with MPI support?"                   OFF ) #
+option( ENABLE_OPENMP       "Enable OpenMP on-node threading in MOAB kernels"             OFF ) #
 option( ENABLE_HDF5         "Include HDF I/O interfaces in the build?"                    OFF ) #
 option( ENABLE_NETCDF       "Include NetCDF (ExodusII) interfaces in the build?"          OFF ) #
 option( ENABLE_PNETCDF      "Include PNetCDF interfaces in the build (Requires NetCDF) ?" OFF ) #
@@ -481,6 +482,43 @@ if ( ENABLE_MPI )
 
   endif ( MPI_FOUND )
 endif ( ENABLE_MPI )
+
+# OpenMP on-node threading for MOAB (opt-in): any MOAB source may use it, guarded by
+# '#ifdef _OPENMP' so that a build without it stays serial and correct. MOABConfig.h defines
+# MOAB_HAVE_OPENMP for headers and downstream code.
+#   - Compile flag: added with add_compile_options() at this (top) directory scope, so it reaches
+#     every target defined below it -- the library and its object libraries (io, parallel,
+#     IntxMesh, ...), tools, tests and examples. It is deliberately NOT appended to
+#     CMAKE_CXX_FLAGS: config/CheckCompilerFlags.cmake writes that variable back into the cache
+#     with FORCE, so a flag added there piles up on every reconfigure and survives
+#     ENABLE_OPENMP=OFF.
+#   - Runtime library: added to MOAB_LIBRARIES, so every executable linking MOAB and downstream
+#     MOABConfig.cmake users link it.
+# On Apple clang pass -DOpenMP_ROOT=$(brew --prefix libomp) (or equivalent) so FindOpenMP
+# locates libomp.
+if ( OpenMP_CXX_FLAGS )
+  # Trees configured by an earlier revision carry the OpenMP flag in the cached CMAKE_CXX_FLAGS
+  separate_arguments( _moab_omp_flags UNIX_COMMAND "${OpenMP_CXX_FLAGS}" )
+  separate_arguments( _moab_cxx_flags UNIX_COMMAND "${CMAKE_CXX_FLAGS}" )
+  set( _moab_cxx_flags_kept ${_moab_cxx_flags} )
+  if ( _moab_omp_flags AND _moab_cxx_flags_kept )
+    list( REMOVE_ITEM _moab_cxx_flags_kept ${_moab_omp_flags} )
+  endif ()
+  if ( NOT "${_moab_cxx_flags_kept}" STREQUAL "${_moab_cxx_flags}" )
+    string( REPLACE ";" " " _moab_cxx_flags_kept "${_moab_cxx_flags_kept}" )
+    set( CMAKE_CXX_FLAGS "${_moab_cxx_flags_kept}" CACHE STRING "" FORCE )
+    set( CMAKE_CXX_FLAGS "${_moab_cxx_flags_kept}" )
+  endif ()
+endif ( OpenMP_CXX_FLAGS )
+if ( ENABLE_OPENMP )
+  find_package( OpenMP REQUIRED COMPONENTS CXX )
+  set( MOAB_HAVE_OPENMP ON CACHE INTERNAL "Configured with OpenMP threading support" )
+  separate_arguments( _moab_omp_flags UNIX_COMMAND "${OpenMP_CXX_FLAGS}" )
+  add_compile_options( "$<$<COMPILE_LANGUAGE:CXX>:${_moab_omp_flags}>" )
+  set( MOAB_LIBRARIES ${OpenMP_CXX_LIBRARIES} ${MOAB_LIBRARIES} )
+else ( ENABLE_OPENMP )
+  set( MOAB_HAVE_OPENMP OFF CACHE INTERNAL "Configured without OpenMP threading support" )
+endif ( ENABLE_OPENMP )
 
 function(dump_cmake_variables)
     get_cmake_property(_variableNames VARIABLES)

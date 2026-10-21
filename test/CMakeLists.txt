@@ -306,6 +306,15 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                             TIMEOUT 120 )
     endforeach()
 
+    if ( MOAB_HAVE_OPENMP )
+      # Same BfB harness with 4 OpenMP threads; its digests must match the single-thread run
+      add_test( NAME imoab_spmv_bfb_omp4
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/imoab_spmv_bfb ${MPIEXEC_POSTFLAGS}
+                        --digest_prefix spmv_bfb_digest_omp4 )
+      set_tests_properties( imoab_spmv_bfb_omp4 PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4" )
+    endif ( MOAB_HAVE_OPENMP )
+
     # iMOAB BfB / tolerance / exit-code regression harness.
     #
     # Each config under test/parallel/regression/configs/ becomes one CTest

@@ -136,6 +136,7 @@ The documentation will be generated in `build/html/` and can be viewed by openin
 ## Optional Dependencies
 
 - **MPI**: MOAB supports usage of MPICH and OpenMPI libraries configured externally in order to enable scalable mesh manipulation algorithms.
+- **OpenMP**: Optional, off by default, and supplied by the compiler rather than an external library. Enables on-node threaded parallelism inside MOAB kernels (MPI + threads); with it disabled, the same code builds and runs serially. Enable with `--enable-openmp` (autotools) or `-DENABLE_OPENMP=ON` (CMake), and set the thread count at run time with `OMP_NUM_THREADS`.
 - **HDF5**: In order to manage the data dependencies and to natively support parallel I/O, MOAB uses a custom file format that can represent the entire MOAB data model in a native HDF5-based file format. Support for this file format requires version 5 of the HDF library, which can be obtained at [HDF5].
 - **NetCDF**: MOAB library optionally depends on the NetCDF libraries (C and C++) to compile the ExodusII reader/writer. To get netcdf, go to [NetCDF].
 - **Metis**/**ParMetis**: MOAB can use the Metis or ParMetis library for partitioning mesh files in serial and parallel respectively
@@ -232,6 +233,7 @@ spack install moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +par
   - Use `--prefix=INSTALL_DIR` to specify installation directory
   - Override default compilers with environment or user options: `CC, CXX, FC, F77`
   - If you have **MPI** installed, use `--with-mpi=$MPI_DIR`
+  - For **OpenMP** threading throughout MOAB, use `--enable-openmp` (the compiler's OpenMP flag is added to `CXXFLAGS` and `LDFLAGS`, and is exported to downstream builds through `moab.make` and `MOABConfig.cmake`)
   - If you have **HDF5** and **NetCDF** installed, use `--with-hdf5=$HDF5_DIR` and `--with-netcdf=$NETCDF_DIR` to specify external dependencies.
   - Similarly for **Metis** or **ParMetis** dependencies, use `--with-metis=$METIS_DIR` and `--with-parmetis=$PARMETIS_DIR` respectively
   - If you have **Zoltan** installed, use `--with-zoltan=$ZOLTAN_DIR`
@@ -252,6 +254,7 @@ spack install moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +par
   - Fortran: `-DCMAKE_Fortran_COMPILER=mpif90`
 - Specify your installation directory by using `-DCMAKE_INSTALL_PREFIX=$MOAB_INSTALL_PATH`
 - If you have **MPI** installed, use `-DENABLE_MPI=ON -DMPI_HOME=$MPI_DIR`
+- For **OpenMP** threading throughout MOAB, use `-DENABLE_OPENMP=ON`. The OpenMP compile flag is applied to every MOAB target (library, tools, tests, examples) and the OpenMP runtime library is exported to downstream builds in `MOABConfig.cmake` (`MOAB_USE_OPENMP`). Toggling the option off and reconfiguring removes the flag again. With Apple clang, which has no built-in OpenMP, install `libomp` and pass `-DOpenMP_ROOT=$(brew --prefix libomp)`
 - If you have **HDF5** installed, use `-DENABLE_HDF5=ON -DHDF5_ROOT=$HDF5_DIR`
 - If you have **NetCDF** installed, use `-DENABLE_NETCDF=ON -DNETCDF_DIR=$NETCDF_DIR`.
 - If you have **PnetCDF** installed, use `-DENABLE_PNETCDF=ON -DPNETCDF_DIR=$PNETCDF_DIR` (the CMake build also needs NetCDF enabled for PnetCDF)

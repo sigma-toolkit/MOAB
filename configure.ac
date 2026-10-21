@@ -66,6 +66,9 @@ fi
 AC_SUBST(ENABLE_FORTRAN)
 DISTCHECK_CONFIGURE_FLAGS="$DISTCHECK_CONFIGURE_FLAGS --enable-fortran=$ENABLE_FORTRAN"
 
+AC_ARG_ENABLE([openmp],
+              [AS_HELP_STRING([--enable-openmp], [Enable OpenMP threading in MOAB kernels (default: no)])])
+
 FCMANGLE_SUFFIX="_" # GNU, Intel
 AC_ARG_WITH(fc-mangling-suffix,
   [AS_HELP_STRING([--with-fc-mangling-suffix=<lib>], [use the provided suffix for Fortran mangled symbols])])
@@ -89,6 +92,28 @@ lapack_symbol_var="cheev$FCMANGLE_SUFFIX"
 
 # Invoke and find all necessary flags for C, C++, FC
 FATHOM_COMPILER_FLAGS([yes],[yes],[$ENABLE_FORTRAN])
+
+# OpenMP on-node threading for all of MOAB (opt-in): the flag goes into CXXFLAGS/LDFLAGS, so every
+# MOAB source, tool and test is built with it and moab.make exports it downstream; sources guard
+# their pragmas with '#ifdef _OPENMP'. Checked once the compilers are known. AC_OPENMP AC_REQUIREs the compiler
+# probes (object suffix, ...); inside a plain shell 'if' those would be expanded in a branch a
+# default configure never runs, leaving ac_objext empty and every later compile test failing.
+ENABLE_OPENMP=no
+AS_IF([test "x$enable_openmp" = "xyes"], [
+  AC_LANG_PUSH([C++])
+  AC_OPENMP
+  AC_LANG_POP([C++])
+  AS_IF([test "x$ac_cv_prog_cxx_openmp" != "xunsupported"], [
+    ENABLE_OPENMP=yes
+    CXXFLAGS="$CXXFLAGS $OPENMP_CXXFLAGS"
+    LDFLAGS="$LDFLAGS $OPENMP_CXXFLAGS"
+    AC_DEFINE([HAVE_OPENMP],[1],[Enable OpenMP threading in MOAB kernels])
+  ], [
+    AC_MSG_ERROR([--enable-openmp requested but the C++ compiler does not support OpenMP])
+  ])
+])
+AC_SUBST(ENABLE_OPENMP)
+DISTCHECK_CONFIGURE_FLAGS="$DISTCHECK_CONFIGURE_FLAGS --enable-openmp=$ENABLE_OPENMP"
 
 AC_PROG_LN_S
 AC_PROG_MAKE_SET
