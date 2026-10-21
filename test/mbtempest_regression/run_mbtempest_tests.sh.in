@@ -182,7 +182,10 @@ output_of() { printf '%s\n' "$*" | sed -n 's/.*-f \([^ ][^ ]*\).*/\1/p'; }
 # verified); MBTEMPEST_REQUIRE_BASELINES=1 makes a gold comparison without its gold a failure
 # rather than a skip, so a CI job cannot go green by comparing nothing.
 fetch_baselines() {
-    [ -f "$BASELINE_DIR/gold_ne30_rll90_fv_fv_o1.nc" ] && return 0
+    # The sentinel is one of the base meshes, not a gold map: a tree that already holds an
+    # older tarball has the gold maps but none of the meshes they were computed from, and
+    # testing for a gold map would leave it generating its own meshes forever.
+    [ -f "$BASELINE_DIR/rll90.h5m" ] && return 0
     [ -n "$BASELINE_URL" ] && [ -n "$BASELINE_TARBALL" ] || { echo "  baselines: no tarball named in $CMAKELISTS" >&2; return 1; }
     mkdir -p "$BASELINE_DIR"
     echo "  fetching $BASELINE_URL/$BASELINE_TARBALL"
@@ -217,6 +220,17 @@ while IFS= read -r line; do
         out=$(output_of "$args")
         if [ -n "$out" ] && [ -f "$WORKDIR/$out" ]; then
             report SKIP "$name" "$out exists"
+        elif [ -n "$out" ] && [ -f "$BASELINE_DIR/$out" ]; then
+            # The baseline tarball ships the base meshes alongside the gold maps, and that copy
+            # wins over generating one. A gold map is only meaningful against the mesh it was
+            # computed from: TempestRemap's generators evaluate cos/sin per node and the last
+            # bit of that follows the platform, so the "same" mesh built on another machine
+            # differs by ~3e-16 per coordinate. The conservative kernels absorb that, but
+            # invdist and the bilinear family make a discrete choice per quadrature point
+            # (a kd-tree nearest face, a dual stencil) where one flipped tie moves a whole
+            # weight -- which is how a regenerated mesh put those maps 4e-2 from the golds.
+            ln -sf "$BASELINE_DIR/$out" "$WORKDIR/$out"
+            report SKIP "$name" "$out shipped with the baselines"
         else
             # shellcheck disable=SC2086
             run_step "$name" "$MBTEMPEST" $args
