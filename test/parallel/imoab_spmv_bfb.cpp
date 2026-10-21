@@ -51,6 +51,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -510,6 +512,89 @@ int main( int argc, char* argv[] )
                                                         srcField, tgtFieldDual ),
                    "Failed to apply dual-map CAAS weights" )
         POP_TIMER( couComm, rankInCouComm )
+
+        // ----- Multi-field batched (SpMM) vs per-field (SpMV) BfB check -----
+        // 12 fields exercises the 8 + 4 register-block split of the batched kernel. The
+        // fields live only on the dual-map coverage cells, seeded as a field-dependent
+        // function of GLOBAL_ID, so no migration is involved.
+        {
+            const int nBatchFields = 12;
+            std::vector< std::string > batchSrcNames( nBatchFields ), batchTgtNames( nBatchFields );
+            std::string batchSrcJoined, batchTgtJoined;
+            int bTagType = DENSE_DOUBLE, bCompNDoFs = 1, bTagIdx = -1;
+            for( int f = 0; f < nBatchFields; ++f )
+            {
+                batchSrcNames[f] = "SpmvBfbBatchSrc" + std::to_string( f );
+                batchTgtNames[f] = "SpmvBfbBatchTgt" + std::to_string( f );
+                CHECKIERR( iMOAB_DefineTagStorage( cplDualMapPID, batchSrcNames[f].c_str(), &bTagType, &bCompNDoFs,
+                                                   &bTagIdx ),
+                           "Cannot define batched source tag" )
+                CHECKIERR( iMOAB_DefineTagStorage( cplOcnPID, batchTgtNames[f].c_str(), &bTagType, &bCompNDoFs,
+                                                   &bTagIdx ),
+                           "Cannot define batched target tag" )
+                batchSrcJoined += ( f ? ":" : "" ) + batchSrcNames[f];
+                batchTgtJoined += ( f ? ":" : "" ) + batchTgtNames[f];
+            }
+
+            int nCov = 0;
+            CHECKIERR( iMOAB_GetCoverageMeshInfo( cplDualMapPID, &nCov, nullptr, nullptr ),
+                       "Cannot query coverage mesh size" )
+            std::vector< int > covGids( std::max( nCov, 1 ) );
+            if( nCov > 0 )
+                CHECKIERR( iMOAB_GetCoverageMeshInfo( cplDualMapPID, &nCov, covGids.data(), nullptr ),
+                           "Cannot query coverage GLOBAL_IDs" )
+            std::vector< double > covVals( std::max( nCov, 1 ) );
+            for( int f = 0; f < nBatchFields; ++f )
+            {
+                for( int i = 0; i < nCov; ++i )
+                    covVals[i] = source_from_gid( covGids[i] ) * ( 1.0 + 0.1 * f ) + 0.01 * f;
+                int nSet = nCov;
+                CHECKIERR( iMOAB_SetDoubleTagStorageOnCoverage( cplDualMapPID, batchSrcNames[f].c_str(), &nSet,
+                                                                covVals.data() ),
+                           "Cannot seed batched source field on coverage" )
+            }
+
+            int nOcnAll[3] = { 0, 0, 0 };
+            CHECKIERR( iMOAB_GetMeshInfo( cplOcnPID, nullptr, nOcnAll, nullptr, nullptr, nullptr ),
+                       "Cannot get OCN mesh info" )
+            const int nVisible = nOcnAll[2];
+            int entTypeElem    = 1;
+            int nRead          = nVisible * nBatchFields;
+            std::vector< double > perFieldVals( std::max( nRead, 1 ), 0.0 ), batchedVals( std::max( nRead, 1 ), 0.0 );
+            int filterNone = 0;
+
+            setenv( "MOAB_SPMV_BATCHED", "0", 1 );
+            CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplDualMapPID, &filterNone, "ho_scalar",
+                                                            batchSrcJoined.c_str(), batchTgtJoined.c_str() ),
+                       "Per-field multi-field apply failed" )
+            if( nRead > 0 )
+                CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, batchTgtJoined.c_str(), &nRead, &entTypeElem,
+                                                      perFieldVals.data() ),
+                           "Cannot read per-field results" )
+
+            unsetenv( "MOAB_SPMV_BATCHED" );
+            CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplDualMapPID, &filterNone, "ho_scalar",
+                                                            batchSrcJoined.c_str(), batchTgtJoined.c_str() ),
+                       "Batched multi-field apply failed" )
+            if( nRead > 0 )
+                CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, batchTgtJoined.c_str(), &nRead, &entTypeElem,
+                                                      batchedVals.data() ),
+                           "Cannot read batched results" )
+
+            long localDiff = 0;
+            for( int i = 0; i < nRead; ++i )
+                if( std::memcmp( &perFieldVals[i], &batchedVals[i], sizeof( double ) ) != 0 ) ++localDiff;
+            long globalDiff = 0;
+            MPI_Allreduce( &localDiff, &globalDiff, 1, MPI_LONG, MPI_SUM, couComm );
+            if( !rankInCouComm )
+                std::cout << ( globalDiff ? "[FAIL]" : "[PASS]" ) << " batched SpMM vs per-field SpMV, "
+                          << nBatchFields << " fields: " << globalDiff << " differing target values\n";
+            if( globalDiff )
+            {
+                MPI_Abort( MPI_COMM_WORLD, 1 );
+                return 1;
+            }
+        }
 
         // ----- Pull the projected target tags + GLOBAL_ID, write digests -----
         int nOcnElems[3] = { 0, 0, 0 };
