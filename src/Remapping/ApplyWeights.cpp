@@ -16,13 +16,36 @@
 #include "moab/Remapping/TempestOnlineMap.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <climits>
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
+
+namespace
+{
+// Rows of the CSR matrix are independent, so threading over rows never changes the per-row
+// accumulation order (bit-for-bit safe with any schedule). Threads only pay off above a work
+// threshold: in the 2026-10 spike a 173k-nnz map gained 2.6x at 4 threads while a 23k-nnz map
+// got slower. `work` is nnz times the number of fields handled in the pass.
+inline bool spmvUseThreads( long work )
+{
+#ifdef _OPENMP
+    static const long minWork = []() {
+        const char* env = std::getenv( "MOAB_SPMV_OMP_MIN_WORK" );
+        return env ? std::atol( env ) : 100000L;
+    }();
+    return work >= minWork;
+#else
+    (void)work;
+    return false;
+#endif
+}
+}  // namespace
 
 // ** Kahan Summation Algorithm for improved numerical accuracy **
 struct KahanSum
@@ -128,15 +151,22 @@ inline void deterministicSparseMatVecMulKahan( const typename moab::TempestOnlin
     }
 }
 
-// Perform a deterministic sparse matrix-vector multiplication
+// Perform a deterministic sparse matrix-vector multiplication (reference kernel).
+// Row-wise CSR traversal; within a row, nonzeros are visited in ascending column order and
+// accumulated left to right: product in one statement, add in a second.
 inline void deterministicSparseMatVecMulClean( const typename moab::TempestOnlineMap::WeightMatrix& A,
                                                const typename moab::TempestOnlineMap::WeightColVector& x,
                                                typename moab::TempestOnlineMap::WeightRowVector& result )
 {
     result.setZero();  // Ensure no uninitialized memory issues
 
-    // Iterate row-wise to enforce a fixed summation order
-    for( int row = 0; row < A.outerSize(); ++row )
+    const int nrows     = A.outerSize();
+    const bool threaded = spmvUseThreads( static_cast< long >( A.nonZeros() ) );
+    (void)threaded;
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( threaded )
+#endif
+    for( int row = 0; row < nrows; ++row )
     {
         for( typename moab::TempestOnlineMap::WeightMatrix::InnerIterator it( A, row ); it; ++it )
         {
@@ -144,6 +174,73 @@ inline void deterministicSparseMatVecMulClean( const typename moab::TempestOnlin
             result( it.row() ) += product;
         }
     }
+}
+
+// Sparse matrix times dense block, one register block of NB fields per pass over the matrix.
+//   X is field-interleaved (cols x nf): X[col*nf + f]  -> the nf values of a column are contiguous
+//   Y is field-major     (nf x rows):   Y[f*rows + row] -> each field's result is contiguous
+// For every field the operations on a row are exactly those of deterministicSparseMatVecMulClean:
+// acc starts at 0.0, then for each nonzero in ascending column order p = a * x (one statement)
+// and acc += p (a second statement). Blocking only picks which independent accumulator receives
+// the add; it never reorders a field's sequence.
+template < int NB >
+static inline void spmmRowsBlock( const typename moab::TempestOnlineMap::WeightMatrix::StorageIndex* outer,
+                                  const typename moab::TempestOnlineMap::WeightMatrix::StorageIndex* inner,
+                                  const double* vals,
+                                  const double* __restrict__ X,
+                                  double* __restrict__ Y,
+                                  const int nf,
+                                  const int f0,
+                                  const int nrows,
+                                  const bool threaded )
+{
+    typedef typename moab::TempestOnlineMap::WeightMatrix::StorageIndex Index;
+    (void)threaded;
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( threaded )
+#endif
+    for( int row = 0; row < nrows; ++row )
+    {
+        double acc[NB];
+        for( int j = 0; j < NB; ++j )
+            acc[j] = 0.0;
+        for( Index k = outer[row]; k < outer[row + 1]; ++k )
+        {
+            const double a   = vals[k];
+            const double* xk = X + static_cast< size_t >( inner[k] ) * nf + f0;
+            for( int j = 0; j < NB; ++j )
+            {
+                const double p = a * xk[j];
+                acc[j] += p;
+            }
+        }
+        for( int j = 0; j < NB; ++j )
+            Y[static_cast< size_t >( f0 + j ) * nrows + row] = acc[j];
+    }
+}
+
+// Deterministic sparse matrix times dense block: fields in blocks of 8, then 4, 2, 1.
+inline void deterministicSparseMatDenseMul( const typename moab::TempestOnlineMap::WeightMatrix& A,
+                                            const double* X,
+                                            double* Y,
+                                            const int nf )
+{
+    assert( A.isCompressed() );
+    typedef typename moab::TempestOnlineMap::WeightMatrix::StorageIndex Index;
+    const int nrows    = A.outerSize();
+    const long nnz     = static_cast< long >( A.nonZeros() );
+    const Index* outer = A.outerIndexPtr();
+    const Index* inner = A.innerIndexPtr();
+    const double* vals = A.valuePtr();
+    int f0             = 0;
+    for( ; f0 + 8 <= nf; f0 += 8 )
+        spmmRowsBlock< 8 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz * 8 ) );
+    for( ; f0 + 4 <= nf; f0 += 4 )
+        spmmRowsBlock< 4 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz * 4 ) );
+    for( ; f0 + 2 <= nf; f0 += 2 )
+        spmmRowsBlock< 2 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz * 2 ) );
+    for( ; f0 < nf; f0 += 1 )
+        spmmRowsBlock< 1 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz ) );
 }
 
 inline void deterministicSparseMatVecMulNative( const typename moab::TempestOnlineMap::WeightMatrix& A,
@@ -395,3 +492,85 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
 }
 
 
+
+
+///////////////////////////////////////////////////////////////////////////////
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( const std::vector< moab::Tag >& srcSolutionTags,
+                                                      const std::vector< moab::Tag >& tgtSolutionTags,
+                                                      double default_projection )
+{
+    const int nf = static_cast< int >( srcSolutionTags.size() );
+    if( nf == 0 ) return moab::MB_SUCCESS;
+    if( tgtSolutionTags.size() != srcSolutionTags.size() )
+        MB_SET_ERR( moab::MB_FAILURE, "Source and target tag lists must have the same length" );
+
+    // Entity ranges and per-field value counts: same rules as ApplyWeights(Tag, Tag, ...)
+    moab::Range sents, tents;
+    size_t nsrc = 0, ntgt = 0;
+    if( m_remapper->point_cloud_source )
+    {
+        sents = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
+        nsrc  = sents.size();
+    }
+    else
+    {
+        sents = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+        nsrc  = sents.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement();
+    }
+    if( m_remapper->point_cloud_target )
+    {
+        tents = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
+        ntgt  = tents.size();
+    }
+    else
+    {
+        tents = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        ntgt  = tents.size() * this->GetDestinationNDofsPerElement() * this->GetDestinationNDofsPerElement();
+    }
+
+    const size_t ncols = static_cast< size_t >( m_weightMatrix.cols() );
+    const size_t nrows = static_cast< size_t >( m_weightMatrix.rows() );
+    constexpr int NB   = 8;  // fields gathered per pass; matches the largest kernel block
+
+    // Scratch blocks are members so repeated calls do not reallocate.
+    m_spmmX.assign( ncols * nf, 0.0 );  // unmapped columns stay 0.0, as m_colVector.setZero() does
+    m_spmmY.resize( nrows * nf );
+    m_spmmScratch.resize( static_cast< size_t >( NB ) * std::max( nsrc, ntgt ) );
+
+    // Gather: read up to NB tags, then one pass writes their values contiguously into X
+    for( int f0 = 0; f0 < nf; f0 += NB )
+    {
+        const int nb = std::min( NB, nf - f0 );
+        for( int j = 0; j < nb; ++j )
+        {
+            MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTags[f0 + j], sents, &m_spmmScratch[j * nsrc] ),
+                            "Getting local tag data failed" );
+        }
+        for( size_t i = 0; i < nsrc; ++i )
+        {
+            const int c = col_dtoc_dofmap[i];
+            if( c < 0 ) continue;
+            double* xi = &m_spmmX[static_cast< size_t >( c ) * nf + f0];
+            for( int j = 0; j < nb; ++j )
+                xi[j] = m_spmmScratch[j * nsrc + i];
+        }
+    }
+
+    deterministicSparseMatDenseMul( m_weightMatrix, m_spmmX.data(), m_spmmY.data(), nf );
+
+    // Scatter: each field's result is contiguous in Y; unmapped target entries keep default_projection
+    for( int f = 0; f < nf; ++f )
+    {
+        std::fill( m_spmmScratch.begin(), m_spmmScratch.begin() + ntgt, default_projection );
+        const double* Yf = m_spmmY.data() + static_cast< size_t >( f ) * nrows;
+        for( size_t i = 0; i < ntgt; ++i )
+        {
+            const int r = row_dtoc_dofmap[i];
+            if( r >= 0 ) m_spmmScratch[i] = Yf[r];
+        }
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTags[f], tents, &m_spmmScratch[0] ),
+                        "Setting target tag data failed" );
+    }
+    return moab::MB_SUCCESS;
+}

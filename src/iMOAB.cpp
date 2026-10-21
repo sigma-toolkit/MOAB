@@ -6706,7 +6706,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
             ( caasType == moab::TempestOnlineMap::CAAS_NONE ) && !( batchedEnv && std::string( batchedEnv ) == "0" );
         if( useBatched )
         {
-            MB_CHK_ERR( weightMap->ApplyWeightsBatched( srcTagHandles, tgtTagHandles ) );
+            MB_CHK_ERR( weightMap->ApplyWeights( srcTagHandles, tgtTagHandles ) );
         }
         else
         {

@@ -593,6 +593,16 @@ class TempestOnlineMap : public OfflineMap
                                              TempestOnlineMap* loWeightMap,
                                              CAASType caasType = CAAS_LOCAL );
 
+    ///	<summary>
+    ///		Apply the weight matrix onto N source tags at once (sparse matrix times dense block)
+    ///     and write N target tags. Each field's result is bit-for-bit identical to a call of
+    ///     ApplyWeights(srcTag, tgtTag) because the per-row accumulation order (ascending column,
+    ///     multiply then add) is unchanged. Forward application only (no transpose), no CAAS.
+    ///	</summary>
+    moab::ErrorCode ApplyWeights( const std::vector< moab::Tag >& srcSolutionTags,
+                                  const std::vector< moab::Tag >& tgtSolutionTags,
+                                  double default_projection = 0.0 );
+
     typedef double ( *sample_function )( double, double );
 
     /// <summary>
@@ -719,6 +729,8 @@ class TempestOnlineMap : public OfflineMap
     WeightMatrix m_weightMatrix;
     WeightRowVector m_rowVector;
     WeightColVector m_colVector;
+    // Scratch blocks for the batched (sparse times dense) application; sized on first use
+    std::vector< double > m_spmmX, m_spmmY, m_spmmScratch;
 
 #endif
 
