@@ -29,19 +29,19 @@
 namespace
 {
 // Rows of the CSR matrix are independent, so threading over rows never changes the per-row
-// accumulation order (bit-for-bit safe with any schedule). Threads only pay off above a work
-// threshold: in the 2026-10 spike a 173k-nnz map gained 2.6x at 4 threads while a 23k-nnz map
-// got slower. `work` is nnz times the number of fields handled in the pass.
-inline bool spmvUseThreads( long work )
+// accumulation order (bit-for-bit safe with any schedule). Threads only pay off above a size
+// threshold: a 173k-nnz map gained 1.7-2.6x at 4 threads while a 23k-nnz map got slower in
+// both the per-field and the field-blocked kernels. `nnz` is the nonzeros traversed per pass.
+inline bool spmvUseThreads( long nnz )
 {
 #ifdef _OPENMP
     static const long minWork = []() {
-        const char* env = std::getenv( "MOAB_SPMV_OMP_MIN_WORK" );
+        const char* env = std::getenv( "MOAB_SPMV_OMP_MIN_NNZ" );
         return env ? std::atol( env ) : 100000L;
     }();
-    return work >= minWork;
+    return nnz >= minWork;
 #else
-    (void)work;
+    (void)nnz;
     return false;
 #endif
 }
@@ -234,11 +234,11 @@ inline void deterministicSparseMatDenseMul( const typename moab::TempestOnlineMa
     const double* vals = A.valuePtr();
     int f0             = 0;
     for( ; f0 + 8 <= nf; f0 += 8 )
-        spmmRowsBlock< 8 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz * 8 ) );
+        spmmRowsBlock< 8 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz ) );
     for( ; f0 + 4 <= nf; f0 += 4 )
-        spmmRowsBlock< 4 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz * 4 ) );
+        spmmRowsBlock< 4 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz ) );
     for( ; f0 + 2 <= nf; f0 += 2 )
-        spmmRowsBlock< 2 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz * 2 ) );
+        spmmRowsBlock< 2 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz ) );
     for( ; f0 < nf; f0 += 1 )
         spmmRowsBlock< 1 >( outer, inner, vals, X, Y, nf, f0, nrows, spmvUseThreads( nnz ) );
 }
