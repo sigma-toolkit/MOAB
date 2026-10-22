@@ -24,7 +24,9 @@
  *      gather to rank 0, sort by global ID, and write a deterministic
  *      digest file per kernel:
  *           spmv_bfb_digest_<kernel>_<size>.txt
- *      (kernel ∈ {lo, hi, dual}; size = MPI rank count).
+ *      (kernel ∈ {lo, hi, dual, batch0, batch11}; size = MPI rank count;
+ *      batch0/batch11 are the first and last of the 12 batched fields, i.e.
+ *      the 8-wide and the 4-wide tail block of the SpMM kernel).
  *
  * Verification: rerun under different rank counts (e.g. 1, 2, 4, 8) and
  * diff the per-kernel digest files. They must be byte-identical.
@@ -184,8 +186,11 @@ int main( int argc, char* argv[] )
     int startG1 = 0, endG1 = numProcesses - 1;
     int startG2 = 0, endG2 = numProcesses - 1;
     int startG4 = 0, endG4 = numProcesses - 1;
+    int applyIterations = 1;  // repeats of each 12-field apply, for the [TIME] report
 
     ProgOptions opts;
+    opts.addOpt< int >( "apply_iterations,n", "repeat each 12-field apply this many times and report the average time",
+                        &applyIterations );
     opts.addOpt< std::string >( "atmosphere,t", "ATM mesh filename (source)", &atmFilename );
     opts.addOpt< std::string >( "ocean,m", "OCN mesh filename (target)", &ocnFilename );
     opts.addOpt< std::string >( "lo_map_file,l", "Low-order map file (nc); if set, load from disk", &loMapFile );
@@ -563,19 +568,35 @@ int main( int argc, char* argv[] )
             std::vector< double > perFieldVals( std::max( nRead, 1 ), 0.0 ), batchedVals( std::max( nRead, 1 ), 0.0 );
             int filterNone = 0;
 
+            const int nIter = std::max( applyIterations, 1 );
             setenv( "MOAB_SPMV_BATCHED", "0", 1 );
-            CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplDualMapPID, &filterNone, "ho_scalar",
-                                                            batchSrcJoined.c_str(), batchTgtJoined.c_str() ),
-                       "Per-field multi-field apply failed" )
+            MPI_Barrier( couComm );
+            double tPerField = MPI_Wtime();
+            for( int it = 0; it < nIter; ++it )
+                CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplDualMapPID, &filterNone, "ho_scalar",
+                                                                batchSrcJoined.c_str(), batchTgtJoined.c_str() ),
+                           "Per-field multi-field apply failed" )
+            tPerField = ( MPI_Wtime() - tPerField ) / nIter;
             if( nRead > 0 )
                 CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, batchTgtJoined.c_str(), &nRead, &entTypeElem,
                                                       perFieldVals.data() ),
                            "Cannot read per-field results" )
 
             unsetenv( "MOAB_SPMV_BATCHED" );
-            CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplDualMapPID, &filterNone, "ho_scalar",
-                                                            batchSrcJoined.c_str(), batchTgtJoined.c_str() ),
-                       "Batched multi-field apply failed" )
+            MPI_Barrier( couComm );
+            double tBatched = MPI_Wtime();
+            for( int it = 0; it < nIter; ++it )
+                CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplDualMapPID, &filterNone, "ho_scalar",
+                                                                batchSrcJoined.c_str(), batchTgtJoined.c_str() ),
+                           "Batched multi-field apply failed" )
+            tBatched = ( MPI_Wtime() - tBatched ) / nIter;
+            double tLocal[2] = { tPerField, tBatched }, tMax[2] = { 0.0, 0.0 };
+            MPI_Allreduce( tLocal, tMax, 2, MPI_DOUBLE, MPI_MAX, couComm );
+            if( !rankInCouComm )
+                std::cout << std::fixed << std::setprecision( 1 ) << "[TIME] 12-field apply, " << nIter
+                          << " iterations, max over ranks: per_field=" << tMax[0] * 1e6
+                          << " us batched=" << tMax[1] * 1e6 << " us speedup=" << std::setprecision( 2 )
+                          << ( tMax[1] > 0 ? tMax[0] / tMax[1] : 0.0 ) << "x\n";
             if( nRead > 0 )
                 CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, batchTgtJoined.c_str(), &nRead, &entTypeElem,
                                                       batchedVals.data() ),
@@ -613,6 +634,7 @@ int main( int argc, char* argv[] )
         std::vector< double > hiVals( nOwned, 0.0 );
         std::vector< double > dualVals( nOwned, 0.0 );
         std::vector< double > loVals( nOwned, 0.0 );
+        std::vector< double > batch0Vals( nOwned, 0.0 ), batch11Vals( nOwned, 0.0 );
         if( nOwned > 0 )
         {
             int nQuery = nOwned;
@@ -624,6 +646,11 @@ int main( int argc, char* argv[] )
                        "Cannot get dual-map values" )
             CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, tgtFieldLo, &nQuery, &entType, loVals.data() ),
                        "Cannot get lo-order values" )
+            CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, "SpmvBfbBatchTgt0", &nQuery, &entType, batch0Vals.data() ),
+                       "Cannot get batched field 0 values" )
+            CHECKIERR( iMOAB_GetDoubleTagStorage( cplOcnPID, "SpmvBfbBatchTgt11", &nQuery, &entType,
+                                                  batch11Vals.data() ),
+                       "Cannot get batched field 11 values" )
         }
 
         std::ostringstream szTag;
@@ -635,7 +662,11 @@ int main( int argc, char* argv[] )
                                                     digestPrefix + "_hi"   + szTag.str() );
         const int rcDual = gather_and_write_digest( couComm, rankInCouComm, tgtGids, dualVals,
                                                     digestPrefix + "_dual" + szTag.str() );
-        if( rcLo || rcHi || rcDual )
+        const int rcB0   = gather_and_write_digest( couComm, rankInCouComm, tgtGids, batch0Vals,
+                                                    digestPrefix + "_batch0" + szTag.str() );
+        const int rcB11  = gather_and_write_digest( couComm, rankInCouComm, tgtGids, batch11Vals,
+                                                    digestPrefix + "_batch11" + szTag.str() );
+        if( rcLo || rcHi || rcDual || rcB0 || rcB11 )
         {
             std::cerr << "ERROR: failed writing one of the digest files\n";
             MPI_Abort( MPI_COMM_WORLD, 1 );
