@@ -27,6 +27,10 @@
 #include "moab/AdaptiveKDTree.hpp"
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/GllRowAssembler.hpp"
+#include "moab/Remapping/SharedDofDirectory.hpp"
+#include <string>
+#include <map>
 #include "moab/TupleList.hpp"
 #include "moab/MeshTopoUtil.hpp"
 
@@ -120,6 +124,34 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapNN_MOAB( bool use_GID_matchin
 
 void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 {
+    // First order is a special case in the native kernel (LinearRemapFVtoFV_np1): the weight of
+    // a piece is its area over the target area, added directly, with no fit array, no quadrature
+    // and no constraint. Going through the general path instead gives the same weights to
+    // roundoff but not bitwise; to match native maps exactly, take the same shortcut.
+    if( nOrder == 1 )
+    {
+        if( m_meshInputCov->faces.size() > 0 && m_meshInputCov->revnodearray.size() == 0 )
+            _EXCEPTIONT( "ReverseNodeArray has not been calculated for m_meshInputCov" );
+        SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+        size_t ixOverlap                = 0;
+        for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
+        {
+            size_t ixOverlapEnd = ixOverlap;
+            for( ; ixOverlapEnd < m_meshOverlap->faces.size(); ixOverlapEnd++ )
+                if( m_meshOverlap->vecSourceFaceIx[ixOverlapEnd] != (int)ixFirst ) break;
+            for( size_t j = ixOverlap; j < ixOverlapEnd; j++ )
+            {
+                const int ixFirstFace  = m_meshOverlap->vecSourceFaceIx[j];
+                const int ixSecondFace = m_meshOverlap->vecTargetFaceIx[j];
+                if( ixSecondFace < 0 ) continue;  // ghost target: owned by another rank
+                smatMap( ixSecondFace, ixFirstFace ) +=
+                    m_meshOverlap->vecFaceArea[j] / m_meshOutput->vecFaceArea[ixSecondFace];
+            }
+            ixOverlap = ixOverlapEnd;
+        }
+        return;
+    }
+
     // Order of triangular quadrature rule
     const int TriQuadRuleOrder = 4;
 
@@ -198,6 +230,40 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
         AdjacentFaceVector vecAdjFaces;
 
         GetAdjacentFaceVectorByEdge( *m_meshInputCov, ixFirst, nRequiredFaceSetSize, vecAdjFaces );
+
+        // BfB diagnostics: the reconstruction stencil of every source cell, as
+        //     <source GLOBAL_ID> <n> <adjacent GLOBAL_ID>:<distance> ...
+        // in the order the fit uses them. GetAdjacentFaceVectorByEdge grows the set ring by
+        // ring and stops as soon as it holds nRequiredFaceSetSize faces, so a cell whose ring
+        // is incomplete -- which is what the coverage boundary produces, the edgemap returning
+        // InvalidFace there -- gets a different stencil, not merely a different order. Compare
+        // a serial dump against the union of the per-rank dumps to see which it is.
+        if( const char* stencilfile = getenv( "MBTEMPEST_DUMP_STENCIL" ) )
+        {
+            static std::map< const Mesh*, std::vector< int > > covGIDCache;
+            auto itc = covGIDCache.find( m_meshInputCov );
+            if( itc == covGIDCache.end() )
+            {
+                const std::vector< EntityHandle >& covH =
+                    m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+                std::vector< int > gids( covH.size(), -1 );
+                if( covH.size() )
+                    m_interface->tag_get_data( m_interface->globalId_tag(), covH.data(), covH.size(), gids.data() );
+                itc = covGIDCache.emplace( m_meshInputCov, std::move( gids ) ).first;
+            }
+            const std::vector< int >& covGID = itc->second;
+            auto gid_of                      = [&covGID]( int lid ) {
+                return ( lid >= 0 && (size_t)lid < covGID.size() ? covGID[lid] : -1 );
+            };
+            static std::map< std::string, std::ofstream > streams;
+            const std::string key = std::string( stencilfile ) + "." + std::to_string( rank );
+            auto its              = streams.find( key );
+            if( its == streams.end() ) its = streams.emplace( key, std::ofstream( key ) ).first;
+            its->second << gid_of( ixFirst ) << " " << vecAdjFaces.size();
+            for( size_t k = 0; k < vecAdjFaces.size(); k++ )
+                its->second << " " << gid_of( vecAdjFaces[k].first ) << ":" << vecAdjFaces[k].second;
+            its->second << "\n";
+        }
 
         // Number of adjacent Faces
         int nAdjFaces = vecAdjFaces.size();
@@ -280,24 +346,49 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 
 void moab::TempestOnlineMap::PrintMapStatistics()
 {
-    int nrows = m_weightMatrix.rows();      // Number of rows
-    int ncols = m_weightMatrix.cols();      // Number of columns
-    int NNZ   = m_weightMatrix.nonZeros();  // Number of non zero values
+    int nrows = m_weightMatrix.rows();  // Number of rows
+    int ncols = m_weightMatrix.cols();  // Number of columns
 #ifdef MOAB_HAVE_MPI
+    // A CGLL/DGLL row-assembly step (EmitAssembledGllRows) delivers each shared target row, in
+    // full, to every rank that shares that row's global DoF, and the covering source set
+    // replicates columns near partition boundaries. The raw local matrix size (nrows/ncols/NNZ)
+    // therefore counts a replicated row (and its entries) once per rank that holds it, and the
+    // naive sum below would grow with the amount of sharing -- i.e. with rank count -- even
+    // though the underlying map (the one written to file and checked bit-for-bit by mbcmpmaps)
+    // does not change. Deduplicate the same way the file writer does: NNZ and Rows use the
+    // single-writer-per-row rule (IsRowEmitted / NumEmittedNonZeros); Cols is deduplicated by
+    // global DoF id so it reports the true source DoF count instead of the local coverage size.
+    int nEmittedRows = 0;
+    for( int r = 0; r < nrows; ++r )
+        if( IsRowEmitted( r ) ) ++nEmittedRows;
+    const int nEmittedNNZ = this->NumEmittedNonZeros();
+
+    int nOwnedCols = ncols;
+    if( m_pcomm && m_pcomm->size() > 1 )
+    {
+        std::vector< int > colGid;
+        colGid.reserve( ncols );
+        for( int c = 0; c < ncols; ++c )
+            if( col_gdofmap[c] != UINT_MAX ) colGid.push_back( (int)col_gdofmap[c] );
+        SharedDofDirectory colDir;
+        MB_CHK_ERR_CONT( colDir.build( colGid, m_pcomm ) );
+        nOwnedCols = (int)colDir.num_owned();
+    }
+
     // find out min/max for NNZ, ncols, nrows
     // should work on std c++ 11
-    int arr3[6] = { NNZ, nrows, ncols, -NNZ, -nrows, -ncols };
-    int rarr3[6] = {0, 0, 0, 0, 0, 0};
+    int arr3[6]  = { nEmittedNNZ, nEmittedRows, nOwnedCols, -nEmittedNNZ, -nEmittedRows, -nOwnedCols };
+    int rarr3[6] = { 0, 0, 0, 0, 0, 0 };
     MPI_Reduce( arr3, rarr3, 6, MPI_INT, MPI_MIN, 0, m_pcomm->comm() );
 
-    int total[3] = {0, 0, 0};
+    int total[3] = { 0, 0, 0 };
     MPI_Reduce( arr3, total, 3, MPI_INT, MPI_SUM, 0, m_pcomm->comm() );
     if( !rank )
         std::cout << "-> Rows (min/max/sum): (" << rarr3[1] << " / " << -rarr3[4] << " / " << total[1] << "), "
                   << " Cols (min/max/sum): (" << rarr3[2] << " / " << -rarr3[5] << " / " << total[2] << "), "
                   << " NNZ (min/max/sum): (" << rarr3[0] << " / " << -rarr3[3] << " / " << total[0] << ")\n";
 #else
-    std::cout << "-> Rows: " << nrows << ", Cols: " << ncols << ", NNZ: " << NNZ << "\n";
+    std::cout << "-> Rows: " << nrows << ", Cols: " << ncols << ", NNZ: " << m_weightMatrix.nonZeros() << "\n";
 #endif
 }
 
@@ -310,7 +401,8 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
 #endif
 
     /* Should the columns be the global size of the matrix ? */
-    m_weightMatrix.resize( m_nTotDofs_Dest, m_nTotDofs_SrcCov );
+    // columns past the coverage are source DoFs appended by the cross-rank row assembly
+    m_weightMatrix.resize( m_nTotDofs_Dest, m_nTotDofs_SrcCov + m_nColsAppended );
     m_rowVector.resize( m_weightMatrix.rows() );
     m_colVector.resize( m_weightMatrix.cols() );
 
@@ -334,10 +426,16 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
     tripletList.reserve( locvals );
     for( size_t iv = 0; iv < locvals; iv++ )
     {
+        // setFromTriplets does not check bounds in a release build; an index outside the
+        // matrix is silent memory corruption, so refuse it here instead
+        if( lrows[iv] < 0 || lrows[iv] >= m_weightMatrix.rows() || lcols[iv] < 0 || lcols[iv] >= m_weightMatrix.cols() )
+            _EXCEPTION4( "weight (%i, %i) lies outside the %i x %i local matrix", lrows[iv], lcols[iv],
+                         (int)m_weightMatrix.rows(), (int)m_weightMatrix.cols() );
         tripletList.push_back( Triplet( lrows[iv], lcols[iv], lvals[iv] ) );
     }
     m_weightMatrix.setFromTriplets( tripletList.begin(), tripletList.end() );
     m_weightMatrix.makeCompressed();
+    this->InvalidateApplyPlan();
 
 #ifdef VERBOSE
     std::stringstream sstr;
@@ -398,10 +496,9 @@ double moab::TempestOnlineMap::QLTLimiter( int caasIteration,
     constexpr bool useMOABAdjacencies = true;
 #ifdef USE_ComputeAdjacencyRelations
     if( useMOABAdjacencies )
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, m_remapper->m_target_entities,
-                                   useMOABAdjacencies );
+        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies );
     else
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, m_remapper->m_target_entities, useMOABAdjacencies,
+        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies,
                                    this->m_remapper->m_target );
 #else
     moab::MeshTopoUtil mtu( m_interface );
@@ -428,14 +525,13 @@ double moab::TempestOnlineMap::QLTLimiter( int caasIteration,
             if( useMOABAdjacencies )
             {
                 moab::Range ents;
-                // ents.insert( m_remapper->m_target_entities.index( m_remapper->m_target_entities[index] ) );
-                ents.insert( m_remapper->m_target_entities[index] );
+                ents.insert( m_remapper->m_target_ordered.handles[index] );
                 moab::Range adjEnts;
                 moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
                 for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
                 {
                     // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = m_remapper->m_target_entities.index( *it );
+                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::TargetMesh, *it );
                     // printf("rank: %d, Element %lu, entity: %lu, adjIndex %d\n", rank, index, *it, adjIndex);
                     if( adjIndex >= 0 ) vecAdjTargetFaces[index].insert( adjIndex );
                 }
@@ -664,14 +760,13 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
         if( useMOABAdjacencies )
         {
             moab::ErrorCode rval =
-                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, m_remapper->m_covering_source_entities,
-                                           useMOABAdjacencies );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
+                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, Remapper::CoveringMesh, useMOABAdjacencies );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
         }
         else
         {
             moab::ErrorCode rval =
-                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, m_remapper->m_covering_source_entities,
-                                           useMOABAdjacencies, m_meshInputCov );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
+                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, Remapper::CoveringMesh, useMOABAdjacencies,
+                                           m_meshInputCov );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
         }
     }
 #else
@@ -702,12 +797,12 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
             if( useMOABAdjacencies )
             {
                 moab::Range ents;
-                ents.insert( m_remapper->m_covering_source_entities[ixS] );
+                ents.insert( m_remapper->m_covering_source_ordered.handles[ixS] );
                 moab::Range adjEnts;
                 moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
                 for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
                 {
-                    int adjIndex = m_remapper->m_covering_source_entities.index( *it );
+                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::CoveringMesh, *it );
                     if( adjIndex >= 0 ) vecSourceOvTarget[ixT].insert( adjIndex );
                 }
             }
@@ -939,11 +1034,6 @@ void moab::TempestOnlineMap::LinearRemapSE4_Tempest_MOAB( const DataArray3D< int
     // nodes array will be set for each triangle;
     // these triangles are not part of the mesh structure, they are just temporary during
     //   aforementioned decomposition.
-    Face faceTri( 3 );
-    NodeVector nodes( 3 );
-    faceTri.SetNode( 0, 0 );
-    faceTri.SetNode( 1, 1 );
-    faceTri.SetNode( 2, 2 );
 
     // Loop over all input Faces
     for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
@@ -1026,22 +1116,19 @@ void moab::TempestOnlineMap::LinearRemapSE4_Tempest_MOAB( const DataArray3D< int
             {
                 if( nbEdges == 3 )  // will come here only once, nOverlapTriangles == 1 in this case
                 {
-                    node0         = nodesOverlap[faceOverlap[0]];
-                    node1         = nodesOverlap[faceOverlap[1]];
-                    node2         = nodesOverlap[faceOverlap[2]];
-                    dTriangleArea = CalculateFaceArea( faceOverlap, nodesOverlap );
+                    node0 = nodesOverlap[faceOverlap[0]];
+                    node1 = nodesOverlap[faceOverlap[1]];
+                    node2 = nodesOverlap[faceOverlap[2]];
                 }
                 else  // decompose polygon in triangles around the center
                 {
-                    node0         = center;
-                    node1         = nodesOverlap[faceOverlap[k]];
-                    int k1        = ( k + 1 ) % nbEdges;
-                    node2         = nodesOverlap[faceOverlap[k1]];
-                    nodes[0]      = center;
-                    nodes[1]      = node1;
-                    nodes[2]      = node2;
-                    dTriangleArea = CalculateFaceArea( faceTri, nodes );
+                    node0  = center;
+                    node1  = nodesOverlap[faceOverlap[k]];
+                    int k1 = ( k + 1 ) % nbEdges;
+                    node2  = nodesOverlap[faceOverlap[k1]];
                 }
+                // the same function, on the same three nodes, as the native kernel
+                dTriangleArea = CalculateTriangleAreaQuadratureMethod( node0, node1, node2 );
                 // Coordinates of quadrature Node
                 for( int l = 0; l < TriQuadraturePoints; l++ )
                 {
@@ -1287,6 +1374,382 @@ void moab::TempestOnlineMap::LinearRemapSE4_Tempest_MOAB( const DataArray3D< int
 
 ///////////////////////////////////////////////////////////////////////////////
 
+extern "C" {
+/// General matrix solver from LAPACK, as TempestRemap's LinearRemapFV.cpp declares it.
+int dgesv_( int* n, int* nrhs, double* a, int* lda, int* ipiv, double* b, int* ldb, int* info );
+}
+
+/* Finite-volume source to GLL (CGLL or DGLL) target.
+ *
+ * A port of TempestRemap's LinearRemapFVtoGLL with two changes that the parallel case needs
+ * and the serial case does not notice:
+ *
+ *   1. The integrals of the overlap pieces whose target lives on another rank ("ghost pieces")
+ *      are obtained from that rank (ExchangeGhostPiecePayload) after the per-target-element
+ *      correction, so the per-source-cell constraint below sums over ALL pieces of the cell as
+ *      it does in serial. Without this every source cell straddling a partition boundary gets a
+ *      different least-squares fit on every rank that holds it.
+ *   2. For a continuous target the rows are assembled across ranks (GllRowAssembler) and only
+ *      the owner of a node emits its row. Serial takes the same path with nothing to exchange.
+ *
+ * Everything else -- quadrature, the sampling of the target basis, the constraint, the fit and
+ * the composition -- is TempestRemap's, line for line.
+ */
+void moab::TempestOnlineMap::LinearRemapFVtoGLL_MOAB( const DataArray3D< int >& dataGLLNodes,
+                                                      const DataArray3D< double >& dataGLLJacobian,
+                                                      const DataArray1D< double >& dataGLLNodalArea,
+                                                      int nOrder,
+                                                      int nMonotoneType,
+                                                      bool fContinuous,
+                                                      bool fNoConservation )
+{
+    const Mesh& meshInput   = *m_meshInputCov;
+    const Mesh& meshOutput  = *m_meshOutput;
+    const Mesh& meshOverlap = *m_meshOverlap;
+
+    const int TriQuadRuleOrder = 8;
+    if( meshInput.revnodearray.size() == 0 ) _EXCEPTIONT( "ReverseNodeArray has not been calculated for meshInput" );
+    if( meshInput.edgemap.size() == 0 ) _EXCEPTIONT( "EdgeMap has not been calculated for meshInput" );
+
+    TriangularQuadratureRule triquadrule( TriQuadRuleOrder );
+    const DataArray2D< double >& dG = triquadrule.GetG();
+    const DataArray1D< double >& dW = triquadrule.GetW();
+
+    SparseMatrix< double >& smatMap = this->GetSparseMatrix();
+
+    const int nFitWeightsExponent = nOrder + 2;
+    const int nP                  = dataGLLNodes.GetRows();
+    DataArray2D< double > dSampleCoeff( nP, nP );
+#ifdef RECTANGULAR_TRUNCATION
+    const int nCoefficients = nOrder * nOrder;
+#endif
+#ifdef TRIANGULAR_TRUNCATION
+    const int nCoefficients = nOrder * ( nOrder + 1 ) / 2;
+#endif
+    const int nRequiredFaceSetSize = nCoefficients;
+
+    moab::DebugOutput dbgprint( std::cout, this->rank, 0 );
+    if( is_root )
+    {
+        dbgprint.printf( 0, "Finite Volume to Finite Element Projection\n" );
+        dbgprint.printf( 0, "Triangular quadrature rule order %i\n", TriQuadRuleOrder );
+        dbgprint.printf( 0, "Number of coefficients: %i\n", nCoefficients );
+        dbgprint.printf( 0, "Required adjacency set size: %i\n", nRequiredFaceSetSize );
+        dbgprint.printf( 0, "Fit weights exponent: %i\n", nFitWeightsExponent );
+    }
+
+    const size_t nOverlapTotal = meshOverlap.faces.size();
+    DataArray3D< double > dGlobalIntArray( nCoefficients, nOverlapTotal, nP * nP );
+
+    // Overlap pieces per source cell (source-major overlap order)
+    DataArray1D< int > nAllOverlapFaces( meshInput.faces.size() );
+    size_t ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        size_t ixOverlapTemp = ixOverlap;
+        for( ; ixOverlapTemp < nOverlapTotal; ixOverlapTemp++ )
+        {
+            if( meshOverlap.vecSourceFaceIx[ixOverlapTemp] != (int)ixFirst ) break;
+            nAllOverlapFaces[ixFirst]++;
+        }
+        ixOverlap += nAllOverlapFaces[ixFirst];
+    }
+
+    // Pass 1: integrate the target basis times the source monomials over every local piece
+    ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        const Face& faceFirst = meshInput.faces[ixFirst];
+        const Node nodeRef    = GetFaceCentroid( faceFirst, meshInput.nodes );
+        const Node nodeA1     = meshInput.nodes[faceFirst[1]] - nodeRef;
+        const Node nodeA2     = meshInput.nodes[faceFirst[2]] - nodeRef;
+        const Node nodeC      = CrossProduct( nodeA1, nodeA2 );
+
+        DataArray2D< double > dFit( 3, 3 );
+        dFit( 0, 0 ) = nodeA1.x; dFit( 0, 1 ) = nodeA1.y; dFit( 0, 2 ) = nodeA1.z;
+        dFit( 1, 0 ) = nodeA2.x; dFit( 1, 1 ) = nodeA2.y; dFit( 1, 2 ) = nodeA2.z;
+        dFit( 2, 0 ) = nodeC.x;  dFit( 2, 1 ) = nodeC.y;  dFit( 2, 2 ) = nodeC.z;
+
+        const int nOverlapFaces = nAllOverlapFaces[ixFirst];
+        if( nOverlapFaces == 0 ) continue;
+
+        for( int i = 0; i < nOverlapFaces; i++ )
+        {
+            const Face& faceOverlap        = meshOverlap.faces[ixOverlap + i];
+            const NodeVector& nodesOverlap = meshOverlap.nodes;
+            const int ixSecond             = meshOverlap.vecTargetFaceIx[ixOverlap + i];
+            if( ixSecond < 0 ) continue;  // ghost piece: its target's owner integrates it
+            const NodeVector& nodesSecond = meshOutput.nodes;
+            const Face& faceSecond        = meshOutput.faces[ixSecond];
+
+            const int nbEdges     = faceOverlap.edges.size();
+            int nOverlapTriangles = 1;
+            Node nodeCenter;
+            if( nbEdges > 3 )
+            {
+                nOverlapTriangles = nbEdges;
+                for( int k = 0; k < nbEdges; k++ ) nodeCenter = nodeCenter + nodesOverlap[faceOverlap[k]];
+                nodeCenter = nodeCenter / nbEdges;
+                const double dMagni =
+                    sqrt( nodeCenter.x * nodeCenter.x + nodeCenter.y * nodeCenter.y + nodeCenter.z * nodeCenter.z );
+                nodeCenter = nodeCenter / dMagni;
+            }
+
+            Node node0, node1, node2;
+            for( int j = 0; j < nOverlapTriangles; j++ )
+            {
+                if( nbEdges == 3 )
+                {
+                    node0 = nodesOverlap[faceOverlap[0]];
+                    node1 = nodesOverlap[faceOverlap[1]];
+                    node2 = nodesOverlap[faceOverlap[2]];
+                }
+                else
+                {
+                    node0 = nodeCenter;
+                    node1 = nodesOverlap[faceOverlap[j]];
+                    node2 = nodesOverlap[faceOverlap[( j + 1 ) % nbEdges]];
+                }
+                const double dTriArea = CalculateTriangleAreaQuadratureMethod( node0, node1, node2 );
+
+                for( int k = 0; k < triquadrule.GetPoints(); k++ )
+                {
+                    double dX[3];
+                    dX[0] = dG( k, 0 ) * node0.x + dG( k, 1 ) * node1.x + dG( k, 2 ) * node2.x;
+                    dX[1] = dG( k, 0 ) * node0.y + dG( k, 1 ) * node1.y + dG( k, 2 ) * node2.y;
+                    dX[2] = dG( k, 0 ) * node0.z + dG( k, 1 ) * node1.z + dG( k, 2 ) * node2.z;
+                    const double dMag = sqrt( dX[0] * dX[0] + dX[1] * dX[1] + dX[2] * dX[2] );
+                    dX[0] /= dMag;
+                    dX[1] /= dMag;
+                    dX[2] /= dMag;
+                    const Node nodeQuadrature( dX[0], dX[1], dX[2] );
+                    dX[0] -= nodeRef.x;
+                    dX[1] -= nodeRef.y;
+                    dX[2] -= nodeRef.z;
+
+                    int n = 3, nrhs = 1, lda = 3, ldb = 3, info;
+                    int ipiv[3];
+                    DataArray2D< double > dFitTemp;
+                    dFitTemp = dFit;
+                    dgesv_( &n, &nrhs, &( dFitTemp( 0, 0 ) ), &lda, ipiv, dX, &ldb, &info );
+
+                    double dAlpha, dBeta;
+                    ApplyInverseMap( faceSecond, nodesSecond, nodeQuadrature, dAlpha, dBeta );
+                    SampleGLLFiniteElement( nMonotoneType, nP, dAlpha, dBeta, dSampleCoeff );
+
+                    int ixs = 0;
+                    for( int s = 0; s < nP; s++ )
+                    {
+                        for( int t = 0; t < nP; t++ )
+                        {
+                            int ixp = 0;
+#ifdef RECTANGULAR_TRUNCATION
+                            for( int p = 0; p < nOrder; p++ )
+                            {
+                                for( int q = 0; q < nOrder; q++ )
+                                {
+#endif
+#ifdef TRIANGULAR_TRUNCATION
+                            for( int p = 0; p < nOrder; p++ )
+                            {
+                                for( int q = 0; q < nOrder - p; q++ )
+                                {
+#endif
+                                    dGlobalIntArray( ixp, ixOverlap + i, ixs ) += dSampleCoeff( s, t ) *
+                                                                                   IPow( dX[0], p ) * IPow( dX[1], q ) *
+                                                                                   dW[k] * dTriArea /
+                                                                                   dataGLLJacobian( s, t, ixSecond );
+                                    ixp++;
+                                }
+                            }
+                            ixs++;
+                        }
+                    }
+                }
+            }
+        }
+        ixOverlap += nOverlapFaces;
+    }
+
+    // Per-target-element consistency / conservation correction of the zeroth-order integrals.
+    // Every piece of a local target element is local, so no exchange is needed here.
+    std::vector< std::vector< int > > vecReverseFaceIx( meshOutput.faces.size() );
+    for( size_t i = 0; i < nOverlapTotal; i++ )
+    {
+        const int ixSecond = meshOverlap.vecTargetFaceIx[i];
+        if( ixSecond < 0 ) continue;
+        vecReverseFaceIx[ixSecond].push_back( (int)i );
+    }
+    for( size_t ixSecond = 0; ixSecond < meshOutput.faces.size(); ixSecond++ )
+    {
+        const size_t nPieces = vecReverseFaceIx[ixSecond].size();
+        if( nPieces == 0 ) continue;
+        DataArray2D< double > dCoeff( nP * nP, nPieces );
+        for( size_t i = 0; i < nPieces; i++ )
+        {
+            const int ix = vecReverseFaceIx[ixSecond][i];
+            for( int s = 0; s < nP * nP; s++ ) dCoeff[s][i] = dGlobalIntArray( 0, ix, s );
+        }
+        DataArray1D< double > vecTargetArea( nP * nP );
+        for( int s = 0; s < nP * nP; s++ ) vecTargetArea[s] = dataGLLJacobian( s / nP, s % nP, ixSecond );
+        DataArray1D< double > vecSourceArea( nPieces );
+        for( size_t i = 0; i < nPieces; i++ ) vecSourceArea[i] = meshOverlap.vecFaceArea[vecReverseFaceIx[ixSecond][i]];
+        if( !fNoConservation )
+            ForceIntArrayConsistencyConservation( vecSourceArea, vecTargetArea, dCoeff, ( nMonotoneType != 0 ) );
+        for( size_t i = 0; i < nPieces; i++ )
+        {
+            const int ix = vecReverseFaceIx[ixSecond][i];
+            for( int s = 0; s < nP * nP; s++ ) dGlobalIntArray( 0, ix, s ) = dCoeff( s, i );
+        }
+    }
+
+    // The Jacobian of the target element behind each piece, needed by the constraint below for
+    // ghost pieces too; filled from the exchange for those.
+    DataArray2D< double > dPieceJacobian( nOverlapTotal, nP * nP );
+    for( size_t i = 0; i < nOverlapTotal; i++ )
+    {
+        const int ixSecond = meshOverlap.vecTargetFaceIx[i];
+        if( ixSecond < 0 ) continue;
+        for( int s = 0; s < nP * nP; s++ ) dPieceJacobian[i][s] = dataGLLJacobian( s / nP, s % nP, ixSecond );
+    }
+
+    // Ghost pieces: corrected integrals and target Jacobian from the target's owner
+    {
+        const int L = ( nCoefficients + 1 ) * nP * nP;
+        std::vector< double > payload( nOverlapTotal * (size_t)L, 0.0 );
+        for( size_t i = 0; i < nOverlapTotal; i++ )
+        {
+            if( meshOverlap.vecTargetFaceIx[i] < 0 ) continue;
+            double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nCoefficients; ixp++ )
+                for( int s = 0; s < nP * nP; s++ ) *r++ = dGlobalIntArray( ixp, i, s );
+            for( int s = 0; s < nP * nP; s++ ) *r++ = dPieceJacobian[i][s];
+        }
+        if( MB_SUCCESS != this->ExchangeGhostPiecePayload( L, payload ) )
+            _EXCEPTIONT( "exchange of ghost overlap piece integrals failed" );
+        for( size_t i = 0; i < nOverlapTotal; i++ )
+        {
+            if( meshOverlap.vecTargetFaceIx[i] >= 0 ) continue;
+            const double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nCoefficients; ixp++ )
+                for( int s = 0; s < nP * nP; s++ ) dGlobalIntArray( ixp, i, s ) = *r++;
+            for( int s = 0; s < nP * nP; s++ ) dPieceJacobian[i][s] = *r++;
+        }
+    }
+
+    // Continuous target rows are assembled across ranks unless legacy emission was asked for
+    const bool fAssemble = fContinuous && ( m_gllAssembly == GllRowAssembly::Exchange );
+    GllRowAssembler asmb;
+    std::vector< int > tgtGid, covGid;
+    if( fAssemble )
+    {
+        const std::vector< EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+        tgtGid.resize( tgtEnts.size(), -1 );
+        if( !tgtEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), tgtEnts.data(), tgtEnts.size(),
+                                                     tgtGid.data() ) )
+            _EXCEPTIONT( "cannot read target GLOBAL_IDs" );
+        if( tgtGid.size() != meshOutput.faces.size() ) _EXCEPTIONT( "target mesh / entity list size mismatch" );
+        // the source cell of a piece orders its terms (TempestRemap walks the overlap source-major)
+        const std::vector< EntityHandle >& covEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+        covGid.resize( covEnts.size(), -1 );
+        if( !covEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), covEnts.data(), covEnts.size(),
+                                                     covGid.data() ) )
+            _EXCEPTIONT( "cannot read coverage source GLOBAL_IDs" );
+        if( covGid.size() != meshInput.faces.size() ) _EXCEPTIONT( "source mesh / entity list size mismatch" );
+    }
+
+    // Pass 2: per source cell, the constraint over all of its pieces, the fit, the composition
+    ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < meshInput.faces.size(); ixFirst++ )
+    {
+        const double dFirstArea = meshInput.vecFaceArea[ixFirst];
+        const int nOverlapFaces = nAllOverlapFaces[ixFirst];
+        if( nOverlapFaces == 0 ) continue;
+
+        DataArray1D< double > dConstraint( nCoefficients );
+        for( int p = 0; p < nCoefficients; p++ )
+            for( int i = 0; i < nOverlapFaces; i++ )
+                for( int s = 0; s < nP * nP; s++ )
+                    dConstraint[p] += dGlobalIntArray[p][ixOverlap + i][s] * dPieceJacobian[ixOverlap + i][s] / dFirstArea;
+
+        AdjacentFaceVector vecAdjFaces;
+        GetAdjacentFaceVectorByEdge( meshInput, ixFirst, nRequiredFaceSetSize, vecAdjFaces );
+        const int nAdjFaces = vecAdjFaces.size();
+        for( int x = 0; x < nAdjFaces; x++ )
+            if( vecAdjFaces[x].first == ( -1 ) )
+                _EXCEPTION1( "reconstruction stencil of source cell %i reaches outside the coverage mesh", (int)ixFirst );
+
+        DataArray2D< double > dFitArray;
+        DataArray1D< double > dFitWeights;
+        DataArray2D< double > dFitArrayPlus;
+        BuildFitArray( meshInput, triquadrule, ixFirst, vecAdjFaces, nOrder, nFitWeightsExponent, dConstraint,
+                       dFitArray, dFitWeights );
+        const bool fSuccess = InvertFitArray_Corrected( dConstraint, dFitArray, dFitWeights, dFitArrayPlus );
+
+        DataArray2D< double > dComposedArray( nAdjFaces, nOverlapFaces * nP * nP );
+        if( fSuccess )
+        {
+            for( int j = 0; j < nOverlapFaces; j++ )
+                for( int i = 0; i < nAdjFaces; i++ )
+                    for( int s = 0; s < nP * nP; s++ )
+                        for( int k = 0; k < nCoefficients; k++ )
+                            dComposedArray[i][j * nP * nP + s] += dGlobalIntArray[k][ixOverlap + j][s] * dFitArrayPlus[i][k];
+        }
+        else
+        {
+            for( int j = 0; j < nOverlapFaces; j++ )
+                for( int s = 0; s < nP * nP; s++ )
+                    dComposedArray[0][j * nP * nP + s] += dGlobalIntArray[0][ixOverlap + j][s];
+        }
+
+        for( int i = 0; i < nAdjFaces; i++ )
+        {
+            for( int j = 0; j < nOverlapFaces; j++ )
+            {
+                const int ixFirstFace  = vecAdjFaces[i].first;
+                const int ixSecondFace = meshOverlap.vecTargetFaceIx[ixOverlap + j];
+                if( ixSecondFace < 0 ) continue;  // its owner emits the rows of that element
+                for( int s = 0; s < nP; s++ )
+                {
+                    for( int t = 0; t < nP; t++ )
+                    {
+                        const int jx = j * nP * nP + s * nP + t;
+                        if( fContinuous )
+                        {
+                            const int ixSecondNode = dataGLLNodes[s][t][ixSecondFace] - 1;
+                            if( fAssemble )
+                                // the term exactly as the serial kernel adds it (divided by the
+                                // complete nodal area), keyed by (source cell, target element,
+                                // piece) so the owner sums it in TempestRemap's order
+                                asmb.add_row_piece( row_gdofmap[ixSecondNode], col_gdofmap[ixFirstFace],
+                                                    covGid[ixFirst], tgtGid[ixSecondFace], j,
+                                                    dComposedArray[i][jx] * dataGLLJacobian[s][t][ixSecondFace] /
+                                                        dataGLLNodalArea[ixSecondNode] );
+                            else
+                                smatMap( ixSecondNode, ixFirstFace ) += dComposedArray[i][jx] *
+                                                                        dataGLLJacobian[s][t][ixSecondFace] /
+                                                                        dataGLLNodalArea[ixSecondNode];
+                        }
+                        else
+                        {
+                            const int ixSecondNode = ixSecondFace * nP * nP + s * nP + t;
+                            smatMap( ixSecondNode, ixFirstFace ) += dComposedArray[i][jx];
+                        }
+                    }
+                }
+            }
+        }
+        ixOverlap += nOverlapFaces;
+    }
+
+    if( fAssemble && MB_SUCCESS != this->EmitAssembledGllRows( asmb, row_gdofmap ) )
+        _EXCEPTIONT( "assembly of continuous-GLL target rows failed" );
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >& dataGLLNodesIn,
                                                         const DataArray3D< double >& dataGLLJacobianIn,
                                                         const DataArray3D< int >& dataGLLNodesOut,
@@ -1369,11 +1832,6 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
     // nodes array will be set for each triangle;
     // these triangles are not part of the mesh structure, they are just temporary during
     //   aforementioned decomposition.
-    Face faceTri( 3 );
-    NodeVector nodes( 3 );
-    faceTri.SetNode( 0, 0 );
-    faceTri.SetNode( 1, 1 );
-    faceTri.SetNode( 2, 2 );
 
     for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
     {
@@ -1443,10 +1901,9 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
             {
                 if( nbEdges == 3 )  // will come here only once, nOverlapTriangles == 1 in this case
                 {
-                    node0    = nodesOverlap[faceOverlap[0]];
-                    node1    = nodesOverlap[faceOverlap[1]];
-                    node2    = nodesOverlap[faceOverlap[2]];
-                    dTriArea = CalculateFaceArea( faceOverlap, nodesOverlap );
+                    node0 = nodesOverlap[faceOverlap[0]];
+                    node1 = nodesOverlap[faceOverlap[1]];
+                    node2 = nodesOverlap[faceOverlap[2]];
                 }
                 else  // decompose polygon in triangles around the center
                 {
@@ -1454,11 +1911,9 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                     node1    = nodesOverlap[faceOverlap[j]];
                     int j1   = ( j + 1 ) % nbEdges;
                     node2    = nodesOverlap[faceOverlap[j1]];
-                    nodes[0] = center;
-                    nodes[1] = node1;
-                    nodes[2] = node2;
-                    dTriArea = CalculateFaceArea( faceTri, nodes );
                 }
+                // the same function, on the same three nodes, as the native kernel
+                dTriArea = CalculateTriangleAreaQuadratureMethod( node0, node1, node2 );
 
                 for( int k = 0; k < triquadrule.GetPoints(); k++ )
                 {
@@ -1553,6 +2008,44 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
             }
         }
 
+        // Increment the current overlap index
+        ixOverlap += nOverlapFaces;
+    }
+
+    // Every piece of a source element must take part in that element's correction below, and
+    // the pieces whose target lives on another rank could not be integrated here (the target
+    // basis is sampled at their quadrature points). Their integrals come from the target's
+    // owner; see GllTargetAssembly.cpp.
+    {
+        const int L = nPin * nPin * nPout * nPout + nPout * nPout;
+        std::vector< double > payload( m_meshOverlap->faces.size() * (size_t)L, 0.0 );
+        for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
+        {
+            if( m_meshOverlap->vecTargetFaceIx[i] < 0 ) continue;
+            double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nPin * nPin; ixp++ )
+                for( int ixs = 0; ixs < nPout * nPout; ixs++ ) *r++ = dGlobalIntArray[ixp][i][ixs];
+            for( int ixs = 0; ixs < nPout * nPout; ixs++ ) *r++ = dOverlapOutputArea[i][ixs];
+        }
+        if( MB_SUCCESS != this->ExchangeGhostPiecePayload( L, payload ) )
+            _EXCEPTIONT( "exchange of ghost overlap piece integrals failed" );
+        for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
+        {
+            if( m_meshOverlap->vecTargetFaceIx[i] >= 0 ) continue;
+            const double* r = &payload[i * L];
+            for( int ixp = 0; ixp < nPin * nPin; ixp++ )
+                for( int ixs = 0; ixs < nPout * nPout; ixs++ ) dGlobalIntArray[ixp][i][ixs] = *r++;
+            for( int ixs = 0; ixs < nPout * nPout; ixs++ ) dOverlapOutputArea[i][ixs] = *r++;
+        }
+    }
+
+    // Per-source-element consistency and conservation correction, over all of its pieces.
+    ixOverlap = 0;
+    for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
+    {
+        int nOverlapFaces = nAllOverlapFaces[ixFirst];
+        if( !nOverlapFaces ) continue;
+
         // Coefficients
         DataArray2D< double > dCoeff( nOverlapFaces * nPout * nPout, nPin * nPin );
 
@@ -1570,6 +2063,9 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                     {
                         for( int t = 0; t < nPout; t++ )
                         {
+                            // As the native kernel: a target node this piece does not reach is
+                            // skipped -- and, exactly as there, without advancing ixs.
+                            if( fabs( dOverlapOutputArea[ixOverlap + i][s * nPout + t] ) < ReferenceTolerance ) continue;
                             dCoeff[i * nPout * nPout + ixs][ixp] = dGlobalIntArray[ixp][ixOverlap + i][ixs] /
                                                                    dOverlapOutputArea[ixOverlap + i][s * nPout + t];
 
@@ -1725,6 +2221,47 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
         }
     }
 
+    // Continuous target rows are assembled across ranks (direct stiffness summation in element
+    // GLOBAL_ID order) unless the legacy per-rank emission was asked for.
+    const bool fAssemble = fContinuousOut && ( m_gllAssembly == GllRowAssembly::Exchange );
+    if( fAssemble && fNoConservation )
+    {
+        // Without conservation the rows are normalised by the geometric nodal area, which must
+        // be the complete sum over every element meeting at the node, like J(n) above: summed
+        // over this rank's faces alone, a node on a partition boundary would be divided by a
+        // partial area and its assembled row would differ from the serial one.
+        DataArray3D< double > dGeometricNodeArea( nPout, nPout, static_cast< int >( m_meshOutput->faces.size() ) );
+        for( size_t ixSecond = 0; ixSecond < m_meshOutput->faces.size(); ixSecond++ )
+            for( int s = 0; s < nPout; s++ )
+                for( int t = 0; t < nPout; t++ )
+                    dGeometricNodeArea[s][t][ixSecond] = dGeometricOutputArea[ixSecond][s * nPout + t];
+        DataArray1D< double > dAssembled;
+        if( MB_SUCCESS != this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesOut, dGeometricNodeArea,
+                                                    row_gdofmap, dAssembled ) )
+            _EXCEPTIONT( "cannot assemble the geometric nodal areas of the target across ranks" );
+        for( size_t n = 0; n < dTotalGeometricArea.GetRows() && n < dAssembled.GetRows(); n++ )
+            dTotalGeometricArea[n] = dAssembled[n];
+    }
+    GllRowAssembler asmb;
+    std::vector< int > tgtGid, covGid;
+    if( fAssemble )
+    {
+        const std::vector< EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+        tgtGid.resize( tgtEnts.size(), -1 );
+        if( !tgtEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), tgtEnts.data(), tgtEnts.size(),
+                                                     tgtGid.data() ) )
+            _EXCEPTIONT( "cannot read target GLOBAL_IDs" );
+        if( tgtGid.size() != m_meshOutput->faces.size() ) _EXCEPTIONT( "target mesh / entity list size mismatch" );
+        const std::vector< EntityHandle >& covEnts = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+        covGid.resize( covEnts.size(), -1 );
+        if( !covEnts.empty() &&
+            MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), covEnts.data(), covEnts.size(),
+                                                     covGid.data() ) )
+            _EXCEPTIONT( "cannot read coverage source GLOBAL_IDs" );
+        if( covGid.size() != m_meshInputCov->faces.size() ) _EXCEPTIONT( "source mesh / entity list size mismatch" );
+    }
+
     // Compose the integration operator with the output map
     ixOverlap = 0;
 
@@ -1793,7 +2330,18 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
                             {
                                 ixSecondNode = dataGLLNodesOut[s][t][ixSecondFace] - 1;
 
-                                if( !fNoConservation )
+                                if( fAssemble )
+                                {
+                                    // the term exactly as the serial kernel adds it, keyed by
+                                    // (source element, target element, piece) so the owner sums
+                                    // it in TempestRemap's order
+                                    asmb.add_row_piece( row_gdofmap[ixSecondNode], col_gdofmap[ixFirstNode],
+                                                        covGid[ixFirst], tgtGid[ixSecondFace], j,
+                                                        dRedistributedOp[ixp][ixs] /
+                                                            ( !fNoConservation ? dataNodalAreaOut[ixSecondNode]
+                                                                               : dTotalGeometricArea[ixSecondNode] ) );
+                                }
+                                else if( !fNoConservation )
                                 {
                                     smatMap( ixSecondNode, ixFirstNode ) +=
                                         dRedistributedOp[ixp][ixs] / dataNodalAreaOut[ixSecondNode];
@@ -1833,6 +2381,8 @@ void moab::TempestOnlineMap::LinearRemapGLLtoGLL2_MOAB( const DataArray3D< int >
         ixOverlap += nOverlapFaces;
     }
 
+    if( fAssemble && MB_SUCCESS != this->EmitAssembledGllRows( asmb, row_gdofmap ) )
+        _EXCEPTIONT( "assembly of continuous-GLL target rows failed" );
     return;
 }
 

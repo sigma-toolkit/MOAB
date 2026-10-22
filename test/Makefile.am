@@ -4,9 +4,17 @@ AUTOMAKE_OPTIONS = foreign subdir-objects no-dependencies
 SUBDIRS = . io obb perf
 if HAVE_HDF5
   SUBDIRS += h5file
+  # mbconvert/mbpart regression cases (their outputs are .h5m, as under CMake)
+  SUBDIRS += tool_regression
 endif
 if PARALLEL
   SUBDIRS += parallel
+endif
+# The mbtempest remapping regression matrix. Its Makefile has the conditionals, so that a
+# build without TempestRemap still descends here and reports the tests as skipped rather than
+# silently omitting the whole suite.
+if ENABLE_mbtempest
+  SUBDIRS += mbtempest_regression
 endif
 LDADD = $(top_builddir)/src/libMOAB.la
 

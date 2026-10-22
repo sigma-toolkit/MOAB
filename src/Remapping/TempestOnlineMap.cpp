@@ -34,9 +34,12 @@
 #include "moab/MeshTopoUtil.hpp"
 
 #include <fstream>
+#include <iostream>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <numeric>
+#include <map>
 #include <algorithm>
 
 /*
@@ -169,6 +172,240 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapTags( const std::string srcDofT
 
 ///////////////////////////////////////////////////////////////////////////////
 
+
+/* BfB diagnostics for the continuous-GLL source nodal area (the direct-stiffness sum that
+ * GenerateUniqueJacobian performs). One file per rank, one line per local GLL degree of
+ * freedom that this rank assembles:
+ *
+ *     <dof GLOBAL_DOFS> <n> <source element GLOBAL_ID>:<element Jacobian> ... = <sum>
+ *
+ * in the order the terms are added. A serial and a parallel dump answer the two questions that
+ * a difference in area_a can come from, and they need different fixes: a differing term SET
+ * means the rank's coverage is missing an element that shares the node, so the sum is partial
+ * and the nodes must be assembled across ranks; the same set in a different ORDER means the
+ * coverage element list is not in GLOBAL_ID order and only the summation order needs fixing.
+ */
+moab::ErrorCode moab::TempestOnlineMap::DumpGLLNodalAssembly( const DataArray3D< int >& dataGLLNodes,
+                                                              const DataArray3D< double >& dataGLLJacobian )
+{
+    const char* dumpfile = getenv( "MBTEMPEST_DUMP_GLL_ASSEMBLY" );
+    if( !dumpfile ) return moab::MB_SUCCESS;
+
+    // dataGLLNodes[i][j][k]: (i, j) the local GLL slot, k the element (Tempest face index)
+    const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const size_t nel = std::min( covH.size(), (size_t)dataGLLNodes.GetSubColumns() );
+    const int nP     = dataGLLNodes.GetRows();
+    std::vector< int > covGID( nel, -1 );
+    if( nel ) MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covH.data(), nel, covGID.data() ) );
+
+    // GLOBAL_DOFS of each element's nodes, so a dof can be named the same way on every rank.
+    // m_dofTagSrc is the handle SetDOFmapTags already resolved for the source DoF tag; it
+    // carries np*np values per element, in the same (j, k) order as dataGLLNodes.
+    const int np2 = nP * nP;
+    std::vector< int > gds;
+    if( m_dofTagSrc && nel )
+    {
+        int tagLen = 0;
+        if( moab::MB_SUCCESS == m_interface->tag_get_length( m_dofTagSrc, tagLen ) && tagLen == np2 )
+        {
+            gds.assign( nel * np2, -1 );
+            if( moab::MB_SUCCESS != m_interface->tag_get_data( m_dofTagSrc, covH.data(), nel, gds.data() ) )
+                gds.clear();
+        }
+    }
+
+    // term list per local dof, in the order GenerateUniqueJacobian adds them: slot (i, j)
+    // outer, element k inner. Each term is written as <element GID>@<slot>:<J>.
+    std::map< int, std::vector< std::pair< std::pair< int, int >, double > > > terms;
+    std::map< int, int > gdofOf;
+    for( int i = 0; i < nP; i++ )
+        for( int j = 0; j < nP; j++ )
+            for( size_t k = 0; k < nel; k++ )
+            {
+                const int dof = dataGLLNodes[i][j][k] - 1;
+                terms[dof].push_back( std::make_pair( std::make_pair( covGID[k], i * nP + j ), dataGLLJacobian[i][j][k] ) );
+                if( !gds.empty() ) gdofOf[dof] = gds[k * np2 + i * nP + j];
+            }
+
+    std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( rank ) );
+    ofs.precision( 17 );
+    for( auto it = terms.begin(); it != terms.end(); ++it )
+    {
+        std::map< int, int >::const_iterator g = gdofOf.find( it->first );
+        ofs << ( g != gdofOf.end() ? g->second : it->first + 1 ) << " " << it->second.size();
+        double sum = 0.0;
+        for( size_t t = 0; t < it->second.size(); t++ )
+        {
+            ofs << " " << it->second[t].first.first << "@" << it->second[t].first.second << ":" << std::scientific
+                << it->second[t].second;
+            sum += it->second[t].second;
+        }
+        ofs << " = " << std::scientific << sum << "\n";
+    }
+    return moab::MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::PropagateCorrectedSourceAreas( const std::vector< char >& corrected )
+{
+    // Nothing to do when the coverage mesh *is* the owned source mesh (mbtempest in serial).
+    if( m_meshInput == nullptr || m_meshInputCov == nullptr || m_meshInput == m_meshInputCov )
+        return moab::MB_SUCCESS;
+    // One rank, two Mesh objects (iMOAB keeps the coverage separate from the source even in
+    // serial): copy each corrected coverage area onto the source face with the same GLOBAL_ID.
+    // With the GLL bubble the Jacobians depend on the face area, and the source-side and
+    // coverage-side Jacobians of one element must be the same bits for the nodal-area assembly
+    // to accept them.
+#ifdef MOAB_HAVE_MPI
+    const bool oneRank = ( m_pcomm == nullptr || m_pcomm->size() <= 1 );
+#else
+    const bool oneRank = true;
+#endif
+    if( oneRank )
+    {
+        Tag gidTag                              = m_interface->globalId_tag();
+        const std::vector< EntityHandle >& srcH = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+        const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+        const size_t nsrc                       = std::min( srcH.size(), (size_t)m_meshInput->faces.size() );
+        const size_t ncov                       = std::min( covH.size(), (size_t)m_meshInputCov->faces.size() );
+        std::vector< int > srcGID( nsrc, -1 ), covGID( ncov, -1 );
+        if( nsrc ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, srcH.data(), nsrc, srcGID.data() ) );
+        if( ncov ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, covH.data(), ncov, covGID.data() ) );
+        std::map< int, double > areaOfGid;
+        for( size_t i = 0; i < ncov; ++i )
+            if( i < corrected.size() && corrected[i] && covGID[i] >= 0 )
+                areaOfGid.emplace( covGID[i], m_meshInputCov->vecFaceArea[i] );
+        for( size_t i = 0; i < nsrc; ++i )
+        {
+            auto it = areaOfGid.find( srcGID[i] );
+            if( it != areaOfGid.end() ) m_meshInput->vecFaceArea[i] = it->second;
+        }
+        return moab::MB_SUCCESS;
+    }
+#ifdef MOAB_HAVE_MPI
+    const int nprocs = m_pcomm->size();
+    const int myrank = m_pcomm->rank();
+    Tag gidTag       = m_interface->globalId_tag();
+
+    const std::vector< EntityHandle >& srcH = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+    const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const size_t nsrc = std::min( srcH.size(), (size_t)m_meshInput->faces.size() );
+    const size_t ncov = std::min( covH.size(), (size_t)m_meshInputCov->faces.size() );
+    std::vector< int > srcGID( nsrc, -1 ), covGID( ncov, -1 );
+    if( nsrc ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, srcH.data(), nsrc, srcGID.data() ) );
+    if( ncov ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, covH.data(), ncov, covGID.data() ) );
+
+    // In serial every face of the one source mesh ends up with its overlap-corrected area and
+    // every kernel reads it -- including the reconstruction fit, which reads the areas of all
+    // the faces in a source cell's stencil (BuildFitArray). In parallel a rank corrects only
+    // the coverage faces it has overlap pieces for; a stencil member two rings out keeps its
+    // geometric area, which differs from the corrected one at roundoff and moves the fit. So
+    // every copy of a face, owned or coverage, must carry the one accepted value.
+    //
+    // Directory pattern: every holder of a GLOBAL_ID (owned copy, coverage copy, or both)
+    // registers with bucket gid % nprocs, stating whether its copy carries a corrected area;
+    // the bucket settles the value from the lowest-ranked corrected holder (all corrected
+    // holders agree -- each sums the same complete piece set in the same order) and answers
+    // every holder. No collective: the modulo bucket needs no global maximum.
+    auto bucket_of = [nprocs]( int gid ) { return gid % nprocs; };
+
+    // tuple: (bucket, gid, rank, kind) ; real: area   kind = 0 owned copy, 1 coverage copy
+    // flag in kind bit 1: corrected (only meaningful for coverage copies)
+    moab::TupleList tlIn;
+    tlIn.initialize( 4, 0, 0, 1, nsrc + ncov );
+    tlIn.enableWriteAccess();
+    for( size_t i = 0; i < nsrc; ++i )
+    {
+        if( srcGID[i] < 0 ) continue;
+        const int n           = tlIn.get_n();
+        tlIn.vi_wr[4 * n]     = bucket_of( srcGID[i] );
+        tlIn.vi_wr[4 * n + 1] = srcGID[i];
+        tlIn.vi_wr[4 * n + 2] = myrank;
+        tlIn.vi_wr[4 * n + 3] = 0;
+        tlIn.vr_wr[n]         = 0.0;
+        tlIn.inc_n();
+    }
+    for( size_t i = 0; i < ncov; ++i )
+    {
+        if( covGID[i] < 0 ) continue;
+        const bool isCorr     = ( i < corrected.size() && corrected[i] );
+        const int n           = tlIn.get_n();
+        tlIn.vi_wr[4 * n]     = bucket_of( covGID[i] );
+        tlIn.vi_wr[4 * n + 1] = covGID[i];
+        tlIn.vi_wr[4 * n + 2] = myrank;
+        tlIn.vi_wr[4 * n + 3] = 1 | ( isCorr ? 2 : 0 );
+        tlIn.vr_wr[n]         = ( isCorr ? m_meshInputCov->vecFaceArea[i] : 0.0 );
+        tlIn.inc_n();
+    }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlIn, 0 );
+
+    // Settle per gid: value from the lowest-ranked corrected coverage copy.
+    std::vector< unsigned > order( tlIn.get_n() );
+    std::iota( order.begin(), order.end(), 0u );
+    std::sort( order.begin(), order.end(), [&]( unsigned a, unsigned b ) {
+        if( tlIn.vi_wr[4 * a + 1] != tlIn.vi_wr[4 * b + 1] ) return tlIn.vi_wr[4 * a + 1] < tlIn.vi_wr[4 * b + 1];
+        return tlIn.vi_wr[4 * a + 2] < tlIn.vi_wr[4 * b + 2];
+    } );
+    moab::TupleList tlOut;  // (dest rank, gid) ; real: area
+    tlOut.initialize( 2, 0, 0, 1, order.size() );
+    tlOut.enableWriteAccess();
+    for( size_t k = 0; k < order.size(); )
+    {
+        const int gid = tlIn.vi_wr[4 * order[k] + 1];
+        size_t kEnd   = k;
+        bool have     = false;
+        double value  = 0.0;
+        while( kEnd < order.size() && tlIn.vi_wr[4 * order[kEnd] + 1] == gid )
+        {
+            const unsigned i = order[kEnd];
+            if( !have && ( tlIn.vi_wr[4 * i + 3] & 2 ) )
+            {
+                have  = true;
+                value = tlIn.vr_wr[i];
+            }
+            ++kEnd;
+        }
+        if( have )
+        {
+            // answer every holder once per rank (a rank may hold both an owned and a coverage copy)
+            int lastRank = -1;
+            for( size_t j = k; j < kEnd; ++j )
+            {
+                const unsigned i = order[j];
+                const int r      = tlIn.vi_wr[4 * i + 2];
+                if( r == lastRank ) continue;
+                lastRank                 = r;
+                const int n              = tlOut.get_n();
+                tlOut.vi_wr[2 * n]       = r;
+                tlOut.vi_wr[2 * n + 1]   = gid;
+                tlOut.vr_wr[n]           = value;
+                tlOut.inc_n();
+            }
+        }
+        k = kEnd;
+    }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tlOut, 0 );
+
+    // Apply to every local copy: owned mesh (read by the map writer) and coverage mesh (read by
+    // the kernels, including the stencil areas of the fit).
+    std::map< int, size_t > ownedOf, covOf;
+    for( size_t i = 0; i < nsrc; ++i )
+        if( srcGID[i] >= 0 ) ownedOf[srcGID[i]] = i;
+    for( size_t i = 0; i < ncov; ++i )
+        if( covGID[i] >= 0 ) covOf[covGID[i]] = i;
+    for( unsigned i = 0; i < tlOut.get_n(); ++i )
+    {
+        const int gid = tlOut.vi_wr[2 * i + 1];
+        auto a        = ownedOf.find( gid );
+        if( a != ownedOf.end() ) m_meshInput->vecFaceArea[a->second] = tlOut.vr_wr[i];
+        auto c = covOf.find( gid );
+        if( c != covOf.end() ) m_meshInputCov->vecFaceArea[c->second] = tlOut.vr_wr[i];
+    }
+#endif
+    return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType srcType,
                                                               int srcOrder,
                                                               bool isSrcContinuous,
@@ -193,6 +430,11 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
     // Compute and store the total number of source and target DoFs corresponding
     // to number of rows and columns in the mapping.
     // Now compute the mapping and store it for the covering mesh
+    // Element DoF data is read in TempestRemap face order (GLOBAL_ID-sorted), which is the order
+    // the local DoF indices below refer to.
+    const std::vector< EntityHandle >& covSrcOrdered = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+    const std::vector< EntityHandle >& srcOrdered    = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+    const std::vector< EntityHandle >& tgtOrdered    = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
     int srcTagSize = ( m_eInputType == DiscretizationType_FV ? 1 : m_nDofsPEl_Src * m_nDofsPEl_Src );
     if( m_remapper->point_cloud_source )
     {
@@ -209,8 +451,15 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         col_gdofmap.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, UINT_MAX );
         col_dtoc_dofmap.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, -1 );
         src_soln_gdofs.resize( m_remapper->m_covering_source_entities.size() * srcTagSize, -1 );
-        MB_CHK_ERR(
-            m_interface->tag_get_data( m_dofTagSrc, m_remapper->m_covering_source_entities, &src_soln_gdofs[0] ) );
+        // A rank can legitimately own nothing in a context (e.g. a target partition whose cells
+        // have no source coverage at all). An empty std::vector's data() is nullptr, and the
+        // (handles, count) overload of tag_get_data reads (nullptr, 0) as MOAB's "whole-mesh tag"
+        // convention (Core.cpp CHECK_MESH_NULL): it substitutes one root entity, sets the count to
+        // 1, and writes through an equally-null output buffer -- a null-pointer write. The Range
+        // overload this code used to call simply iterated zero times. Skip the call instead.
+        if( covSrcOrdered.size() )
+            MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, covSrcOrdered.data(), covSrcOrdered.size(),
+                                                   src_soln_gdofs.data() ) );
     }
 
     m_nTotDofs_SrcCov = 0;
@@ -279,7 +528,9 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         srccol_gdofmap.resize( m_remapper->m_source_entities.size() * srcTagSize, UINT_MAX );
         srccol_dtoc_dofmap.resize( m_remapper->m_source_entities.size() * srcTagSize, -1 );
         locsrc_soln_gdofs.resize( m_remapper->m_source_entities.size() * srcTagSize, -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, m_remapper->m_source_entities, &locsrc_soln_gdofs[0] ) );
+        if( srcOrdered.size() )
+            MB_CHK_ERR( m_interface->tag_get_data( m_dofTagSrc, srcOrdered.data(), srcOrdered.size(),
+                                                   locsrc_soln_gdofs.data() ) );
     }
 
     // Now compute the mapping and store it for the original source mesh
@@ -345,7 +596,9 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
         row_gdofmap.resize( m_remapper->m_target_entities.size() * tgtTagSize, UINT_MAX );
         row_dtoc_dofmap.resize( m_remapper->m_target_entities.size() * tgtTagSize, -1 );
         tgt_soln_gdofs.resize( m_remapper->m_target_entities.size() * tgtTagSize, -1 );
-        MB_CHK_ERR( m_interface->tag_get_data( m_dofTagDest, m_remapper->m_target_entities, &tgt_soln_gdofs[0] ) );
+        if( tgtOrdered.size() )
+            MB_CHK_ERR( m_interface->tag_get_data( m_dofTagDest, tgtOrdered.data(), tgtOrdered.size(),
+                                                   tgt_soln_gdofs.data() ) );
     }
 
     // Now compute the mapping and store it for the target mesh
@@ -426,6 +679,11 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
                       << i + 1 << "]=" << col_gdofmap[i + 1] << " \n";
     }
 #endif
+
+    // The DoF numbering each side was given must produce the number of distinct ids its
+    // discretization implies; a wrong tag (continuous ids on a DGLL side, say) is caught here
+    // rather than as a map with the wrong number of columns.
+    MB_CHK_ERR( this->CheckGllDofCounts( srcType, destType ) );
 
     return moab::MB_SUCCESS;
 }
@@ -520,6 +778,7 @@ int moab::TempestOnlineMap::DropAbsentColumns()
     }
     // Remove the explicit zeros so iterators no longer visit them.
     m_weightMatrix.prune( []( const Eigen::Index&, const Eigen::Index&, const double& v ) { return v != 0.0; } );
+    this->InvalidateApplyPlan();
     return dropped;
 }
 ///////////////////////////////////////////////////////////////////////////////
@@ -599,6 +858,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
 
         // set all required input params
         m_bConserved  = !mapOptions.fNoConservation;
+        m_bNoBubble   = mapOptions.fNoBubble;
         m_eInputType  = eInputType;
         m_eOutputType = eOutputType;
 
@@ -744,8 +1004,12 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Calculate Input Mesh Face areas
             if( is_root ) dbgprint.printf( 0, "Calculating input mesh Face areas\n" );
             local_areas[0] = m_meshInput->CalculateFaceAreas( mapOptions.fSourceConcave );
-            // Set source element areas as tag on the source mesh
-            MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_source_entities, m_meshInput->vecFaceArea ) );
+            // Set source element areas as tag on the source mesh (skip when this rank owns no
+            // source faces: see the CHECK_MESH_NULL note in SetDOFmapAssociation)
+            if( m_remapper->m_source_ordered.handles.size() )
+                MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_source_ordered.handles.data(),
+                                                       m_remapper->m_source_ordered.handles.size(),
+                                                       m_meshInput->vecFaceArea ) );
 
             // Update coverage source mesh areas as well.
             m_meshInputCov->CalculateFaceAreas( mapOptions.fSourceConcave );
@@ -757,8 +1021,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             if( is_root ) dbgprint.printf( 0, "Calculating output mesh Face areas\n" );
             local_areas[1] = m_meshOutput->CalculateFaceAreas( mapOptions.fTargetConcave );
             // Set target element areas as tag on the target mesh
-            MB_CHK_ERR(
-                m_interface->tag_set_data( areaTag, m_remapper->m_target_entities, m_meshOutput->vecFaceArea ) );
+            if( m_remapper->m_target_ordered.handles.size() )
+                MB_CHK_ERR( m_interface->tag_set_data( areaTag, m_remapper->m_target_ordered.handles.data(),
+                                                       m_remapper->m_target_ordered.handles.size(),
+                                                       m_meshOutput->vecFaceArea ) );
         }
 
         if( !m_bPointCloud )
@@ -821,16 +1087,81 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 assert( m_meshInputCov->vecFaceArea.GetRows() == m_meshInputCov->faces.size() );
                 assert( m_meshOutput->vecFaceArea.GetRows() == m_meshOutput->faces.size() );
 
+                // Overlap faces are ordered (source GLOBAL_ID, target GLOBAL_ID), so both sums
+                // below run in a fixed order that does not depend on the element order of the
+                // input files or on the decomposition.
+                //
+                // Ghost pieces (target owned by another rank, vecTargetFaceIx < 0) DO contribute
+                // to the source area: AugmentOverlapSet() delivers every piece of a source cell
+                // that straddles a partition boundary precisely so that per-source sums are
+                // complete, and the kernels already use them (dConstraint). Leaving them out
+                // made the partial sum fail the acceptance test below, so parallel runs kept
+                // the geometric area where serial kept the accumulated one -- a ~1e-16 relative
+                // difference that propagated into every weight of that source cell.
+                if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_OVERLAP_ORDER" ) )
+                {
+                    // BfB diagnostics: every overlap piece, in the order this rank visits it, as
+                    //     <source GLOBAL_ID> <target GLOBAL_ID> <ghost flag> <piece area>
+                    // one file per rank. The ids come from the SourceParent/TargetParent tags, so
+                    // they are the true parent ids even for a ghost piece whose target is owned
+                    // elsewhere (local target index -1); the ghost flag is 1 for those. Writing
+                    // the visiting order, not a sorted list, is deliberate: the per-source-cell
+                    // area sums depend on it.
+                    const std::vector< EntityHandle >& ovH =
+                        m_remapper->GetMeshEntitiesOrdered( moab::Remapper::OverlapMesh );
+                    Tag spTag = nullptr, tpTag = nullptr;
+                    m_interface->tag_get_handle( "SourceParent", spTag );
+                    m_interface->tag_get_handle( "TargetParent", tpTag );
+                    const size_t nov = std::min( ovH.size(), m_meshOverlap->faces.size() );
+                    std::vector< int > sp( nov, -1 ), tp( nov, -1 );
+                    if( nov && spTag ) m_interface->tag_get_data( spTag, ovH.data(), nov, sp.data() );
+                    if( nov && tpTag ) m_interface->tag_get_data( tpTag, ovH.data(), nov, tp.data() );
+
+                    // One file per rank PER MAP. A coupled run builds several maps in the same
+                    // process, and a bare "<file>.<rank>" name meant each one truncated the
+                    // previous, so only the last map survived -- useless when the map under
+                    // investigation is not the last one. The sequence number is the index of the
+                    // GenerateRemappingWeights call, which every rank reaches in the same order,
+                    // so file <file>.<seq>.<rank> holds the same map on every rank.
+                    static int s_dumpSeq = 0;
+                    const int dumpSeq    = s_dumpSeq++;
+                    std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( dumpSeq ) + "." +
+                                       std::to_string( rank ) );
+                    ofs.precision( 17 );
+                    // Header: which map this is, so the files are self-identifying.
+                    ofs << "# seq " << dumpSeq << " rank " << rank << " npieces " << nov << " srcents "
+                        << m_meshInputCov->faces.size() << " tgtents " << m_meshOutput->faces.size() << "\n";
+                    for( size_t i = 0; i < nov; i++ )
+                    {
+                        ofs << sp[i] << " " << tp[i] << " " << ( m_meshOverlap->vecTargetFaceIx[i] < 0 ? 1 : 0 )
+                            << " " << std::scientific << m_meshOverlap->vecFaceArea[i];
+                        // Vertices too, at full precision and in polygon order: an area that
+                        // differs between two runs is either a different polygon or the same
+                        // polygon measured differently, and only the coordinates separate the
+                        // two. A mesh export will not do it -- VTK writes ~10 digits.
+                        const Face& f = m_meshOverlap->faces[i];
+                        ofs << " |";
+                        for( size_t iv = 0; iv < f.edges.size(); iv++ )
+                        {
+                            const Node& nd = m_meshOverlap->nodes[f[iv]];
+                            ofs << " " << nd.x << " " << nd.y << " " << nd.z;
+                        }
+                        ofs << "\n";
+                    }
+                }
+
                 for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
                 {
-                    if( m_meshOverlap->vecSourceFaceIx[i] < 0 || m_meshOverlap->vecTargetFaceIx[i] < 0 )
-                        continue;  // skip this cell since it is ghosted
+                    const int ixS = m_meshOverlap->vecSourceFaceIx[i];
+                    const int ixT = m_meshOverlap->vecTargetFaceIx[i];
+                    if( ixS < 0 ) continue;
 
-                    // let us recompute the source/target areas based on overlap mesh areas
-                    assert( static_cast< size_t >( m_meshOverlap->vecSourceFaceIx[i] ) < m_meshInputCov->faces.size() );
-                    dSourceArea[m_meshOverlap->vecSourceFaceIx[i]] += m_meshOverlap->vecFaceArea[i];
-                    assert( static_cast< size_t >( m_meshOverlap->vecTargetFaceIx[i] ) < m_meshOutput->faces.size() );
-                    dTargetArea[m_meshOverlap->vecTargetFaceIx[i]] += m_meshOverlap->vecFaceArea[i];
+                    assert( static_cast< size_t >( ixS ) < m_meshInputCov->faces.size() );
+                    dSourceArea[ixS] += m_meshOverlap->vecFaceArea[i];
+                    if( ixT < 0 ) continue;  // ghost piece: only the source side sees it here
+
+                    assert( static_cast< size_t >( ixT ) < m_meshOutput->faces.size() );
+                    dTargetArea[ixT] += m_meshOverlap->vecFaceArea[i];
                 }
 
                 // How much disagreement between the accumulated overlap area and the
@@ -857,11 +1188,18 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 };
 
                 size_t nUncoveredTarget = 0;
+                std::vector< char > srcAreaCorrected( m_meshInputCov->faces.size(), 0 );
                 for( size_t i = 0; i < m_meshInputCov->faces.size(); i++ )
                 {
                     if( accept_area( dSourceArea[i], m_meshInputCov->vecFaceArea[i] ) )
+                    {
                         m_meshInputCov->vecFaceArea[i] = dSourceArea[i];
+                        srcAreaCorrected[i]            = 1;
+                    }
                 }
+                // The kernels read the coverage areas just corrected above; the map writer
+                // reads the owned source mesh, which in parallel is a different object.
+                MB_CHK_ERR( this->PropagateCorrectedSourceAreas( srcAreaCorrected ) );
                 for( size_t i = 0; i < m_meshOutput->faces.size(); i++ )
                 {
                     if( accept_area( dTargetArea[i], m_meshOutput->vecFaceArea[i] ) )
@@ -948,6 +1286,25 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Construct remap for FV-FV
             if( is_root ) dbgprint.printf( 0, "Calculating remap weights\n" );
 
+            // The native bilin/intbilin/delaunay kernels certify their stencil against the
+            // coverage boundary, which presumes the global mesh is closed: on a regional,
+            // land-only or culled-ocean source every coastline edge would be taken for a
+            // coverage cut and the kernel would refuse. Such a source gets TempestRemap's own
+            // kernel, as before. Collective: every rank must take the same branch.
+            bool srcHasBoundary = false;
+            if( strMapAlgorithm == "delaunay" || strMapAlgorithm == "fvintbilin" || strMapAlgorithm == "fvbilin" )
+            {
+                MB_CHK_ERR( m_remapper->SourceMeshHasBoundary( srcHasBoundary ) );
+                if( srcHasBoundary && is_root )
+                    std::cout << "[TempestOnlineMap] WARNING: the source mesh has a boundary; the certified native '"
+                              << strMapAlgorithm
+                              << "' kernel needs a closed mesh, so TempestRemap's kernel is used instead. Its stencil "
+                                 "is built from whatever the coverage holds, so in parallel the weights near a "
+                                 "partition cut need not match the serial map, and a coverage too thin to build a "
+                                 "stencil from is an error. Giving every rank the whole source (--ghost -2, or "
+                                 "iMOAB_SetMapGhostLayers with -2) restores the serial map exactly.\n";
+            }
+
             // Construct OfflineMap
             if( strMapAlgorithm == "invdist" )
             {
@@ -962,11 +1319,18 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (delaunay)\n" );
-                    if (m_meshOverlap) LinearRemapTriangulation( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
-                    else
+                    if( srcHasBoundary )
                     {
                         Mesh dummy;
-                        LinearRemapTriangulation( *m_meshInputCov, *m_meshOutput, dummy, *this );
+                        LinearRemapTriangulation( *m_meshInputCov, *m_meshOutput, m_meshOverlap ? *m_meshOverlap : dummy,
+                                                  *this );
+                    }
+                    else
+                    {
+                        // Native kernel: per-panel triangulation of the local coverage with a
+                        // circumcircle certificate, instead of TempestRemap's
+                        // LinearRemapTriangulation, whose result depends on the point set given.
+                        MB_CHK_ERR( this->LinearRemapDelaunay_MOAB() );
                     }
                 }
             }
@@ -975,7 +1339,15 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (intbilin)\n" );
-                    LinearRemapIntegratedBilinear( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
+                    if( srcHasBoundary )
+                        LinearRemapIntegratedBilinear( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
+                    else
+                    {
+                        // Native kernel: the certified global dual built from the local coverage,
+                        // instead of TempestRemap's LinearRemapIntegratedBilinear, which switches to
+                        // a local-dual branch as soon as its input mesh has a boundary edge.
+                        MB_CHK_ERR( this->LinearRemapIntegratedBilinear_MOAB() );
+                    }
                 }
             }
             else if( strMapAlgorithm == "fvintbilingb" )
@@ -1005,11 +1377,18 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( m_meshInputCov->faces.size() )
                 {
                     if( is_root ) dbgprint.printf( 0, "Calculating map (bilin)\n" );
-                    if (m_meshOverlap) LinearRemapBilinear( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, *this );
-                    else
+                    if( srcHasBoundary )
                     {
                         Mesh dummy;
-                        LinearRemapBilinear( *m_meshInputCov, *m_meshOutput, dummy, *this );
+                        LinearRemapBilinear( *m_meshInputCov, *m_meshOutput, m_meshOverlap ? *m_meshOverlap : dummy,
+                                             *this );
+                    }
+                    else
+                    {
+                        // Native kernel: the global dual, built from the local coverage with a
+                        // completeness certificate, instead of TempestRemap's LinearRemapBilinear,
+                        // which changes algorithm as soon as its input mesh has a boundary edge.
+                        MB_CHK_ERR( this->LinearRemapBilinear_MOAB() );
                     }
                 }
             }
@@ -1070,6 +1449,14 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                                                     mapOptions.nPout, ( eOutputType == DiscretizationType_CGLL ),
                                                     &dataGLLNodesDest ) );
 
+            // With owner-only rows normalised by the complete nodal area J(n), the conservation
+            // check and every consumer of the target areas need that same complete J(n), not the
+            // sum over this rank's elements alone. Same terms in the same order as serial, so the
+            // serial value is bitwise unchanged. Legacy emission keeps the per-rank partial J.
+            if( eOutputType == DiscretizationType_CGLL && m_gllAssembly == GllRowAssembly::Exchange )
+                MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobian,
+                                                      row_gdofmap, this->GetTargetAreas() ) );
+
             // Generate remap weights
             if( strMapAlgorithm == "volumetric" )
             {
@@ -1081,9 +1468,11 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             else
             {
                 if( is_root ) dbgprint.printf( 0, "Calculating remapping weights for FV->GLL\n" );
-                LinearRemapFVtoGLL( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, dataGLLNodesDest, dataGLLJacobian,
-                                    this->GetTargetAreas(), mapOptions.nPin, *this, nMonotoneType, fContinuous,
-                                    mapOptions.fNoConservation );
+                // Native port of LinearRemapFVtoGLL: exchanges ghost-piece integrals so the
+                // per-source-cell constraint is complete on every rank, and assembles continuous
+                // target rows across ranks (see LinearRemapFVtoGLL_MOAB).
+                LinearRemapFVtoGLL_MOAB( dataGLLNodesDest, dataGLLJacobian, this->GetTargetAreas(), mapOptions.nPin,
+                                         nMonotoneType, fContinuous, mapOptions.fNoConservation );
             }
         }
         else if( ( eInputType == DiscretizationType_PCLOUD ) || ( eOutputType == DiscretizationType_PCLOUD ) )
@@ -1168,11 +1557,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Generate the continuous Jacobian for input mesh
             bool fContinuousIn = ( eInputType == DiscretizationType_CGLL );
 
-            if( eInputType == DiscretizationType_CGLL )
-            {
-                GenerateUniqueJacobian( dataGLLNodesSrcCov, dataGLLJacobian, this->GetSourceAreas() );
-            }
-            else
+            if( eInputType != DiscretizationType_CGLL )
             {
                 GenerateDiscontinuousJacobian( dataGLLJacobian, this->GetSourceAreas() );
             }
@@ -1181,6 +1566,16 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             MB_CHK_ERR( this->SetDOFmapAssociation( eInputType, mapOptions.nPin,
                                                     ( eInputType == DiscretizationType_CGLL ), &dataGLLNodesSrcCov,
                                                     &dataGLLNodesSrc, eOutputType, mapOptions.nPout, false, nullptr ) );
+
+            if( eInputType == DiscretizationType_CGLL )
+            {
+                // Complete nodal areas on the coverage nodes (every element meeting at a node,
+                // from whichever rank holds it), not the partial sum over local coverage
+                // elements. Needs the DoF maps, hence after SetDOFmapAssociation.
+                MB_CHK_ERR( this->AssembleCoverageNodalAreas( dataGLLNodesSrcCov, dataGLLJacobian, dataGLLNodesSrc,
+                                                              dataGLLJacobianSrc, this->GetSourceAreas() ) );
+                MB_CHK_ERR( this->DumpGLLNodalAssembly( dataGLLNodesSrcCov, dataGLLJacobian ) );
+            }
 
             // Generate remap
             if( is_root ) dbgprint.printf( 0, "Calculating remap weights\n" );
@@ -1228,11 +1623,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // Generate the continuous Jacobian for input mesh
             bool fContinuousIn = ( eInputType == DiscretizationType_CGLL );
 
-            if( eInputType == DiscretizationType_CGLL )
-            {
-                GenerateUniqueJacobian( dataGLLNodesSrcCov, dataGLLJacobianIn, this->GetSourceAreas() );
-            }
-            else
+            if( eInputType != DiscretizationType_CGLL )
             {
                 GenerateDiscontinuousJacobian( dataGLLJacobianIn, this->GetSourceAreas() );
             }
@@ -1255,12 +1646,37 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                                                     &dataGLLNodesSrc, eOutputType, mapOptions.nPout,
                                                     ( eOutputType == DiscretizationType_CGLL ), &dataGLLNodesDest ) );
 
+            if( eOutputType == DiscretizationType_CGLL && m_gllAssembly == GllRowAssembly::Exchange )
+                MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobianOut,
+                                                      row_gdofmap, this->GetTargetAreas() ) );
+
+            if( eInputType == DiscretizationType_CGLL )
+            {
+                MB_CHK_ERR( this->DumpGLLNodalAssembly( dataGLLNodesSrcCov, dataGLLJacobianIn ) );
+                MB_CHK_ERR( this->AssembleCoverageNodalAreas( dataGLLNodesSrcCov, dataGLLJacobianIn, dataGLLNodesSrc,
+                                                              dataGLLJacobianSrc, this->GetSourceAreas() ) );
+            }
+
             this->m_pdataGLLNodesIn  = &dataGLLNodesSrcCov;
             this->m_pdataGLLNodesOut = &dataGLLNodesDest;
 
             // Generate remap
             if( is_root ) dbgprint.printf( 0, "Calculating remap weights\n" );
 
+            if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_GLL2_INPUTS" ) )
+            {
+                // Same record layout as the instrumented native GenerateOfflineMap (parity work)
+                FILE* f = fopen( dumpfile, "w" );
+                for( size_t k = 0; k < m_meshInputCov->faces.size(); k++ ) fprintf( f, "SA %zu %.17e\n", k, m_meshInputCov->vecFaceArea[k] );
+                for( size_t k = 0; k < m_meshOutput->faces.size(); k++ ) fprintf( f, "TA %zu %.17e\n", k, m_meshOutput->vecFaceArea[k] );
+                for( size_t k = 0; k < m_meshOverlap->faces.size(); k++ ) fprintf( f, "OA %zu %.17e\n", k, m_meshOverlap->vecFaceArea[k] );
+                for( size_t k = 0; k < m_meshInputCov->faces.size(); k++ ) for( int p = 0; p < mapOptions.nPin; p++ ) for( int q = 0; q < mapOptions.nPin; q++ ) fprintf( f, "JI %zu %d %d %.17e\n", k, p, q, dataGLLJacobianIn[p][q][k] );
+                for( size_t k = 0; k < m_meshOutput->faces.size(); k++ ) for( int p = 0; p < mapOptions.nPout; p++ ) for( int q = 0; q < mapOptions.nPout; q++ ) fprintf( f, "JO %zu %d %d %.17e\n", k, p, q, dataGLLJacobianOut[p][q][k] );
+                for( size_t k = 0; k < this->GetTargetAreas().GetRows(); k++ ) fprintf( f, "NA %zu %.17e\n", k, this->GetTargetAreas()[k] );
+                for( size_t k = 0; k < m_meshInputCov->faces.size(); k++ ) for( size_t v = 0; v < m_meshInputCov->faces[k].edges.size(); v++ ) { const Node& n = m_meshInputCov->nodes[m_meshInputCov->faces[k][v]]; fprintf( f, "SN %zu %zu %.17e %.17e %.17e\n", k, v, n.x, n.y, n.z ); }
+                for( size_t k = 0; k < m_meshOutput->faces.size(); k++ ) for( size_t v = 0; v < m_meshOutput->faces[k].edges.size(); v++ ) { const Node& n = m_meshOutput->nodes[m_meshOutput->faces[k][v]]; fprintf( f, "TN %zu %zu %.17e %.17e %.17e\n", k, v, n.x, n.y, n.z ); }
+                fclose( f );
+            }
 #ifdef USE_NATIVE_TEMPESTREMAP_ROUTINES
             LinearRemapGLLtoGLL_Integrated( *m_meshInputCov, *m_meshOutput, *m_meshOverlap, dataGLLNodesSrcCov,
                                             dataGLLJacobianIn, dataGLLNodesDest, dataGLLJacobianOut,
@@ -1296,7 +1712,24 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
         if( !mapOptions.fNoCheck )
         {
             if( is_root ) dbgprint.printf( 0, "Verifying map" );
-            this->IsConsistent( 1.0e-8 );
+            // A target with overlap pieces but no weights at all is what a cell gets when the
+            // coverage around it is incomplete; that is a defect in the map, not a diagnostic,
+            // and a parallel run must not write such a map and exit 0. A row that is merely
+            // short of one is reported, as TempestRemap's CheckMap does: a masked or regional
+            // source legitimately leaves the rows of coastal targets short.
+            // A negative count means the map could not be judged complete at all, which the
+            // counter has already said why; it is not a reason to reject the map.
+            const int nEmptyCoveredRows = this->CountEmptyRowsWithOverlap();
+            if( nEmptyCoveredRows > 0 )
+            {
+                if( is_root )
+                    dbgprint.printf( 0, "Map is incomplete: %d covered target rows have no weights\n",
+                                     nEmptyCoveredRows );
+                return moab::MB_FAILURE;
+            }
+            const int nInconsistentRows = this->IsConsistent( 1.0e-8 );
+            if( nInconsistentRows != 0 && is_root )
+                dbgprint.printf( 0, "Map is not consistent: %d target rows do not sum to one\n", nInconsistentRows );
             if( !mapOptions.fNoConservation ) this->IsConservative( 1.0e-8 );
 
             if( nMonotoneType != 0 )
@@ -1307,14 +1740,125 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
     }
     catch( Exception& e )
     {
-        dbgprint.printf( 0, "%s", e.ToString().c_str() );
-        return ( moab::MB_FAILURE );
+        // Through the error handler, not dbgprint: that goes to std::cout, which is buffered and
+        // thrown away when the caller aborts MPI, so a failing rank reported nothing at all.
+        MB_SET_ERR( moab::MB_FAILURE, "TempestRemap exception in GenerateRemappingWeights: " << e.ToString() );
+    }
+    catch( std::exception& e )
+    {
+        MB_SET_ERR( moab::MB_FAILURE, "exception in GenerateRemappingWeights: " << e.what() );
     }
     catch( ... )
     {
-        return ( moab::MB_FAILURE );
+        MB_SET_ERR( moab::MB_FAILURE, "unknown exception in GenerateRemappingWeights" );
     }
     return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
+{
+    // -1 on any rank means the question cannot be answered for the whole map; the reduction
+    // below carries that verdict to every rank so the caller behaves the same everywhere.
+    int unverifiable = 0;
+    const int nRows = m_mapRemap.GetRows();
+    DataArray1D< int > dataRows;
+    DataArray1D< int > dataCols;
+    DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
+    std::vector< char > hasEntry( nRows > 0 ? nRows : 0, 0 );
+    for( unsigned i = 0; i < dataRows.GetRows(); i++ )
+        if( dataRows[i] >= 0 && dataRows[i] < nRows ) hasEntry[dataRows[i]] = 1;
+
+    // Target faces with at least one overlap piece whose source is not masked. A ghost
+    // target is marked with a negative index and is assembled on its owner.
+    const size_t nTgtFaces = m_meshOutput ? m_meshOutput->faces.size() : 0;
+    std::vector< char > covered( nTgtFaces, 0 );
+    const bool haveOverlap = ( m_meshOverlap && !m_meshOverlap->vecTargetFaceIx.empty() );
+    if( haveOverlap && m_meshInputCov )
+    {
+        const std::vector< int >& srcMask = m_meshInputCov->vecMask;
+        for( size_t k = 0; k < m_meshOverlap->vecTargetFaceIx.size(); k++ )
+        {
+            const int t = m_meshOverlap->vecTargetFaceIx[k];
+            if( t < 0 || (size_t)t >= nTgtFaces ) continue;
+            if( k < m_meshOverlap->vecSourceFaceIx.size() )
+            {
+                const int sIx = m_meshOverlap->vecSourceFaceIx[k];
+                if( !srcMask.empty() && sIx >= 0 && (size_t)sIx < srcMask.size() && srcMask[sIx] == 0 ) continue;
+            }
+            covered[t] = 1;
+        }
+    }
+    else if( nTgtFaces )
+    {
+        // The bilinear and Delaunay kernels work off the coverage and build no overlap mesh, so
+        // which source pieces reach a target is unknown. A source that is closed and unmasked
+        // covers the sphere, and then every unmasked target must have a row; for any other
+        // source a target with no weights may simply lie outside it, which is not a defect, so
+        // the map cannot be judged complete here.
+        bool srcHasBoundary = true;
+        if( m_remapper && MB_SUCCESS != m_remapper->SourceMeshHasBoundary( srcHasBoundary ) ) srcHasBoundary = true;
+        const bool srcMasked = ( m_meshInputCov && !m_meshInputCov->vecMask.empty() );
+        if( srcHasBoundary || srcMasked )
+        {
+            if( !rank )
+                Announce( "TempestOnlineMap: map completeness is not verifiable without an overlap mesh for a %s",
+                          srcHasBoundary ? "source with a boundary" : "masked source" );
+            unverifiable = 1;
+        }
+        else
+            std::fill( covered.begin(), covered.end(), (char)1 );
+    }
+    if( m_meshOutput && !m_meshOutput->vecMask.empty() )
+        for( size_t t = 0; t < nTgtFaces && t < m_meshOutput->vecMask.size(); t++ )
+            if( m_meshOutput->vecMask[t] == 0 ) covered[t] = 0;
+
+    // row_dtoc_dofmap holds, per target face and local node, the matrix row: a length that is
+    // not a whole number of DoFs per face is not that map, and indexing it would be guesswork.
+    size_t dofsPerFace = 0;
+    if( nTgtFaces )
+    {
+        if( row_dtoc_dofmap.size() < nTgtFaces || row_dtoc_dofmap.size() % nTgtFaces )
+        {
+            if( !rank )
+                Announce( "TempestOnlineMap: map completeness is not verifiable: %zu target DoF map entries for %zu "
+                          "target faces",
+                          row_dtoc_dofmap.size(), nTgtFaces );
+            unverifiable = 1;
+        }
+        else
+            dofsPerFace = row_dtoc_dofmap.size() / nTgtFaces;
+    }
+    std::vector< char > reported( nRows > 0 ? nRows : 0, 0 );
+    int nEmpty = 0;
+    for( size_t t = 0; t < nTgtFaces && dofsPerFace > 0; t++ )
+    {
+        if( !covered[t] ) continue;
+        for( size_t q = 0; q < dofsPerFace; q++ )
+        {
+            const int row = row_dtoc_dofmap[t * dofsPerFace + q];
+            if( row < 0 || row >= nRows || reported[row] ) continue;
+            if( !IsRowEmitted( row ) ) continue;  // assembled on another rank
+            if( hasEntry[row] ) continue;
+            reported[row] = 1;
+            nEmpty++;
+            if( (size_t)row < row_gdofmap.size() )
+                Announce( "TempestOnlineMap row %i (global DoF %i) is covered by the source but has no weights", row,
+                          row_gdofmap[row] + 1 );
+        }
+    }
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm && size > 1 )
+    {
+        int local[2] = { nEmpty, unverifiable }, global[2] = { 0, 0 };
+        MPI_Allreduce( local, global, 2, MPI_INT, MPI_SUM, m_pcomm->comm() );
+        nEmpty       = global[0];
+        unverifiable = global[1];
+    }
+#endif
+    return ( unverifiable ? -1 : nEmpty );
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -1346,6 +1890,8 @@ int moab::TempestOnlineMap::IsConsistent( double dTolerance )
     int fConsistent = 0;
     for( unsigned i = 0; i < dRowSums.GetRows(); i++ )
     {
+        // A row assembled on another rank is legitimately empty here.
+        if( !m_rowOwned.empty() && i < m_rowOwned.size() && !m_rowOwned[i] ) continue;
         if( fabs( dRowSums[i] - 1.0 ) > dTolerance )
         {
             fConsistent++;
@@ -1372,141 +1918,285 @@ int moab::TempestOnlineMap::IsConservative( double dTolerance )
     return OfflineMap::IsConservative( dTolerance );
 
 #else
-    // return OfflineMap::IsConservative(dTolerance);
-
+    // Column sums of W(row, col) * A_target(row) reduced by GLOBAL DoF id, divided by the source
+    // DoF's area at the end. The area comes from any rank that has the column in its coverage
+    // (every holder carries the same corrected/assembled value); a rank can also hold columns
+    // that are not in its coverage -- they reached it inside an assembled neighbour row -- and
+    // supplies no area for those. Reducing by id rather than by local index is what makes both
+    // cases the same to the check.
     int ierr;
-    // Get map entries
-    DataArray1D< int > dataRows;
-    DataArray1D< int > dataCols;
+    const int rootProc = 0;
+    DataArray1D< int > dataRows, dataCols;
     DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
     const DataArray1D< double >& dTargetAreas = this->GetTargetAreas();
     const DataArray1D< double >& dSourceAreas = this->GetSourceAreas();
 
-    // Calculate column sums
-    std::vector< int > dColumnsUnique;
-    std::vector< double > dColumnSums;
-
-    int nColumns = m_mapRemap.GetColumns();
-    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
-    dColumnSums.resize( m_nTotDofs_SrcCov, 0.0 );
-    dColumnsUnique.resize( m_nTotDofs_SrcCov, -1 );
-
+    std::map< int, double > numer;   // colGID -> sum of W * A_target over local rows
+    std::map< int, double > area;    // colGID -> source area, where known locally
     for( unsigned i = 0; i < dataEntries.GetRows(); i++ )
     {
-        dColumnSums[dataCols[i]] += dataEntries[i] * dTargetAreas[dataRows[i]] / dSourceAreas[dataCols[i]];
-
-        assert( dataCols[i] < m_nTotDofs_SrcCov );
-
-        // GID for column DoFs: col_gdofmap[ col_ldofmap [ dataCols[i] ] ]
-        int colGID = this->GetColGlobalDoF( dataCols[i] );  // col_gdofmap[ col_ldofmap [ dataCols[i] ] ];
-        // int colGID = col_gdofmap[ col_ldofmap [ dataCols[i] ] ];
-        dColumnsUnique[dataCols[i]] = colGID;
-
-        // std::cout << "Column dataCols[i]=" << dataCols[i] << " with GID = " << colGID <<
-        // std::endl;
+        // A row assembled across ranks sits on every sharer of its node; its owner alone
+        // contributes it to the column sums.
+        if( !m_rowOwned.empty() && (size_t)dataRows[i] < m_rowOwned.size() && !m_rowOwned[dataRows[i]] ) continue;
+        const int colGID = this->GetColGlobalDoF( dataCols[i] );
+        numer[colGID] += dataEntries[i] * dTargetAreas[dataRows[i]];
+        if( dataCols[i] < m_nTotDofs_SrcCov && (unsigned)dataCols[i] < dSourceAreas.GetRows() )
+            area[colGID] = dSourceAreas[dataCols[i]];
     }
-
-    int rootProc = 0;
-    std::vector< int > nElementsInProc;
-    const int nDATA = 3;
-    nElementsInProc.resize( size * nDATA );
-    int senddata[nDATA] = { nColumns, m_nTotDofs_SrcCov, m_nTotDofs_Src };
-    ierr = MPI_Gather( senddata, nDATA, MPI_INT, nElementsInProc.data(), nDATA, MPI_INT, rootProc, m_pcomm->comm() );
+    std::vector< int > ids;
+    std::vector< double > vals;  // 2 per id: numerator, area (-1 if unknown here)
+    for( const auto& kv : numer )
+    {
+        ids.push_back( kv.first );
+        vals.push_back( kv.second );
+        auto a = area.find( kv.first );
+        vals.push_back( a == area.end() ? -1.0 : a->second );
+    }
+    int nLocal = (int)ids.size();
+    std::vector< int > counts( size, 0 ), displs( size + 1, 0 );
+    ierr = MPI_Gather( &nLocal, 1, MPI_INT, counts.data(), 1, MPI_INT, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-
-    int nTotVals = 0, nTotColumns = 0; // nTotColumnsUnq = 0;
-    std::vector< int > dColumnIndices;
-    std::vector< double > dColumnSumsTotal;
-    std::vector< int > displs, rcount;
+    std::vector< int > allIds;
+    std::vector< double > allVals;
+    std::vector< int > vcounts( size, 0 ), vdispls( size + 1, 0 );
     if( rank == rootProc )
     {
-        displs.resize( size + 1, 0 );
-        rcount.resize( size, 0 );
-        int gsum = 0;
-        for( int ir = 0; ir < size; ++ir )
+        for( int r = 0; r < size; ++r )
         {
-            nTotVals += nElementsInProc[ir * nDATA];
-            nTotColumns += nElementsInProc[ir * nDATA + 1];
-            // nTotColumnsUnq += nElementsInProc[ir * nDATA + 2];
-
-            displs[ir] = gsum;
-            rcount[ir] = nElementsInProc[ir * nDATA + 1];
-            gsum += rcount[ir];
-
-            // printf( "%d: nTotColumns: %d, Displs: %d, rcount: %d, gsum = %d\n", ir, nTotColumns, displs[ir], rcount[ir], gsum );
+            displs[r + 1]  = displs[r] + counts[r];
+            vcounts[r]     = 2 * counts[r];
+            vdispls[r + 1] = vdispls[r] + vcounts[r];
         }
-
-        printf( "Total nnz: %d, global source elements = %d\n", nTotVals, gsum );
-
-        dColumnIndices.resize( nTotColumns, -1 );
-        dColumnSumsTotal.resize( nTotColumns, 0.0 );
-        // dColumnSourceAreas.resize ( nTotColumns, 0.0 );
+        allIds.resize( displs[size] );
+        allVals.resize( vdispls[size] );
     }
-
-    // Gather all ColumnSums to root process and accumulate
-    // We expect that the sums of all columns equate to 1.0 within user specified tolerance
-    // Need to do a gatherv here since different processes have different number of elements
-    // MPI_Reduce(&dColumnSums[0], &dColumnSumsTotal[0], m_mapRemap.GetColumns(), MPI_DOUBLE,
-    // MPI_SUM, 0, m_pcomm->comm());
-    // Use .data() rather than &vec[0] -- on non-root ranks dColumnIndices /
-    // dColumnSumsTotal are empty (only resized on root, see ~10 lines above),
-    // and &vec[0] indexing into an empty vector is undefined behavior. The
-    // .data() form returns nullptr for an empty vector, which MPI_Gatherv
-    // ignores since recvcount on non-root paths is effectively zero.
-    ierr = MPI_Gatherv( dColumnsUnique.data(), m_nTotDofs_SrcCov, MPI_INT, dColumnIndices.data(), rcount.data(),
-                        displs.data(), MPI_INT, rootProc, m_pcomm->comm() );
+    ierr = MPI_Gatherv( ids.data(), nLocal, MPI_INT, allIds.data(), counts.data(), displs.data(), MPI_INT, rootProc,
+                        m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-    ierr = MPI_Gatherv( dColumnSums.data(), m_nTotDofs_SrcCov, MPI_DOUBLE, dColumnSumsTotal.data(), rcount.data(),
-                        displs.data(), MPI_DOUBLE, rootProc, m_pcomm->comm() );
+    ierr = MPI_Gatherv( vals.data(), 2 * nLocal, MPI_DOUBLE, allVals.data(), vcounts.data(), vdispls.data(),
+                        MPI_DOUBLE, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-    // ierr = MPI_Gatherv ( &dSourceAreas[0], m_nTotDofs_SrcCov, MPI_DOUBLE, &dColumnSourceAreas[0],
-    // rcount.data(), displs.data(), MPI_DOUBLE, rootProc, m_pcomm->comm() ); if ( ierr !=
-    // MPI_SUCCESS ) return -1;
 
-    // Clean out unwanted arrays now
-    dColumnSums.clear();
-    dColumnsUnique.clear();
-
-    // Verify all column sums equal the input Jacobian
     int fConservative = 0;
     if( rank == rootProc )
     {
-        displs[size] = ( nTotColumns );
-        // std::vector<double> dColumnSumsOnRoot(nTotColumnsUnq, 0.0);
-        std::map< int, double > dColumnSumsOnRoot;
-        // std::map<int, double> dColumnSourceAreasOnRoot;
-        for( int ir = 0; ir < size; ir++ )
+        std::map< int, double > gnumer, garea;
+        for( size_t k = 0; k < allIds.size(); ++k )
         {
-            for( int ips = displs[ir]; ips < displs[ir + 1]; ips++ )
-            {
-                if( dColumnIndices[ips] < 0 ) continue;
-                // printf("%d, %d: dColumnIndices[ips]: %d\n", ir, ips, dColumnIndices[ips]);
-                // assert( dColumnIndices[ips] < nTotColumnsUnq );
-                dColumnSumsOnRoot[dColumnIndices[ips]] += dColumnSumsTotal[ips];  // / dColumnSourceAreas[ips];
-                // dColumnSourceAreasOnRoot[ dColumnIndices[ips] ] = dColumnSourceAreas[ips];
-                // dColumnSourceAreas[ dColumnIndices[ips] ]
-            }
+            gnumer[allIds[k]] += allVals[2 * k];
+            if( allVals[2 * k + 1] >= 0.0 ) garea[allIds[k]] = allVals[2 * k + 1];
         }
-
-        for( std::map< int, double >::iterator it = dColumnSumsOnRoot.begin(); it != dColumnSumsOnRoot.end(); ++it )
+        printf( "Total nnz: %lu, global source DoFs with entries = %lu\n", (unsigned long)dataEntries.GetRows(),
+                (unsigned long)gnumer.size() );
+        for( const auto& kv : gnumer )
         {
-            // if ( fabs ( it->second - dColumnSourceAreasOnRoot[it->first] ) > dTolerance )
-            if( fabs( it->second - 1.0 ) > dTolerance )
+            auto a = garea.find( kv.first );
+            if( a == garea.end() )
             {
                 fConservative++;
-                Announce( "TempestOnlineMap is not conservative in column "
-                          // "%i (%1.15e)", it->first, it->second );
-                          "%i (%1.15e)",
-                          it->first, it->second /* / dColumnSourceAreasOnRoot[it->first] */ );
+                Announce( "TempestOnlineMap: no rank supplied a source area for column %i", kv.first );
+                continue;
+            }
+            const double colsum = kv.second / a->second;
+            if( fabs( colsum - 1.0 ) > dTolerance )
+            {
+                fConservative++;
+                Announce( "TempestOnlineMap is not conservative in column %i (%1.15e)", kv.first, colsum );
             }
         }
     }
-
-    // TODO: Just do a broadcast from root instead of a reduction
     ierr = MPI_Bcast( &fConservative, 1, MPI_INT, rootProc, m_pcomm->comm() );
     if( ierr != MPI_SUCCESS ) return -1;
-
     return fConservative;
+#endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+bool moab::TempestOnlineMap::CheckMap( bool fCheckConsistency,
+                                       bool fCheckConservation,
+                                       bool fCheckMonotonicity,
+                                       double dNormalTolerance,
+                                       double dStrictTolerance,
+                                       double dTotalOverlapArea )
+{
+#ifndef MOAB_HAVE_MPI
+    return OfflineMap::CheckMap( fCheckConsistency, fCheckConservation, fCheckMonotonicity, dNormalTolerance,
+                                 dStrictTolerance, dTotalOverlapArea );
+#else
+    if( !m_pcomm || m_pcomm->size() == 1 )
+        return OfflineMap::CheckMap( fCheckConsistency, fCheckConservation, fCheckMonotonicity, dNormalTolerance,
+                                     dStrictTolerance, dTotalOverlapArea );
+
+    const int rootProc = 0;
+    MPI_Comm comm      = m_pcomm->comm();
+    if( is_root ) printf( "------------------------------------------------------------\nAnalyzing map (%d ranks)\n", size );
+
+    bool ok = true;
+    if( fCheckConsistency )
+    {
+        const int n = this->IsConsistent( dNormalTolerance );
+        if( is_root ) printf( "..Per-dof consistency  (tol %1.5e).. %s\n", dNormalTolerance, n == 0 ? "PASS" : "FAIL" );
+        ok = ok && ( n == 0 );
+    }
+    if( fCheckConservation )
+    {
+        const int n = this->IsConservative( dNormalTolerance );
+        if( is_root ) printf( "..Per-dof conservation (tol %1.5e).. %s\n", dNormalTolerance, n == 0 ? "PASS" : "FAIL" );
+        ok = ok && ( n == 0 );
+    }
+    if( fCheckMonotonicity )
+    {
+        const int n = this->IsMonotone( dStrictTolerance );
+        if( is_root ) printf( "..Per-dof monotonicity (tol %1.5e).. %s\n", dStrictTolerance, n == 0 ? "PASS" : "FAIL" );
+        ok = ok && ( n == 0 );
+    }
+
+    // Per-rank contributions over the rows this rank emits (a replicated row counted once).
+    DataArray1D< int > dataRows, dataCols;
+    DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
+    const DataArray1D< double >& dTargetAreas = this->GetTargetAreas();
+    const DataArray1D< double >& dSourceAreas = this->GetSourceAreas();
+
+    const double inf = std::numeric_limits< double >::infinity();
+    // sums: nnz, owned rows, target area ; mins/maxs: weight, row sum, target area, row gid, col gid
+    double lsum[3] = { 0.0, 0.0, 0.0 };
+    double lmin[5] = { inf, inf, inf, inf, inf };
+    double lmax[5] = { -inf, -inf, -inf, -inf, -inf };
+    std::vector< double > rowSum( m_mapRemap.GetRows(), 0.0 );
+    std::vector< char > rowHasEntry( m_mapRemap.GetRows(), 0 );
+    std::map< int, double > colW, colWA, colArea;  // by global column id
+    for( unsigned i = 0; i < dataEntries.GetRows(); i++ )
+    {
+        const int r = dataRows[i];
+        if( !this->IsRowEmitted( r ) ) continue;
+        const double w = dataEntries[i];
+        lsum[0] += 1.0;
+        lmin[0] = std::min( lmin[0], w );
+        lmax[0] = std::max( lmax[0], w );
+        rowSum[r] += w;
+        rowHasEntry[r] = 1;
+        const int colGID = this->GetColGlobalDoF( dataCols[i] );
+        colW[colGID] += w;
+        colWA[colGID] += w * dTargetAreas[r];
+        if( dataCols[i] < m_nTotDofs_SrcCov && (unsigned)dataCols[i] < dSourceAreas.GetRows() )
+            colArea[colGID] = dSourceAreas[dataCols[i]];
+        lmin[4] = std::min( lmin[4], (double)colGID );
+        lmax[4] = std::max( lmax[4], (double)colGID );
+    }
+    for( size_t r = 0; r < rowSum.size(); ++r )
+    {
+        if( !this->IsRowEmitted( (int)r ) ) continue;
+        lsum[1] += 1.0;
+        if( r < dTargetAreas.GetRows() )
+        {
+            lsum[2] += dTargetAreas[r];
+            lmin[2] = std::min( lmin[2], dTargetAreas[r] );
+            lmax[2] = std::max( lmax[2], dTargetAreas[r] );
+        }
+        if( rowHasEntry[r] )
+        {
+            lmin[1] = std::min( lmin[1], rowSum[r] );
+            lmax[1] = std::max( lmax[1], rowSum[r] );
+        }
+        const double rg = (double)this->GetRowGlobalDoF( (int)r );
+        lmin[3]         = std::min( lmin[3], rg );
+        lmax[3]         = std::max( lmax[3], rg );
+    }
+    double gsum[3], gmin[5], gmax[5];
+    MPI_Reduce( lsum, gsum, 3, MPI_DOUBLE, MPI_SUM, rootProc, comm );
+    MPI_Reduce( lmin, gmin, 5, MPI_DOUBLE, MPI_MIN, rootProc, comm );
+    MPI_Reduce( lmax, gmax, 5, MPI_DOUBLE, MPI_MAX, rootProc, comm );
+
+    // Column statistics are reduced by global source DoF id: a coverage column lives on several
+    // ranks and must be counted once.
+    std::vector< int > ids;
+    std::vector< double > vals;  // 3 per id: sum W, sum W*A_target, area (-1 if not held here)
+    for( const auto& kv : colW )
+    {
+        ids.push_back( kv.first );
+        vals.push_back( kv.second );
+        vals.push_back( colWA[kv.first] );
+        auto a = colArea.find( kv.first );
+        vals.push_back( a == colArea.end() ? -1.0 : a->second );
+    }
+    int nLocal = (int)ids.size();
+    std::vector< int > counts( size, 0 ), displs( size + 1, 0 ), vcounts( size, 0 ), vdispls( size + 1, 0 );
+    MPI_Gather( &nLocal, 1, MPI_INT, counts.data(), 1, MPI_INT, rootProc, comm );
+    std::vector< int > allIds;
+    std::vector< double > allVals;
+    if( is_root )
+    {
+        for( int r = 0; r < size; ++r )
+        {
+            displs[r + 1]  = displs[r] + counts[r];
+            vcounts[r]     = 3 * counts[r];
+            vdispls[r + 1] = vdispls[r] + vcounts[r];
+        }
+        allIds.resize( displs[size] );
+        allVals.resize( vdispls[size] );
+    }
+    MPI_Gatherv( ids.data(), nLocal, MPI_INT, allIds.data(), counts.data(), displs.data(), MPI_INT, rootProc, comm );
+    MPI_Gatherv( vals.data(), 3 * nLocal, MPI_DOUBLE, allVals.data(), vcounts.data(), vdispls.data(), MPI_DOUBLE,
+                 rootProc, comm );
+
+    if( is_root )
+    {
+        std::map< int, double > gW, gWA, gA;
+        for( size_t k = 0; k < allIds.size(); ++k )
+        {
+            gW[allIds[k]] += allVals[3 * k];
+            gWA[allIds[k]] += allVals[3 * k + 1];
+            if( allVals[3 * k + 2] >= 0.0 ) gA[allIds[k]] = allVals[3 * k + 2];
+        }
+        double srcArea = 0.0, srcAreaMin = inf, srcAreaMax = -inf;
+        double fracAMin = inf, fracAMax = -inf, colWMin = inf, colWMax = -inf;
+        size_t nNoArea = 0;
+        for( const auto& kv : gW )
+        {
+            colWMin = std::min( colWMin, kv.second );
+            colWMax = std::max( colWMax, kv.second );
+            auto a  = gA.find( kv.first );
+            if( a == gA.end() )
+            {
+                nNoArea++;
+                continue;
+            }
+            srcArea += a->second;
+            srcAreaMin      = std::min( srcAreaMin, a->second );
+            srcAreaMax      = std::max( srcAreaMax, a->second );
+            const double fa = gWA[kv.first] / a->second;
+            fracAMin        = std::min( fracAMin, fa );
+            fracAMax        = std::max( fracAMax, fa );
+        }
+        const double fourpi = 4.0 * M_PI;
+        printf( "..\n" );
+        printf( "..  Total nonzero entries: %.0f\n", gsum[0] );
+        printf( "..   Column index min/max: %.0f / %.0f (%lu source dofs with entries)\n", gmin[4] + 1, gmax[4] + 1,
+                (unsigned long)gW.size() );
+        printf( "..      Row index min/max: %.0f / %.0f (%.0f target dofs)\n", gmin[3] + 1, gmax[3] + 1, gsum[1] );
+        printf( "..      Source area / 4pi: %1.15e\n", srcArea / fourpi );
+        printf( "..    Source area min/max: %1.15e / %1.15e\n", srcAreaMin, srcAreaMax );
+        printf( "..      Target area / 4pi: %1.15e\n", gsum[2] / fourpi );
+        printf( "..    Target area min/max: %1.15e / %1.15e\n", gmin[2], gmax[2] );
+        printf( "..    Source frac min/max: %1.15e / %1.15e\n", fracAMin, fracAMax );
+        printf( "..    Target frac min/max: %1.15e / %1.15e\n", gmin[1], gmax[1] );
+        printf( "..    Map weights min/max: %1.15e / %1.15e\n", gmin[0], gmax[0] );
+        printf( "..       Row sums min/max: %1.15e / %1.15e\n", gmin[1], gmax[1] );
+        printf( "..   Consist. err min/max: %1.15e / %1.15e\n", gmin[1] - 1.0, gmax[1] - 1.0 );
+        printf( "..    Col wt.sums min/max: %1.15e / %1.15e\n", colWMin, colWMax );
+        printf( "..   Conserv. err min/max: %1.15e / %1.15e\n", fracAMin - 1.0, fracAMax - 1.0 );
+        if( nNoArea ) printf( "..NOTE: %lu source dofs with entries have no area on any rank\n", (unsigned long)nNoArea );
+        if( fabs( srcArea - fourpi ) > 1.0e-12 ) printf( "..NOTE: Source weights do not agree with sphere area (tol 1.00000e-12)\n" );
+        if( fabs( gsum[2] - fourpi ) > 1.0e-12 ) printf( "..NOTE: Target weights do not agree with sphere area (tol 1.00000e-12)\n" );
+        printf( "------------------------------------------------------------\n" );
+        fflush( stdout );
+    }
+    int okInt = ok ? 1 : 0;
+    MPI_Bcast( &okInt, 1, MPI_INT, rootProc, comm );
+    return okInt != 0;
 #endif
 }
 
@@ -1552,13 +2242,16 @@ int moab::TempestOnlineMap::IsMonotone( double dTolerance )
 
 void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unordered_set< int > >& vecAdjFaces,
                                                         int nrings,
-                                                        const Range& entities,
+                                                        Remapper::IntersectionContext ctx,
                                                         bool useMOABAdjacencies,
                                                         Mesh* trMesh )
 {
     assert( nrings > 0 );
     assert( useMOABAdjacencies || trMesh != nullptr );
 
+    // Face indices are TempestRemap face indices (GLOBAL_ID order), so entities are addressed
+    // through the ordered handle list of the context rather than the MOAB range.
+    const std::vector< EntityHandle >& entities = m_remapper->GetMeshEntitiesOrdered( ctx );
     const size_t nrows = vecAdjFaces.size();
     moab::MeshTopoUtil mtu( m_interface );
     for( size_t index = 0; index < nrows; index++ )
@@ -1576,8 +2269,7 @@ void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unorde
                 for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
                 {
                     // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = entities.index( *it );
-                    // printf("rank: %d, Element %lu, entity: %lu, adjIndex %d\n", rank, index, *it, adjIndex);
+                    int adjIndex = m_remapper->GetMeshEntityIndex( ctx, *it );
                     if( adjIndex >= 0 ) vecAdjFaces[index].insert( adjIndex );
                 }
             }
@@ -1599,6 +2291,62 @@ void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unorde
     }
 }
 
+// A rank can reach an apply with nothing in a context, and the two cases mean very different
+// things.
+//
+// An empty COVERING SOURCE list is legitimate when this rank's target rows need no source values
+// at all. That happens with masked maps: in an ocean->atmosphere map roughly a third of the
+// atmosphere cells have no source column anywhere in the map, so a spatially contiguous partition
+// that lands entirely over a continent covers no source cells. Such a rank has an empty local
+// weight matrix and its target cells correctly keep the default projection value.
+//
+// An empty TARGET list means the decomposition handed this rank no rows, which a partitioner
+// should not do for a nonempty mesh.
+//
+// Either way, what must never happen is an empty list paired with a nonempty local weight matrix:
+// that says we are about to project from source values we never read, which would silently emit
+// zeros instead of crashing. Fail loudly there. The benign case is reported once per rank per map,
+// but only under VVERBOSE: it is normal on a masked map, so a healthy run must stay quiet.
+moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEnts,
+                                                                size_t nTgtEnts,
+                                                                const char* caller )
+{
+    if( nCovSrcEnts && nTgtEnts ) return moab::MB_SUCCESS;
+
+    const long nnz = (long)m_weightMatrix.nonZeros();
+
+    if( nnz > 0 )
+        MB_SET_ERR( moab::MB_FAILURE,
+                    caller << ": rank " << rank << " holds " << nnz << " local weight-matrix entries but owns "
+                           << nCovSrcEnts << " covering source elements and " << nTgtEnts
+                           << " target elements. The weight matrix needs source values this rank never received, "
+                              "so the coverage mesh or its communication graph is wrong." );
+
+#ifdef VVERBOSE
+    // Wanted from every task when something looks wrong, and far too much for a run that is simply
+    // working: a masked map reaches this on every all-land rank of a healthy job. Enable VVERBOSE
+    // at the top of this file to see it.
+    if( !m_warnedEmptyApply )
+    {
+        m_warnedEmptyApply = true;
+        // Print the local matrix shape alongside the counts: an all-land partition of a masked
+        // map shows up as "<n> target x 0 source, 0 entries", i.e. the map itself emits no row
+        // for any cell this rank owns, which is the evidence that receiving nothing is correct.
+        std::cerr << "[MOAB] " << caller << ": rank " << rank << " owns " << nTgtEnts << " target and "
+                  << nCovSrcEnts << " covering source elements; local weight matrix is " << m_weightMatrix.rows()
+                  << "x" << m_weightMatrix.cols() << " with " << nnz
+                  << " entries, so this map projects nothing onto this rank." << std::endl;
+    }
+#else
+    // m_warnedEmptyApply is declared unconditionally: it cannot be guarded by a macro defined in
+    // this translation unit without giving the class two different layouts. Keep it referenced so
+    // a default build does not warn about an unused field.
+    ( void )m_warnedEmptyApply;
+#endif
+
+    return moab::MB_SUCCESS;
+}
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       moab::Tag tgtSolutionTag,
                                                       bool transpose,
@@ -1608,18 +2356,19 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 
-    moab::Range sents, tents;
+    std::vector< moab::EntityHandle > sents, tents;
     if( m_remapper->point_cloud_source || m_remapper->point_cloud_target )
     {
         if( m_remapper->point_cloud_source )
         {
             moab::Range& covSrcEnts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size(), default_projection );
-            sents = covSrcEnts;
+            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
         }
         else
         {
-            moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+            const std::vector< moab::EntityHandle >& covSrcEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
                                 default_projection );
             sents = covSrcEnts;
@@ -1628,11 +2377,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
         {
             moab::Range& tgtEnts = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size(), default_projection );
-            tents = tgtEnts;
+            tents.assign( tgtEnts.begin(), tgtEnts.end() );
         }
         else
         {
-            moab::Range& tgtEnts = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+            const std::vector< moab::EntityHandle >& tgtEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
                                     this->GetDestinationNDofsPerElement(),
                                 default_projection );
@@ -1641,8 +2391,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     }
     else
     {
-        moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        moab::Range& tgtEnts    = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        const std::vector< moab::EntityHandle >& covSrcEnts =
+            m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        const std::vector< moab::EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
         solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
                             default_projection );
         solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
@@ -1653,9 +2404,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
         tents = tgtEnts;
     }
 
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeights" ) );
+
     // The tag data is np*np*n_el_src
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents, &solSTagVals[0] ),
-                    "Getting local tag data failed" );
+    if( sents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
+                        "Getting local tag data failed" );
 
     // Compute the application of weights on the suorce solution data and store it in the
     // destination solution vector data Optionally, can also perform the transpose application of
@@ -1664,8 +2418,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                     "Applying remap operator onto source vector data failed" );
 
     // The tag data is np*np*n_el_dest
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
-                    "Setting target tag data failed" );
+    if( tents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting target tag data failed" );
 
     if( caasType != CAAS_NONE )
     {
@@ -1698,8 +2453,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
             mismatch = dMassDiffPostGlobal;
 
             // The tag data is np*np*n_el_dest
-            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
-                            "Setting local tag data failed" );
+            if( tents.size() )
+                MB_CHK_SET_ERR(
+                    m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                    "Setting local tag data failed" );
         }
     }
 
@@ -1713,7 +2470,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 {
     // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
     std::vector< double > solSTagVals, solTTagVals;
-    moab::Range sents, tents;
+    std::vector< moab::EntityHandle > sents, tents;
 
     if( m_remapper->point_cloud_source || m_remapper->point_cloud_target )
     {
@@ -1721,11 +2478,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         {
             moab::Range& covSrcEnts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size(), 0.0 );
-            sents = covSrcEnts;
+            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
         }
         else
         {
-            moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
+            const std::vector< moab::EntityHandle >& covSrcEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
             solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() *
                                     this->GetSourceNDofsPerElement(),
                                 0.0 );
@@ -1735,11 +2493,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         {
             moab::Range& tgtEnts = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size(), 0.0 );
-            tents = tgtEnts;
+            tents.assign( tgtEnts.begin(), tgtEnts.end() );
         }
         else
         {
-            moab::Range& tgtEnts = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+            const std::vector< moab::EntityHandle >& tgtEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
             solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
                                     this->GetDestinationNDofsPerElement(),
                                 0.0 );
@@ -1748,8 +2507,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
     else
     {
-        moab::Range& covSrcEnts = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        moab::Range& tgtEnts    = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
+        const std::vector< moab::EntityHandle >& covSrcEnts =
+                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        const std::vector< moab::EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
         solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
                             0.0 );
         solTTagVals.resize(
@@ -1758,17 +2518,21 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         tents = tgtEnts;
     }
 
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeightsWithDualMap" ) );
+
     // Read source tag data from coverage mesh
-    MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents, &solSTagVals[0] ),
-                    "Getting source tag data failed" );
+    if( sents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
+                        "Getting source tag data failed" );
 
     // Apply high-order projection only (no CAAS — bounds come from the low-order map)
     MB_CHK_SET_ERR( this->ApplyWeights( solSTagVals, solTTagVals, false ),
                     "High-order projection failed" );
 
     // Write initial projection to target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
-                    "Setting target tag data failed" );
+    if( tents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting target tag data failed" );
 
     if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
 
@@ -1950,7 +2714,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // to per-DOF values here; bail to the constant-1 fallback rather
             // than guess.
             srcNorm8wt.resize( sents.size(), 0.0 );
-            moab::ErrorCode rvalD = m_interface->tag_get_data( normTag, sents, &srcNorm8wt[0] );
+            // Nothing to read when this rank has no coverage; an empty (handles, count) pair
+            // would be taken for a whole-mesh tag request (see CheckEmptyApplyContext).
+            moab::ErrorCode rvalD = MB_SUCCESS;
+            if( sents.size() )
+                rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), srcNorm8wt.data() );
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
             {
                 hasNorm8wt = true;
@@ -2235,10 +3003,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // results.
     std::vector< double > tgtAreas( nTargetDofs, 0.0 );
     {
-        std::vector< moab::EntityHandle > tentVec;
-        tentVec.reserve( tents.size() );
-        for( moab::Range::iterator it = tents.begin(); it != tents.end(); ++it )
-            tentVec.push_back( *it );
+        const std::vector< moab::EntityHandle >& tentVec = tents;
 
         bool got_areas = false;
 
@@ -2464,64 +3229,32 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Store result back to the target tag
-    MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents, &solTTagVals[0] ),
-                    "Setting target tag data failed" );
+    if( tents.size() )
+        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                        "Setting target tag data failed" );
 
     return moab::MB_SUCCESS;
 }
 
-moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& solnTag,
-                                                                  const std::string& solnName,
-                                                                  moab::Remapper::IntersectionContext ctx,
-                                                                  sample_function testFunction,
-                                                                  moab::Tag* clonedSolnTag,
-                                                                  std::string cloneSolnName )
+namespace
 {
-    const bool outputEnabled = ( is_root );
-    int discOrder;
-    DiscretizationType discMethod;
-    // moab::EntityHandle meshset;
-    moab::Range entities;
-    Mesh* trmesh;
-    switch( ctx )
-    {
-        case Remapper::SourceMesh:
-            // meshset    = m_remapper->m_covering_source_set;
-            trmesh     = m_remapper->m_covering_source;
-            entities   = ( m_remapper->point_cloud_source ? m_remapper->m_covering_source_vertices
-                                                          : m_remapper->m_covering_source_entities );
-            discOrder  = m_nDofsPEl_Src;
-            discMethod = m_eInputType;
-            break;
-
-        case Remapper::TargetMesh:
-            // meshset = m_remapper->m_target_set;
-            trmesh = m_remapper->m_target;
-            entities =
-                ( m_remapper->point_cloud_target ? m_remapper->m_target_vertices : m_remapper->m_target_entities );
-            discOrder  = m_nDofsPEl_Dest;
-            discMethod = m_eOutputType;
-            break;
-
-        default:
-            if( outputEnabled )
-                std::cout << "Invalid context specified for defining an analytical solution tag" << std::endl;
-            return moab::MB_FAILURE;
-    }
-
-    // Let us create teh solution tag with appropriate information for name, discretization order
-    // (DoF space)
-    MB_CHK_ERR( m_interface->tag_get_handle( solnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE, solnTag,
-                                             MB_TAG_DENSE | MB_TAG_CREAT ) );
-    if( clonedSolnTag != nullptr )
-    {
-        if( cloneSolnName.size() == 0 )
-        {
-            cloneSolnName = solnName + std::string( "Cloned" );
-        }
-        MB_CHK_ERR( m_interface->tag_get_handle( cloneSolnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE,
-                                                 *clonedSolnTag, MB_TAG_DENSE | MB_TAG_CREAT ) );
-    }
+// Sample (GLL) or integrate (FV) an analytic function on every face of trmesh and store the
+// result on the MOAB entity behind each face, entities[i] <-> trmesh->faces[i]. dtoc maps a
+// tag slot (element, p, q) to the index of its unique node in the mesh's GLL numbering; pass
+// nullptr to derive it from the mesh itself.
+moab::ErrorCode sample_analytic_on_mesh( moab::Interface* mbi,
+                                         Mesh* trmesh,
+                                         const std::vector< moab::EntityHandle >& entities,
+                                         const std::vector< int >* dtoc,
+                                         int discOrder,
+                                         moab::TempestOnlineMap::DiscretizationType discMethod,
+                                         moab::Tag solnTag,
+                                         moab::TempestOnlineMap::sample_function testFunction,
+                                         bool outputEnabled )
+{
+    constexpr auto DiscretizationType_FV   = moab::TempestOnlineMap::DiscretizationType_FV;
+    constexpr auto DiscretizationType_CGLL = moab::TempestOnlineMap::DiscretizationType_CGLL;
+    constexpr auto DiscretizationType_DGLL = moab::TempestOnlineMap::DiscretizationType_DGLL;
 
     // Triangular quadrature rule
     const int TriQuadratureOrder = 10;
@@ -2710,30 +3443,32 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
             }
         }
 
-        // Let us rearrange the data based on DoF ID specification
-        if( ctx == Remapper::SourceMesh )
+        // Let us rearrange the data based on DoF ID specification. Without a caller-supplied
+        // slot map (a mesh built for this call alone) the map is the one SetDOFmapAssociation
+        // would build from this mesh's GLL metadata.
+        std::vector< int > localDtoc;
+        if( !dtoc )
         {
-            for( unsigned j = 0; j < entities.size(); j++ )
+            localDtoc.resize( discOrder * discOrder * nElements );
+            for( int k = 0; k < nElements; k++ )
                 for( int p = 0; p < discOrder; p++ )
                     for( int q = 0; q < discOrder; q++ )
                     {
-                        const int offsetDOF = j * discOrder * discOrder + p * discOrder + q;
-                        dVarMB[offsetDOF]   = dVar[col_dtoc_dofmap[offsetDOF]];
+                        const int offsetDOF = k * discOrder * discOrder + p * discOrder + q;
+                        localDtoc[offsetDOF] = ( fDiscontinuous ? offsetDOF : dataGLLNodes[p][q][k] - 1 );
                     }
+            dtoc = &localDtoc;
         }
-        else
-        {
-            for( unsigned j = 0; j < entities.size(); j++ )
-                for( int p = 0; p < discOrder; p++ )
-                    for( int q = 0; q < discOrder; q++ )
-                    {
-                        const int offsetDOF = j * discOrder * discOrder + p * discOrder + q;
-                        dVarMB[offsetDOF]   = dVar[row_dtoc_dofmap[offsetDOF]];
-                    }
-        }
+        for( unsigned j = 0; j < entities.size(); j++ )
+            for( int p = 0; p < discOrder; p++ )
+                for( int q = 0; q < discOrder; q++ )
+                {
+                    const int offsetDOF = j * discOrder * discOrder + p * discOrder + q;
+                    dVarMB[offsetDOF]   = dVar[( *dtoc )[offsetDOF]];
+                }
 
         // Set the tag data
-        MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities, &dVarMB[0] ) );
+        if( entities.size() ) MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVarMB[0] ) );
     }
     else
     {
@@ -2801,7 +3536,8 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
                     dVar[i] += dTotalSample / trmesh->vecFaceArea[i];
                 }
             }
-            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities, &dVar[0] ) );
+            if( entities.size() )
+                MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
         else /* discMethod == DiscretizationType_PCLOUD */
         {
@@ -2829,8 +3565,100 @@ moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& sol
                 dVar[j]        = dSample;
             }
 
-            MB_CHK_ERR( m_interface->tag_set_data( solnTag, entities, &dVar[0] ) );
+            if( entities.size() )
+                MB_CHK_ERR( mbi->tag_set_data( solnTag, entities.data(), entities.size(), &dVar[0] ) );
         }
+    }
+
+    return moab::MB_SUCCESS;
+}
+}  // namespace
+
+
+moab::ErrorCode moab::TempestOnlineMap::DefineAnalyticalSolution( moab::Tag& solnTag,
+                                                                  const std::string& solnName,
+                                                                  moab::Remapper::IntersectionContext ctx,
+                                                                  sample_function testFunction,
+                                                                  moab::Tag* clonedSolnTag,
+                                                                  std::string cloneSolnName )
+{
+    const bool outputEnabled = ( is_root );
+    int discOrder;
+    DiscretizationType discMethod;
+    // moab::EntityHandle meshset;
+    std::vector< moab::EntityHandle > entities;
+    Mesh* trmesh;
+    switch( ctx )
+    {
+        case Remapper::SourceMesh:
+            // meshset    = m_remapper->m_covering_source_set;
+            trmesh     = m_remapper->m_covering_source;
+            if( m_remapper->point_cloud_source )
+                entities.assign( m_remapper->m_covering_source_vertices.begin(), m_remapper->m_covering_source_vertices.end() );
+            else
+                entities = m_remapper->m_covering_source_ordered.handles;
+            discOrder  = m_nDofsPEl_Src;
+            discMethod = m_eInputType;
+            break;
+
+        case Remapper::TargetMesh:
+            // meshset = m_remapper->m_target_set;
+            trmesh = m_remapper->m_target;
+            if( m_remapper->point_cloud_target )
+                entities.assign( m_remapper->m_target_vertices.begin(), m_remapper->m_target_vertices.end() );
+            else
+                entities = m_remapper->m_target_ordered.handles;
+            discOrder  = m_nDofsPEl_Dest;
+            discMethod = m_eOutputType;
+            break;
+
+        default:
+            if( outputEnabled )
+                std::cout << "Invalid context specified for defining an analytical solution tag" << std::endl;
+            return moab::MB_FAILURE;
+    }
+
+    // Let us create teh solution tag with appropriate information for name, discretization order
+    // (DoF space)
+    MB_CHK_ERR( m_interface->tag_get_handle( solnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE, solnTag,
+                                             MB_TAG_DENSE | MB_TAG_CREAT ) );
+    if( clonedSolnTag != nullptr )
+    {
+        if( cloneSolnName.size() == 0 )
+        {
+            cloneSolnName = solnName + std::string( "Cloned" );
+        }
+        MB_CHK_ERR( m_interface->tag_get_handle( cloneSolnName.c_str(), discOrder * discOrder, MB_TYPE_DOUBLE,
+                                                 *clonedSolnTag, MB_TAG_DENSE | MB_TAG_CREAT ) );
+    }
+
+    // Cells that ExtendCoverageForAssembledRows migrated into the coverage are MOAB entities
+    // behind no TempestRemap face: sample them on a mesh built from those cells alone. Same
+    // vertex coordinates and connectivity, so an FV average or a GLL sample equals the one the
+    // providing rank computes on its own copy.
+    std::vector< moab::EntityHandle > appended;
+    if( ctx == Remapper::SourceMesh && m_nColsAppended > 0 && !m_remapper->point_cloud_source &&
+        entities.size() > trmesh->faces.size() )
+    {
+        appended.assign( entities.begin() + trmesh->faces.size(), entities.end() );
+        entities.resize( trmesh->faces.size() );
+    }
+    const std::vector< int >* dtoc = ( ctx == Remapper::SourceMesh ? &col_dtoc_dofmap : &row_dtoc_dofmap );
+    MB_CHK_ERR( sample_analytic_on_mesh( m_interface, trmesh, entities, dtoc, discOrder, discMethod, solnTag,
+                                         testFunction, outputEnabled ) );
+    if( !appended.empty() )
+    {
+        moab::EntityHandle tmpset;
+        MB_CHK_ERR( m_interface->create_meshset( MESHSET_SET, tmpset ) );
+        MB_CHK_ERR( m_interface->add_entities( tmpset, appended.data(), (int)appended.size() ) );
+        Mesh tmpmesh;
+        moab::Range tmpelems;
+        TempestRemapper::OrderedEntities tmpordered;
+        MB_CHK_ERR( m_remapper->convert_mesh_to_tempest_private( &tmpmesh, tmpset, tmpelems, nullptr, tmpordered ) );
+        tmpmesh.CalculateFaceAreas( false );
+        MB_CHK_ERR( sample_analytic_on_mesh( m_interface, &tmpmesh, tmpordered.handles, nullptr, discOrder, discMethod,
+                                             solnTag, testFunction, false ) );
+        MB_CHK_ERR( m_interface->delete_entities( &tmpset, 1 ) );
     }
 
     return moab::MB_SUCCESS;
@@ -2846,15 +3674,17 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
     int discOrder;
     // DiscretizationType discMethod;
     // moab::EntityHandle meshset;
-    moab::Range entities;
+    std::vector< moab::EntityHandle > entities;
     // Mesh* trmesh;
     switch( ctx )
     {
         case Remapper::SourceMesh:
             // meshset    = m_remapper->m_covering_source_set;
             // trmesh     = m_remapper->m_covering_source;
-            entities  = ( m_remapper->point_cloud_source ? m_remapper->m_covering_source_vertices
-                                                         : m_remapper->m_covering_source_entities );
+            if( m_remapper->point_cloud_source )
+                entities.assign( m_remapper->m_covering_source_vertices.begin(), m_remapper->m_covering_source_vertices.end() );
+            else
+                entities = m_remapper->m_covering_source_ordered.handles;
             discOrder = m_nDofsPEl_Src;
             // discMethod = m_eInputType;
             break;
@@ -2862,8 +3692,10 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
         case Remapper::TargetMesh:
             // meshset = m_remapper->m_target_set;
             // trmesh  = m_remapper->m_target;
-            entities =
-                ( m_remapper->point_cloud_target ? m_remapper->m_target_vertices : m_remapper->m_target_entities );
+            if( m_remapper->point_cloud_target )
+                entities.assign( m_remapper->m_target_vertices.begin(), m_remapper->m_target_vertices.end() );
+            else
+                entities = m_remapper->m_target_ordered.handles;
             discOrder = m_nDofsPEl_Dest;
             // discMethod = m_eOutputType;
             break;
@@ -2880,11 +3712,15 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
     const int ntotsize = entities.size() * discOrder * discOrder;
     std::vector< double > exactSolution( ntotsize, 0.0 ), projSolution( ntotsize, 0.0 );
     MB_CHK_ERR( m_interface->tag_get_name( exactTag, exactTagName ) );
-    MB_CHK_ERR( m_interface->tag_get_data( exactTag, entities, &exactSolution[0] ) );
     MB_CHK_ERR( m_interface->tag_get_name( approxTag, projTagName ) );
-    MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities, &projSolution[0] ) );
+    if( entities.size() )
+    {
+        MB_CHK_ERR( m_interface->tag_get_data( exactTag, entities.data(), entities.size(), &exactSolution[0] ) );
+        MB_CHK_ERR( m_interface->tag_get_data( approxTag, entities.data(), entities.size(), &projSolution[0] ) );
+    }
 
     const auto& ovents = m_remapper->m_overlap_entities;
+    const int nodesPerFace = discOrder * discOrder;
 
     std::vector< double > errnorms( 4, 0.0 ), globerrnorms( 4, 0.0 );  //  L1Err, L2Err, LinfErr
     double sumarea = 0.0;
@@ -2895,7 +3731,24 @@ moab::ErrorCode moab::TempestOnlineMap::ComputeMetrics( moab::Remapper::Intersec
         const int tgtidx = m_remapper->m_overlap->vecTargetFaceIx[i];
         if( tgtidx < 0 ) continue;  // skip ghost target faces
         const double ovarea = m_remapper->m_overlap->vecFaceArea[i];
-        const double error  = fabs( exactSolution[tgtidx] - projSolution[tgtidx] );
+
+        // exactSolution/projSolution are flattened (entity, node) arrays -- nodesPerFace
+        // (discOrder*discOrder) doubles per face -- not one value per face. vecSourceFaceIx /
+        // vecTargetFaceIx are plain face indices, so the lookup has to expand into the right
+        // block instead of indexing the flattened array directly (which, for discOrder>1,
+        // silently read an unrelated face's node value). Average over every node of the face:
+        // an overlap piece is a sub-region of the whole spectral element, not a single GLL
+        // node, and no piece-to-node correspondence exists to pick just one. The averaged
+        // per-face error is the same value on every piece touching that face regardless of how
+        // many pieces it was split into or which rank computed them, so the area-weighted
+        // total below reduces to a pure per-target-face sum -- decomposition-invariant, since
+        // target faces are uniquely owned (never replicated) across ranks.
+        const int faceidx = ( ctx == Remapper::SourceMesh ? srcidx : tgtidx );
+        double error       = 0.0;
+        for( int k = 0; k < nodesPerFace; ++k )
+            error += fabs( exactSolution[faceidx * nodesPerFace + k] - projSolution[faceidx * nodesPerFace + k] );
+        error /= nodesPerFace;
+
         errnorms[0] += ovarea * error;
         errnorms[1] += ovarea * error * error;
         errnorms[3] = ( error > errnorms[3] ? error : errnorms[3] );

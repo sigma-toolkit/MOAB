@@ -19,7 +19,14 @@ function(DISTCHECK_SETUP)
 
   set(DISTCHECK_PARALLEL_LEVEL "" CACHE STRING "Parallel build level used by distcheck")
   if(ENABLE_PYMOAB)
-    message(FATAL_ERROR "CMake distcheck does not support deprecated ENABLE_PYMOAB installs; install PyMOAB separately")
+    # distcheck installs into a staging prefix and then asserts the prefix is empty again after
+    # an uninstall; the deprecated PyMOAB install writes into the interpreter's site-packages,
+    # outside that prefix, so the check cannot account for it. That is a reason to skip the
+    # target, not to refuse to configure the project at all.
+    message(WARNING "distcheck does not support deprecated ENABLE_PYMOAB installs; "
+                    "the 'distcheck' target will not be available. "
+                    "Install PyMOAB separately (pip) to use it.")
+    return()
   endif()
   set(_distcheck_cache_names
     BUILD_DOCUMENTATION BUILD_SHARED_LIBS CMAKE_BUILD_TYPE CMAKE_C_COMPILER

@@ -72,7 +72,7 @@ commgraph_test_LDADD = $(LDADD) $(FCLIBS)
 endif
 
 if HAVE_TEMPESTREMAP
-  HDF5_TESTS += imoab_coupler imoab_coupler_twohop imoab_phatm_ocn_coupler imoab_scrip imoab_dualmap_caas imoab_spmv_bfb
+  HDF5_TESTS += imoab_coupler imoab_coupler_twohop imoab_phatm_ocn_coupler test_mapweights_bcast imoab_scrip imoab_dualmap_caas imoab_spmv_bfb imoab_gll_target
   imoab_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_coupler_twohop_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_phatm_ocn_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
@@ -81,6 +81,16 @@ if HAVE_TEMPESTREMAP
   imoab_read_compute_map_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_dualmap_caas_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_spmv_bfb_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  imoab_gll_target_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += gll_assembly_test
+  gll_assembly_test_SOURCES = gll_assembly_test.cpp
+  gll_assembly_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += coverage_extend_test
+  coverage_extend_test_SOURCES = coverage_extend_test.cpp
+  coverage_extend_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += mesh_boundary_test
+  mesh_boundary_test_SOURCES = mesh_boundary_test.cpp
+  mesh_boundary_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
   HDF5_TESTS += test_mapweights_bcast
   test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)
@@ -92,9 +102,20 @@ if HAVE_NETCDF_OR_PNETCDF
   imoab_map_r2l_SOURCES = imoab_map_r2l.cpp
 endif
 
+if HAVE_ZOLTAN
+# Same source as the serial test/io case, run here because this directory's LOG_COMPILER is
+# mpiexec: the seam/pole vertex invariants are what break when one rank owns a single side of a
+# seam, which a serial run cannot exhibit. The parallel SCRIP read partitions with RCBZOLTAN.
+  NETCDF_TESTS += scrip_seam_par_test
+  scrip_seam_par_test_SOURCES = $(srcdir)/../io/scrip_seam_test.cpp
+endif
+
 if HAVE_EXTMESHES
   HDF5_TESTS +=  imoab_apg2_ol_coupler
-  DEFS += -DEXT_DATA_DIR="$(builddir)/../../sandbox/MeshFiles/"
+# The inner quotes have to survive the shell so the macro expands to a string literal: unquoted,
+# GCC's predefined linux=1 rewrites any path component spelled "linux" (moab-linux-full ->
+# moab-1-full) and the test reads from a directory that does not exist.
+  DEFS += -DEXT_DATA_DIR='"$(builddir)/../../sandbox/MeshFiles/"'
   imoab_apg2_ol_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 endif
 
@@ -234,6 +255,7 @@ imoab_coupler_bilin_SOURCES = imoab_coupler_bilin.cpp
 imoab_domain_culling_SOURCES = imoab_domain_culling.cpp
 imoab_dualmap_caas_SOURCES = imoab_dualmap_caas.cpp
 imoab_spmv_bfb_SOURCES = imoab_spmv_bfb.cpp
+imoab_gll_target_SOURCES = imoab_gll_target.cpp
 
 par_intx_sph_SOURCES = par_intx_sph.cpp
 par_intx_sph_LDADD = $(LDADD)
@@ -262,6 +284,8 @@ EXTRA_DIST = imoab_coupler_utils.hpp imoab_dualmap_caas_bfb.sh \
              regression/configs/scrip.cfg \
              regression/configs/setwithgid.cfg \
              regression/configs/spmv_bfb.cfg \
+             regression/configs/gll_target_fv_cgll.cfg \
+             regression/configs/gll_target_cgll_cgll.cfg \
              regression/run_imoab_tests.sh.in
 FORTDEFS = $(FCDEFS)
 PPFCCOMPILE = $(FC) $(FORTDEFS) $(DEFAULT_INCLUDES) $(INCLUDES) \

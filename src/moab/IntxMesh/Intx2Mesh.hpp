@@ -12,6 +12,7 @@
 #include <sstream>
 #include <fstream>
 #include <map>
+#include <string>
 #include <ctime>
 #include <cstdlib>
 #include <cstdio>
@@ -51,6 +52,12 @@ class Intx2Mesh
 {
   public:
     Intx2Mesh( Interface* mbimpl );
+
+    /// Which element DoF tag the coverage mesh must carry (default GLOBAL_DOFS).
+    void set_coverage_dof_tag_name( const std::string& name )
+    {
+        coverageDofTagName = name;
+    }
 
     virtual ~Intx2Mesh();
 
@@ -216,6 +223,12 @@ class Intx2Mesh
 
     Tag neighTgtEdgeTag;  // will store edge borders for each tgt cell
 
+    /// Name of the per-element degree-of-freedom tag that construct_covering_set() carries to
+    /// the coverage cells along with GLOBAL_ID. A continuous spectral-element source uses
+    /// GLOBAL_DOFS (the default); a discontinuous one uses its own per-element numbering
+    /// (e.g. DGLOBAL_DOFS), and the kernels cannot associate coverage DoFs without it.
+    std::string coverageDofTagName{ "GLOBAL_DOFS" };
+
     Tag orgSendProcTag;  /// for coverage mesh, will store the original sender
     Tag imaskTag;        // if it exists, use it for filtering the source or target cells
 
@@ -241,7 +254,24 @@ class Intx2Mesh
     double epsilon_area;
 
     std::vector< double > allBoxes;
+    // Tolerance for the per-pair geometric test that decides whether one source cell and one
+    // target cell can possibly intersect (bounding_boxes_overlap in
+    // computeIntersectionBetweenTgtAndSrc). This is a correctness filter and must stay at the
+    // scale of the mesh sag: a pair that passes it is projected onto the target's gnomonic
+    // plane, and a source cell belonging to a different panel projects to a meaningless polygon
+    // that can report spurious intersections far outside the target cell.
     double box_error;
+    // Tolerance for deciding covering-set membership -- which source cells get migrated to which
+    // rank. This one is deliberately generous (a cell diagonal or more), because dropping a cell
+    // here silently loses a real overlap near a partition boundary. It is kept separate from
+    // box_error on purpose: widening the coverage margin must not widen the correctness filter.
+    double coverage_box_error;
+    // Coverage margin actually in force. Falls back to box_error when the coverage boxes were
+    // never built (serial paths, in-plane intersection), so behaviour there is unchanged.
+    double coverage_box_tol() const
+    {
+        return ( coverage_box_error > box_error ? coverage_box_error : box_error );
+    }
     /* \brief Local root of the kdtree */
     EntityHandle localRoot;
     Range localEnts;  // this range is for local elements of interest, euler cells, or "first mesh"

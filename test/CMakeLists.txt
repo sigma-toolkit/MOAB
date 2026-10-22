@@ -11,6 +11,9 @@ if( MOAB_HAVE_HDF5 )
   add_subdirectory(h5file)
 endif()
 add_subdirectory(obb)
+if( MOAB_HAVE_HDF5 )
+  add_subdirectory(tool_regression)
+endif()
 add_subdirectory(perf)
 
 set(TEST_COMP_FLAGS "-DMESHDIR=${MOAB_ABSSRC_DIR}/MeshFiles/unittest")
@@ -241,7 +244,7 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                     parallel/imoab_ptest2.cpp parallel/imoab_read_compute_map.cpp
                     parallel/imoab_scrip.cpp parallel/imoab_setwithGid.cpp parallel/imoab_phatm_ocn_coupler.cpp
                     parallel/imoab_apg2_ol_coupler.cpp parallel/imoab_spmv_bfb.cpp
-                    parallel/imoab_dualmap_caas.cpp )
+                    parallel/imoab_dualmap_caas.cpp parallel/imoab_gll_target.cpp )
     
     foreach( fname ${MBTR_TESTS} )
       string( REPLACE ".cpp" "" base ${fname} )
@@ -250,6 +253,41 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       set_target_properties( ${noparbase} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
       target_link_libraries( ${noparbase} MOAB ${TEMPESTREMAP_LIBRARIES} )
       add_test( ${noparbase} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/${noparbase} ${MPIEXEC_POSTFLAGS} )
+    endforeach()
+
+    # SharedDofDirectory + GllRowAssembler: assembled values must be bit-identical to the
+    # single-rank result, so the same executable runs at several rank counts.
+    add_executable( gll_assembly_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/gll_assembly_test.cpp )
+    set_target_properties( gll_assembly_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( gll_assembly_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    foreach( np 1 2 3 4 )
+      add_test( NAME gll_assembly_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/gll_assembly_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
+    endforeach()
+
+    # TempestRemapper::AppendCoverageEntities keeps the TempestRemap coverage mesh in step with
+    # the coverage entity list (the row assembly of a continuous-GLL target extends both).
+    add_executable( coverage_extend_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/coverage_extend_test.cpp )
+    set_target_properties( coverage_extend_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( coverage_extend_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    add_test( NAME coverage_extend_test
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                      ${EXECUTABLE_OUTPUT_PATH}/coverage_extend_test ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( coverage_extend_test PROPERTIES LABELS "mbtempest_se" TIMEOUT 120 )
+
+    # TempestRemapper::MeshHasBoundary answers for the mesh as a whole: the two-rank cases put
+    # the hole on the partition cut, where no rank can see it in its own share.
+    add_executable( mesh_boundary_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/mesh_boundary_test.cpp )
+    set_target_properties( mesh_boundary_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( mesh_boundary_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    foreach( np 1 2 )
+      add_test( NAME mesh_boundary_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/mesh_boundary_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( mesh_boundary_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np}
+                            TIMEOUT 120 )
     endforeach()
 
     # iMOAB BfB / tolerance / exit-code regression harness.
@@ -272,7 +310,7 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     # ${MOAB_BUILD}/test/parallel); MBCMPFILES is the h5m comparator the
     # tol-mode configs require. Both are wired through ENVIRONMENT below.
     set(_imoab_bfb_configs
-        dualmap_caas spmv_bfb
+        dualmap_caas spmv_bfb gll_target_fv_cgll gll_target_cgll_cgll
         coupler coupler_bfb coupler_bilin coupler_twohop
         map_target read_compute_map map_r2l
         phatm_ocn_coupler domain_culling scrip setwithgid ptest2)
@@ -299,8 +337,11 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       COMMENT "Running all iMOAB BfB regression configs via ctest")
 
     # Fortran tests
-    set( MBTRF_TESTS parallel/imoab_ptest.F parallel/imoab_coupler_fortran.F90 parallel/imoab_coupler_caas.F90  )
-    
+    set( MBTRF_TESTS )
+    if ( ENABLE_FORTRAN )
+      set( MBTRF_TESTS parallel/imoab_ptest.F parallel/imoab_coupler_fortran.F90 parallel/imoab_coupler_caas.F90  )
+    endif ( ENABLE_FORTRAN )
+
     foreach( fname ${MBTRF_TESTS} )
       string( REPLACE ".F90" "" base ${fname} ) # For F90
       string( REPLACE ".F" "" base ${base} ) # For F77
@@ -322,3 +363,13 @@ endif ( MOAB_HAVE_MPI AND MPI_FOUND )
 if(MOAB_HAVE_TEMPESTREMAP AND MOAB_BUILD_MBTEMPEST_TESTS)
   add_subdirectory(mbtempest_regression)
 endif()
+
+# ------------------------------------------------------------------------------------------
+# ctest banners. Everything registered here is a mesh test unless it reads or writes a file
+# format (io), exercises the iMOAB interface (iMOAB), or drives something else on top of the
+# mesh rather than the mesh itself (general).
+# ------------------------------------------------------------------------------------------
+moab_banner_matching( io "^(mhdf_public_test|TestMHDFParallel|file_options_test)$" )
+moab_banner_matching( iMOAB "^imoab_" )
+moab_banner_matching( general "^(test_remapping$|gll_assembly_test|test_prog_opt$)" )
+moab_banner_remaining( core )

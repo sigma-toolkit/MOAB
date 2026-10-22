@@ -256,6 +256,14 @@ int ncFile2;
 
 typedef Eigen::Map< Eigen::VectorXd > EigenV;
 
+// Largest difference norm seen over the metadata fields (areas, fractions, coordinates).
+// The weight matrix alone does not make two maps equal: area_b normalises the projection and
+// frac_a/frac_b carry the masking, so a serial-vs-parallel comparison that looks only at S can
+// pass while the fields a consumer reads differ.
+static double g_max_field_diff = 0.0;
+// Largest difference norm over area_a/area_b alone: the fields that enter the weights.
+static double g_max_area_diff = 0.0;
+
 void diff_vect( const char* var_name, int n )
 {
     // compare frac_a between maps
@@ -274,6 +282,9 @@ void diff_vect( const char* var_name, int n )
     double maxV = diff.maxCoeff( &imax );
     std::cout << var_name << " diff norm: " << diff.norm() << " min at " << imin << " : " << minV << " max at " << imax
               << " : " << maxV << "\n";
+    if( diff.norm() > g_max_field_diff ) g_max_field_diff = diff.norm();
+    if( ( std::string( var_name ) == "area_a" || std::string( var_name ) == "area_b" ) && diff.norm() > g_max_area_diff )
+        g_max_area_diff = diff.norm();
     return;
 }
 
@@ -286,7 +297,9 @@ void diff_2d_vect( const char* var_name, int n )
     EigenV fa1( fraca1.data(), n );
     GET_2D_DBL_VAR2( var_name, idfa2, fraca2 );
     EigenV fa2( fraca2.data(), n );
-    std::cout << var_name << " diff norm: " << ( fa1 - fa2 ).norm() << "\n";
+    const double dnorm = ( fa1 - fa2 ).norm();
+    std::cout << var_name << " diff norm: " << dnorm << "\n";
+    if( dnorm > g_max_field_diff ) g_max_field_diff = dnorm;
     return;
 }
 
@@ -312,6 +325,25 @@ int main( int argc, char* argv[] )
     opts.addOpt< int >( "print_differences,p", "print differences ", &print_diff );
     double tolerance = -1.0;
     opts.addOpt< double >( "tolerance,t", "tolerance for pass/fail (exit code 1 if diff norm exceeds this)", &tolerance );
+    // An absolute bound on ||W1-W2|| is a different bound per map: the norm accumulates over
+    // every nonzero, so the same few-ulp-per-weight agreement reads as 1e-12 on a 38k-entry map
+    // and 1e-11 on a 3.8M-entry one. Dividing by ||W1|| gives a size-independent measure, so one
+    // number can hold across the suite without being slack on the small maps.
+    double rel_tolerance = -1.0;
+    opts.addOpt< double >( "rel_tolerance,r",
+                           "relative tolerance for pass/fail: compare ||W1-W2||/||W1|| instead of ||W1-W2||, so the "
+                           "bound does not tighten per weight as the map grows. Combined with -t when both are given",
+                           &rel_tolerance );
+    bool check_areas = false;
+    opts.addOpt< void >( "check_areas,A",
+                         "also apply the tolerance to area_a/area_b (the fields the weights are normalised by), "
+                         "but not to frac or the coordinate arrays whose conventions differ between map writers",
+                         &check_areas );
+    bool check_fields = false;
+    opts.addOpt< void >( "check_fields,a",
+                         "also apply the tolerance to area_a/b, frac_a/b, xc/yc and the vertex arrays, not just to "
+                         "the weight matrix",
+                         &check_fields );
 
     opts.parseCommandLine( argc, argv );
 
@@ -447,10 +479,40 @@ int main( int argc, char* argv[] )
     diff_2d_vect( "yv_b", nb1 * nv_b );
 
     double diffNorm = diff.norm();
+
+    // ||W1|| is the reference the relative bound is taken against. A zero reference means map 1
+    // has no weights at all, in which case any difference is total: report it rather than
+    // dividing by zero.
+    const double refNorm = weight1.norm();
+    const double relDiffNorm = ( refNorm > 0.0 ? diffNorm / refNorm : ( diffNorm > 0.0 ? HUGE_VAL : 0.0 ) );
+    if( rel_tolerance >= 0.0 )
+    {
+        std::cout << " relative diff norm: " << std::setprecision( 16 ) << relDiffNorm << " ( ||W1-W2|| " << diffNorm
+                  << " / ||W1|| " << refNorm << " )\n";
+    }
+
     if( tolerance >= 0.0 && diffNorm > tolerance )
     {
         std::cout << " FAILED: diff norm " << std::setprecision( 16 ) << diffNorm << " exceeds tolerance " << tolerance
                   << "\n";
+        return 1;
+    }
+    if( rel_tolerance >= 0.0 && relDiffNorm > rel_tolerance )
+    {
+        std::cout << " FAILED: relative diff norm " << std::setprecision( 16 ) << relDiffNorm
+                  << " exceeds relative tolerance " << rel_tolerance << "\n";
+        return 1;
+    }
+    if( check_areas && tolerance >= 0.0 && g_max_area_diff > tolerance )
+    {
+        std::cout << " FAILED: largest area diff norm " << std::setprecision( 16 ) << g_max_area_diff
+                  << " exceeds tolerance " << tolerance << "\n";
+        return 1;
+    }
+    if( check_fields && tolerance >= 0.0 && g_max_field_diff > tolerance )
+    {
+        std::cout << " FAILED: largest field (area/frac/coordinate) diff norm " << std::setprecision( 16 )
+                  << g_max_field_diff << " exceeds tolerance " << tolerance << "\n";
         return 1;
     }
 
@@ -458,6 +520,11 @@ int main( int argc, char* argv[] )
     {
         std::cout << " PASSED: diff norm " << std::setprecision( 16 ) << diffNorm << " within tolerance " << tolerance
                   << "\n";
+    }
+    if( rel_tolerance >= 0.0 )
+    {
+        std::cout << " PASSED: relative diff norm " << std::setprecision( 16 ) << relDiffNorm
+                  << " within relative tolerance " << rel_tolerance << "\n";
     }
 
     return 0;

@@ -3,17 +3,23 @@ version: 2.1
 
 orbs:
   docker: circleci/docker@2.1.2
-  codecov: codecov/codecov@3.0.0
+  codecov: codecov/codecov@6.1.0
 
 jobs:
   build:
     working_directory: ~/fathomteam/moab
     parallelism: 1
-    shell: /bin/bash --login
+    shell: /bin/bash -eo pipefail
+    environment:
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+      # Avoid OMPIO collective HDF5 read failures with Ubuntu's OpenMPI 4.1.
+      OMPI_MCA_io: romio321
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
-    - image: cimg/base:2024.12
+    - image: cimg/base:2026.09
     steps:
     # Machine Setup
     #   If you break your build into multiple jobs with workflows, you will probably want to do the parts of this that are relevant in each
@@ -23,21 +29,36 @@ jobs:
     #   This would typically go in either a build or a build-and-test job when using workflows
     # Run the setup and install any pre-dependencies for building MOAB 
     - run: |
-        sudo apt -yy update && sudo apt -yy install gfortran cmake libhdf5-mpi-dev libnetcdf-mpi-dev libmetis-dev libopenblas-dev libeigen3-dev
+        sudo apt -yy update && sudo apt -yy install gfortran cmake libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libtrilinos-zoltan-dev libmetis-dev libopenblas-dev libeigen3-dev
         autoreconf -fi
     # Run the actual configuration command
     - run: |
-        ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
+        ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-pnetcdf=/usr --with-zoltan=/usr --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
         make all -j4
-        make check -j4
+    # The mbtempest regression suite is silent under automake until it finishes
+    - run:
+        name: Autotools tests
+        no_output_timeout: 60m
+        command: make check -j4 VERBOSE=1
+    - run:
+        name: Collect test diagnostics
+        when: always
+        command: bash config/ci/collect-logs.sh test config.log
+    - store_artifacts:
+        path: ci-logs
   cmakebuild:
     working_directory: ~/fathomteam/moab-cmake
     parallelism: 1
-    shell: /bin/bash --login
+    shell: /bin/bash -eo pipefail
+    environment:
+      OMPI_MCA_rmaps_base_oversubscribe: "1"
+      OMPI_MCA_io: romio321
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
-    - image: cimg/base:2024.12
+    - image: cimg/base:2026.09
     steps:
     # Machine Setup
     #   If you break your build into multiple jobs with workflows, you will probably want to do the parts of this that are relevant in each
@@ -47,49 +68,84 @@ jobs:
     #   This would typically go in either a build or a build-and-test job when using workflows
     # Run the setup and install any pre-dependencies for building MOAB 
     - run: |
-        sudo apt -yy update && sudo apt -yy install gfortran cmake ninja-build libhdf5-mpi-dev libnetcdf-mpi-dev libmetis-dev libopenblas-dev libeigen3-dev
-        # autoreconf -fi
+        sudo apt -yy update && sudo apt -yy install gfortran cmake ninja-build autoconf automake libtool libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libtrilinos-zoltan-dev libmetis-dev libopenblas-dev libeigen3-dev
+    # TempestRemap is not packaged; build the same source the autotools jobs download
+    # (--download-tempestremap=master) so the CMake side exercises src/Remapping, mbtempest
+    # and the remapping regression suite too.
+    - run:
+        name: Build TempestRemap
+        command: |
+          mkdir -p ~/tpl && cd ~/tpl
+          curl -sSL https://github.com/E3SM-Project/tempestremap/archive/refs/heads/master.tar.gz | tar xz
+          cd tempestremap-master
+          autoreconf -fi
+          # TempestRemap is LT_INIT([disable-shared]), so it ships a static archive, and
+          # libtool adds the PIC flag to those objects only when pic_mode is exactly "yes"
+          # (bare --with-pic; --with-pic=1 leaves it at "default"). MOAB defaults to
+          # BUILD_SHARED_LIBS=ON, and libMOAB.so cannot absorb a non-PIC archive
+          # (ld: "relocation R_X86_64_PC32 ... recompile with -fPIC").
+          ./configure --prefix=$HOME/tpl/tempestremap --with-pic \
+            --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi \
+            --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi CC=mpicc CXX=mpicxx \
+            LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi -L/usr/lib/x86_64-linux-gnu/openblas-serial"
+          make -j4 install
     # Run the actual configuration command
     - run: |
-        # ./configure --with-eigen3=/usr/include/eigen3 --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77
-        cmake . -DENABLE_MPI=ON -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_Fortran_COMPILER=mpif90 -DENABLE_HDF5=ON -DHDF5_DIR=/usr/lib/x86_64-linux-gnu/hdf5/openmpi -DENABLE_NETCDF=ON -DNETCDF_DIR=/usr/lib/x86_64-linux-gnu/netcdf/mpi -DENABLE_EIGEN3=ON #  -G Ninja
+        cmake . -DENABLE_MPI=ON -DCMAKE_C_COMPILER=mpicc -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_Fortran_COMPILER=mpif90 -DENABLE_HDF5=ON -DHDF5_DIR=/usr/lib/x86_64-linux-gnu/hdf5/openmpi -DENABLE_NETCDF=ON -DNETCDF_DIR=/usr/lib/x86_64-linux-gnu/netcdf/mpi -DENABLE_EIGEN=ON -DENABLE_PNETCDF=ON -DPNETCDF_DIR=/usr -DENABLE_ZOLTAN=ON -DZOLTAN_DIR=/usr -DENABLE_TEMPESTREMAP=ON -DTEMPESTREMAP_DIR=$HOME/tpl/tempestremap -DMOAB_BUILD_MBTEMPEST_TESTS=ON
         make all -j4
-        make check -j4
+    - run:
+        name: CMake tests (including the mbtempest regression matrix)
+        no_output_timeout: 60m
+        command: ctest --output-on-failure
+    - run:
+        name: Collect test diagnostics
+        when: always
+        command: bash config/ci/collect-logs.sh Testing CMakeFiles
+    - store_artifacts:
+        path: ci-logs
   coverage-job:
     working_directory: ~/fathomteam/moab-cov
     parallelism: 1
-    shell: /bin/bash --login
+    shell: /bin/bash -eo pipefail
+    environment:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     # To see the list of pre-built images that CircleCI provides for most common languages see
     # https://circleci.com/docs/2.0/circleci-images/
     docker:
-    - image: cimg/base:2024.12
+    - image: cimg/base:2026.09
     steps:
-    # Machine Setup
-    #   If you break your build into multiple jobs with workflows, you will probably want to do the parts of this that are relevant in each
-    # The following `checkout` command checks out your code to your working directory. 
     - checkout
-    # Dependencies
-    #   This would typically go in either a build or a build-and-test job when using workflows
-    # Run the setup and install any pre-dependencies for building MOAB 
-    - run: |
-        sudo apt -yy update
-        sudo apt -yy install gfortran libhdf5-mpi-dev libnetcdf-mpi-dev libpnetcdf-dev libmetis-dev libopenblas-dev libeigen3-dev lcov gcovr
-        autoreconf -fi
-    # Run the actual configuration command
-    - run: |
-        ./configure --enable-debug --disable-optimize --with-eigen3=/usr/include/eigen3 --download-tempestremap=master --with-pnetcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/openmpi --with-netcdf=/usr/lib/x86_64-linux-gnu/netcdf/mpi --with-metis=/usr LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/openmpi/ -L/usr/lib/x86_64-linux-gnu/openblas-serial" --with-mpi=/usr/lib/x86_64-linux-gnu/openmpi CC=mpicc CXX=mpicxx FC=mpif90 F77=mpif77 CFLAGS="-O0 -fprofile-arcs -ftest-coverage" FCFLAGS="-O0 -fprofile-arcs -ftest-coverage" FFLAGS="-O0 -fprofile-arcs -ftest-coverage" CXXFLAGS="-O0 -fprofile-arcs -ftest-coverage" LDFLAGS="-lgcov" LIBS="--coverage" FLIBS="--coverage"
-        make all -j4
-        make check -j4 -k
-        lcov -c -d . -o coverage.info --no-external
-        lcov -r coverage.info "`pwd`/test/*.*" -o coverage_sk.info
-        curl -fLso codecov https://codecov.io/bash
-        chmod +x codecov
-        ./codecov -t "f9031728-4456-4464-b9e6-e240ab823fec"
-        # ./codecov -t CODECOV_TOKEN
+    - run:
+        name: Install coverage tools
+        command: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build gcovr
+    - run:
+        name: Build a small serial CMake coverage configuration
+        command: bash config/ci/coverage.sh build
+    - run:
+        name: Coverage unit tests
+        no_output_timeout: 6m
+        command: bash config/ci/coverage.sh test
+    - run:
+        name: Collect test diagnostics
+        when: always
+        command: bash config/ci/collect-logs.sh build_coverage/Testing build_coverage/CMakeFiles
+    - store_artifacts:
+        path: ci-logs
+    - run:
+        name: Generate coverage report
+        command: bash config/ci/coverage.sh report
+    - codecov/upload:
+        files: coverage.xml
+        disable_search: true
+        fail_on_error: true
+
   dockerbuild:
     docker:
       # replace with your preferred image
-      - image: cimg/base:2021.07
+      - image: cimg/base:2026.09
     steps:
       - docker/build:
           image: vijaysm/moab-root
@@ -106,11 +162,11 @@ workflows:
   coverage_build:
     jobs:
       - coverage-job:
-        filters:
-            branches:
-              only:
-                - master
-                - develop
+          filters:
+              branches:
+                only:
+                  - master
+                  - develop
   docker_build:
     jobs:
       # - dockerbuild
@@ -131,4 +187,3 @@ workflows:
             branches:
               only:
                 - release/*
-

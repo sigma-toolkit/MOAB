@@ -157,11 +157,6 @@ run_and_save "CGLL→FV o4-o1 mono3" map_cgll_fv_o4_o1_mono3.nc \
   -g GLOBAL_DOFS -g GLOBAL_ID --monotonicity 3 --verify --var SV \
   -f map_cgll_fv_o4_o1_mono3.nc
 
-run_and_save "CGLL→FV o4-o1 nobubble" map_cgll_fv_o4_o1_nobubble.nc \
-  -t 5 -l ne30_se_o4.h5m -l rll90.h5m -w -m cgll -m fv -o 4 -o 1 \
-  -g GLOBAL_DOFS -g GLOBAL_ID --nobubble --verify --var SV \
-  -f map_cgll_fv_o4_o1_nobubble.nc
-
 # ==============================================================================
 # Step 4: FV-CGLL and CGLL-CGLL baselines
 # ==============================================================================

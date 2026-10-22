@@ -23,6 +23,9 @@
 #include "moab/Core.hpp"
 
 #include <cmath>
+#include <algorithm>
+#include <map>
+#include <vector>
 #include <sstream>
 #include <iostream>
 #include <iomanip>
@@ -46,6 +49,17 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "tagname,n", "tag to compare (compare all tags if not specified)", &tag_name );
     opts.addOpt< int >( "dimension,d", "topological dimension of entities to compare", &dim );
     opts.addOpt< std::string >( "outfile,o", "output file with differences", &outfile );
+    int expect_parts = -1;
+    opts.addOpt< int >( "parts,p",
+                        "require file 2 to carry exactly this many PARALLEL_PARTITION sets, each non-empty; "
+                        "exit with status 4 otherwise (a file with fewer parts than the ranks reading it leaves "
+                        "ranks with no partition, and the parallel reader crashes on them)",
+                        &expect_parts );
+    bool check_coords = false;
+    opts.addOpt< void >( "check_coords,c",
+                         "compare the vertex coordinates of every element matched by GLOBAL_ID, in connectivity "
+                         "order, and exit with status 3 on any bitwise difference (no tag comparison)",
+                         &check_coords );
 
     opts.parseCommandLine( argc, argv );
 
@@ -131,6 +145,96 @@ int main( int argc, char* argv[] )
         std::cout << "cannot compare tags, because number of entities is different:" << ents.size() << " "
                   << ents2.size() << "\n";
         exit( 1 );
+    }
+
+    if( expect_parts >= 0 )
+    {
+        Tag ptag;
+        Range psets;
+        int nparts = 0, nempty = 0;
+        if( MB_SUCCESS == mb2->tag_get_handle( "PARALLEL_PARTITION", ptag ) )
+        {
+            mb2->get_entities_by_type_and_tag( 0, MBENTITYSET, &ptag, nullptr, 1, psets );
+            nparts = (int)psets.size();
+            for( Range::iterator it = psets.begin(); it != psets.end(); ++it )
+            {
+                int n = 0;
+                mb2->get_number_entities_by_dimension( *it, 2, n );
+                if( n == 0 ) nempty++;
+            }
+        }
+        std::cout << "file 2 partition sets: " << nparts << " (expected " << expect_parts << "), empty: " << nempty
+                  << "\n";
+        if( nparts != expect_parts || nempty )
+        {
+            delete mb;
+            delete mb2;
+            return 4;
+        }
+        if( !check_coords )
+        {
+            delete mb;
+            delete mb2;
+            return 0;
+        }
+    }
+
+    if( check_coords )
+    {
+        // Are these two files the same mesh, to the bit? Used by the mbtempest regression suite
+        // to make sure a partitioned copy of a mesh still has the coordinates of the original,
+        // so that a serial-vs-parallel compare measures the decomposition and nothing else.
+        std::vector< int > gids1( ents.size() );
+        MB_CHK_SET_ERR( mb->tag_get_data( mb->globalId_tag(), ents, &gids1[0] ), "can't get global id on first entities" );
+        size_t nElemDiff = 0, nCoordDiff = 0, nMissing = 0, nConnDiff = 0;
+        double maxAbs = 0.0;
+        int firstBad  = -1;
+        size_t k      = 0;
+        for( Range::iterator it = ents.begin(); it != ents.end(); ++it, ++k )
+        {
+            std::map< int, EntityHandle >::const_iterator f = cGidHandle2.find( gids1[k] );
+            if( f == cGidHandle2.end() )
+            {
+                nMissing++;
+                continue;
+            }
+            const EntityHandle *c1, *c2;
+            int n1, n2;
+            MB_CHK_SET_ERR( mb->get_connectivity( *it, c1, n1 ), "connectivity 1" );
+            MB_CHK_SET_ERR( mb2->get_connectivity( f->second, c2, n2 ), "connectivity 2" );
+            if( n1 != n2 )
+            {
+                nConnDiff++;
+                nElemDiff++;
+                continue;
+            }
+            std::vector< double > x1( 3 * n1 ), x2( 3 * n2 );
+            MB_CHK_SET_ERR( mb->get_coords( c1, n1, &x1[0] ), "coords 1" );
+            MB_CHK_SET_ERR( mb2->get_coords( c2, n2, &x2[0] ), "coords 2" );
+            bool bad = false;
+            for( int j = 0; j < 3 * n1; j++ )
+            {
+                if( x1[j] != x2[j] )
+                {
+                    bad = true;
+                    nCoordDiff++;
+                    maxAbs = std::max( maxAbs, std::fabs( x1[j] - x2[j] ) );
+                }
+            }
+            if( bad )
+            {
+                nElemDiff++;
+                if( firstBad < 0 ) firstBad = gids1[k];
+            }
+        }
+        std::cout << "coordinate check over " << ents.size() << " elements: " << nElemDiff
+                  << " with differing vertex coordinates (" << nCoordDiff << " coordinates, max |dx| = " << std::scientific
+                  << maxAbs << "), " << nConnDiff << " with a different vertex count, " << nMissing
+                  << " without a GLOBAL_ID match in file 2\n";
+        if( firstBad >= 0 ) std::cout << "first differing element GLOBAL_ID: " << firstBad << "\n";
+        delete mb;
+        delete mb2;
+        return ( nElemDiff || nMissing ) ? 3 : 0;
     }
 
     if( tag_name.length() > 0 )  // old tool

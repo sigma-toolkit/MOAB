@@ -16,6 +16,11 @@
 #include "moab/Remapping/TempestOnlineMap.hpp"
 
 #include <algorithm>
+#include <climits>
+#include <cstdlib>
+#include <fstream>
+#include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -202,6 +207,63 @@ inline void deterministicSparseMatTransposeVecMulNative( const typename moab::Te
 }
 ///////////////////////////////////////////////////////////////////////////////
 
+// Row-by-row product from a CSR plan whose entries are already in the order they must be summed.
+inline void deterministicSparseMatVecMulSorted( const std::vector< int >& rowPtr,
+                                                const std::vector< int >& col,
+                                                const std::vector< double >& val,
+                                                const typename moab::TempestOnlineMap::WeightColVector& x,
+                                                typename moab::TempestOnlineMap::WeightRowVector& result )
+{
+    const int nrows = (int)rowPtr.size() - 1;
+    for( int r = 0; r < nrows; ++r )
+    {
+        double sum = 0.0;
+        for( int k = rowPtr[r]; k < rowPtr[r + 1]; ++k ) sum += val[k] * x( col[k] );
+        result( r ) = sum;
+    }
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void moab::TempestOnlineMap::BuildApplyPlan()
+{
+    // One entry list per row, ordered by the GLOBAL id of the column (col_gdofmap), not by the
+    // local column index. Local column numbering follows the coverage: it differs between
+    // decompositions, and columns appended by the cross-rank row assembly sit at the end. Two
+    // ranks holding the same row (or one rank and a serial run) sum the same terms in the same
+    // order and get the same bits. Entries whose column has no global id (there are none for a
+    // well-formed map) sort after the others, by local index.
+    const int nrows = (int)m_weightMatrix.rows();
+    m_applyRowPtr.assign( nrows + 1, 0 );
+    m_applyCol.clear();
+    m_applyVal.clear();
+    m_applyCol.reserve( m_weightMatrix.nonZeros() );
+    m_applyVal.reserve( m_weightMatrix.nonZeros() );
+    std::vector< std::tuple< long, int, double > > row;  // (sort key, local col, value)
+    for( int r = 0; r < nrows; ++r )
+    {
+        row.clear();
+        for( WeightMatrix::InnerIterator it( m_weightMatrix, r ); it; ++it )
+        {
+            const int c    = (int)it.col();
+            const long key = ( c < (int)col_gdofmap.size() && col_gdofmap[c] != UINT_MAX )
+                                 ? (long)col_gdofmap[c]
+                                 : (long)UINT_MAX + 1L + c;
+            row.emplace_back( key, c, it.value() );
+        }
+        std::sort( row.begin(), row.end() );
+        for( const auto& e : row )
+        {
+            m_applyCol.push_back( std::get< 1 >( e ) );
+            m_applyVal.push_back( std::get< 2 >( e ) );
+        }
+        m_applyRowPtr[r + 1] = (int)m_applyCol.size();
+    }
+    m_applyPlanStale = false;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& srcVals,
                                                       std::vector< double >& tgtVals,
                                                       bool transpose )
@@ -229,6 +291,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
                 m_rowVector( row_dtoc_dofmap[i] ) = srcVals[i];  // permute and set the row (source) vector properly
         }
 
+        // A row assembled across ranks is held by every sharer of its node; count it once, on
+        // the owner, or the adjoint would add its contribution once per sharer.
+        if( !m_rowOwned.empty() )
+            for( size_t i = 0; i < m_rowOwned.size() && (int)i < m_rowVector.size(); ++i )
+                if( !m_rowOwned[i] ) m_rowVector( i ) = 0.0;
+
         // Now apply the adjoint operator: m_colVector = m_weightMatrix.adjoint() * m_rowVector;
         deterministicSparseMatTransposeVecMulClean( m_weightMatrix, m_rowVector, m_colVector );
         // deterministicSparseMatTransposeVecMul( m_weightMatrix, m_rowVector, m_colVector );
@@ -255,12 +323,34 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
             output_file << i << " " << col_gdofmap[col_dtoc_dofmap[i]] + 1 << "  " << srcVals[i] << "\n";
 #endif
         }
-        
-        // Now apply the operator: m_rowVector = m_weightMatrix * m_colVector;
-        deterministicSparseMatVecMulClean( m_weightMatrix, m_colVector, m_rowVector );
+
+        // Now apply the operator: m_rowVector = m_weightMatrix * m_colVector, every row summed in
+        // ascending global column id (see BuildApplyPlan), so the result does not depend on how
+        // the columns are numbered locally.
+        if( m_applyPlanStale ) this->BuildApplyPlan();
+        deterministicSparseMatVecMulSorted( m_applyRowPtr, m_applyCol, m_applyVal, m_colVector, m_rowVector );
+        // deterministicSparseMatVecMulClean( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMul( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulNative( m_weightMatrix, m_colVector, m_rowVector );
         // deterministicSparseMatVecMulKahan( m_weightMatrix, m_colVector, m_rowVector );
+
+        // BfB diagnostics: the vectors this apply saw, keyed by global DoF id so files from
+        // different rank counts can be compared -- "C <source gdof> <value>" for every column
+        // with a value, "R <target gdof> <owned> <result>" for every row. One file per rank.
+        if( const char* dumpfile = getenv( "MBTEMPEST_DUMP_APPLY" ) )
+        {
+            static int applyId = 0;
+            std::ofstream ofs( std::string( dumpfile ) + "." + std::to_string( applyId++ ) + "." +
+                               std::to_string( rank ) );
+            ofs.precision( 17 );
+            for( int c = 0; c < m_colVector.size(); ++c )
+                if( (size_t)c < col_gdofmap.size() && col_gdofmap[c] != UINT_MAX )
+                    ofs << "C " << col_gdofmap[c] << " " << m_colVector( c ) << "\n";
+            for( int r = 0; r < m_rowVector.size(); ++r )
+                if( (size_t)r < row_gdofmap.size() && row_gdofmap[r] != UINT_MAX )
+                    ofs << "R " << row_gdofmap[r] << " " << ( this->IsRowEmitted( r ) ? 1 : 0 ) << " "
+                        << m_rowVector( r ) << "\n";
+        }
 
         // Permute the resulting target data back
 #ifdef VERBOSE

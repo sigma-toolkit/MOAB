@@ -1511,7 +1511,7 @@ bool NCHelper::Node3D::operator<( const NCHelper::Node3D& other ) const
         return false;
     if( coords[2] <= other.coords[2] - tolerance )
         return true;
-    else if( coords[0] >= other.coords[0] + tolerance )
+    else if( coords[2] >= other.coords[2] + tolerance )
         return false;
 
     return false;

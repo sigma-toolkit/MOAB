@@ -753,6 +753,9 @@ void check_equal( const moab::Range& A,
 
 #endif  // #ifdef MOAB_RANGE_HPP
 
+// Compare (gid, value) pairs against a baseline file; err_code is 0 on success and 1 on any
+// mismatch or read error, printed here. It never calls flag_error(): outside the unit-test
+// runner there is no jump target, and a longjmp to an unset buffer spins forever.
 void check_baseline_file( std::string basefile,
                           std::vector< int >& gids,
                           std::vector< double >& vals,
@@ -776,8 +779,7 @@ void check_baseline_file( std::string basefile,
     if( !fs.is_open() )
     {
         printf( "[%d]: error opening baseline file %s.\n", rank, basefile.c_str() );
-        flag_error();
-        return;
+        return;  // err_code stays 1; the caller decides how to fail
     }
     std::map< int, double > mapVals;
     int id     = 0;
@@ -793,16 +795,14 @@ void check_baseline_file( std::string basefile,
         if( it == mapVals.end() )
         {
             printf( "[%d]: value not found. Index: %zu, GID: %d\n", rank, i, gids[i] );
-            flag_error();
-            return;
+            return;  // err_code stays 1; the caller decides how to fail
         }
 
         if( fabs( it->second - vals[i] ) > eps )
         {
-            printf( "[%d]: value out of range. Index: %zu, GID: %d, Value: %2.14f, Expected: %3.14f, Error: %3.14f\n", 
+            printf( "[%d]: value out of range. Index: %zu, GID: %d, Value: %.17g, Expected: %.17g, Error: %.3g\n", 
                     rank, i, gids[i], vals[i], it->second, fabs( it->second - vals[i] ) );
-            flag_error();
-            return;
+            return;  // err_code stays 1; the caller decides how to fail
         }
     }
     err_code = 0;  // no error

@@ -739,7 +739,11 @@ AC_ARG_WITH( [zoltan],
                  WITH_ZOLTAN=yes
                  ZOLTAN_DIR="$withval"
                  test -d "$withval" || AC_MSG_ERROR([Not a directory: with-zoltan=$withval])
-                 if test -d "$withval/include"; then
+                 if test -f "$withval/include/zoltan_cpp.h"; then
+                   ZOLTAN_INC_FLAGS="-I$withval/include"
+                 elif test -f "$withval/include/trilinos/zoltan_cpp.h"; then
+                   ZOLTAN_INC_FLAGS="-I$withval/include/trilinos"
+                 elif test -d "$withval/include"; then
                    ZOLTAN_INC_FLAGS="-I$withval/include"
                  else
                    ZOLTAN_INC_FLAGS="-I$withval"
@@ -973,7 +977,9 @@ if test "xyes" = "x$WITH_ZOLTAN"; then
                       [ZOLTAN_LIBS="-lzoltan $PARMETIS_LIBS $METIS_LIBS"],
                       [unset ac_cv_lib_zoltan_Zoltan_LB_Partition
                       AC_CHECK_LIB([zoltan],[Zoltan_LB_Partition],[ZOLTAN_LIBS="-lzoltan $SCOTCH_LIBS $PARMETIS_LIBS $METIS_LIBS"],
-                      [AC_MSG_ERROR([zoltan library not found or not usable.  Perhaps you need to specify --with-parmetis=@<:@DIR@:>@ or --with-metis=@<:@DIR@:>@ and/or --with-scotch=@<:@DIR@:>@?])],
+                      [AC_CHECK_LIB([trilinos_zoltan],[Zoltan_LB_Partition],[ZOLTAN_LIBS="-ltrilinos_zoltan"],
+                        [AC_MSG_ERROR([zoltan library not found or not usable.  Perhaps you need to specify --with-parmetis=@<:@DIR@:>@ or --with-metis=@<:@DIR@:>@ and/or --with-scotch=@<:@DIR@:>@?])],
+                        [$SCOTCH_LIBS $PARMETIS_LIBS $METIS_LIBS])],
                       [$SCOTCH_LIBS $PARMETIS_LIBS $METIS_LIBS])],
                       [$PARMETIS_LIBS $METIS_LIBS])])
       LDFLAGS="$old_LDFLAGS"
@@ -1184,6 +1190,8 @@ AC_CONFIG_FILES([Makefile
                  test/perf/point_location/Makefile
                  test/io/Makefile
                  test/parallel/Makefile
+                 test/mbtempest_regression/Makefile
+                 test/tool_regression/Makefile
                  tools/Makefile
                  tools/mbcoupler/Makefile
                  tools/mcnpmit/Makefile
@@ -1201,6 +1209,12 @@ AC_CONFIG_FILES([Makefile
 
 AC_CONFIG_FILES([test/parallel/regression/run_imoab_tests.sh:test/parallel/regression/run_imoab_tests.sh.in],
                 [chmod +x test/parallel/regression/run_imoab_tests.sh])
+
+AC_CONFIG_FILES([test/mbtempest_regression/run_mbtempest_tests.sh:test/mbtempest_regression/run_mbtempest_tests.sh.in],
+                [chmod +x test/mbtempest_regression/run_mbtempest_tests.sh])
+
+AC_CONFIG_FILES([test/tool_regression/run_tool_tests.sh:test/tool_regression/run_tool_tests.sh.in],
+                [chmod +x test/tool_regression/run_tool_tests.sh])
 
 DISTCHECK_CONFIGURE_FLAGS="$DISTCHECK_CONFIGURE_FLAGS --enable-static=$enable_static --enable-shared=$enable_shared"
 # DISTCHECK_CONFIGURE_FLAGS="$USER_CONFIGURE_CMD"

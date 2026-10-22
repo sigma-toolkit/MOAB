@@ -18,3 +18,6 @@ target_link_libraries( obb_time MOAB ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES} )
 add_executable( obb_tree_tool obb_tree_tool.cpp)
 set_target_properties( obb_tree_tool PROPERTIES COMPILE_FLAGS "${MOAB_DEFINES}" )
 target_link_libraries( obb_tree_tool MOAB ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES} )
+
+# Oriented-bounding-box trees over a mesh.
+moab_banner_remaining( core )

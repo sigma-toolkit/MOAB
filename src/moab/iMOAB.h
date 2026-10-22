@@ -1110,12 +1110,38 @@ ErrCode iMOAB_MergeVertices( iMOAB_AppID pid );
 /**
  * @brief Set the number of ghost layers for the map.
  *
+ * Call before iMOAB_ComputeMeshIntersectionOnSphere(), which builds the coverage mesh with this
+ * many layers of source cells around each rank's share (none unless called). The conservative
+ * FV and SE maps need none. The FV methods whose stencils read the coverage mesh (bilin,
+ * intbilin, delaunay, invdist) may need a halo on more than one rank: when the coverage is cut
+ * inside a stencil, iMOAB_ComputeScalarProjectionWeights() fails and names this call with the
+ * halo mbtempest selects (2 layers for bilin and intbilin, 3 for delaunay and invdist). A value
+ * of -2 gives every rank the whole source mesh.
+ *
  * @param[in] pid (iMOAB_AppID) The unique pointer to the map application ID.
  * @param[in] n_src_ghost_layers (int*) The number of ghost layers for source.
  * @param[in] n_tgt_ghost_layers (int*) The number of ghost layers for target.
  * @return ErrCode The error code indicating success or failure.
  */
 ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* n_tgt_ghost_layers );
+
+/**
+ * @brief Choose how covering-set membership is decided for the next coverage computation.
+ *
+ * The gnomonic method keeps one 2D bounding box per cube panel: tighter around a curved
+ * patch, so fewer source cells are migrated. The 3D method keeps a single axis-aligned box
+ * per rank: simpler, but a poor fit on a sphere, so it over-selects and migrates more. This
+ * mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
+ * defaults to gnomonic.
+ *
+ * Requesting one or more source ghost layers forces the 3D method regardless of this setting.
+ * Call before iMOAB_ComputeCoverageMesh() / iMOAB_ComputeMeshIntersectionOnSphere().
+ *
+ * @param[in] pid (iMOAB_AppID) The unique pointer to the intersection application ID.
+ * @param[in] use_gnomonic (int*) Nonzero for gnomonic 2D boxes, zero for a single 3D box.
+ * @return ErrCode The error code indicating success or failure.
+ */
+ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic );
 
 /**
  * @brief Compute the source coverage mesh that completely encompasses the target surface mesh on a sphere.
@@ -1274,6 +1300,21 @@ ErrCode iMOAB_WriteMapFile(
  * The mesh intersection data-structure is used along with conservative remapping techniques in TempestRemap to compute
  * the projection weights for transferring the tag (\p soln_tag_name) from \p pid_src to \p pid_target applications.
  *
+ * \note
+ * For a continuous-GLL target ("cgll"), the rows of nodes shared between ranks are assembled across ranks: every
+ * sharing rank receives the same complete row (the terms of every element meeting at the node, summed in ascending
+ * element GLOBAL_ID order), so the weights are identical to the serial map on any rank count and every rank applies
+ * its own copy without a reduction. The assembled row may reference source degrees of freedom that a neighbour's
+ * element brought in; the source cells carrying them are migrated into this rank's coverage set once, here. A
+ * coverage communication graph (iMOAB_CoverageGraph, iMOAB_ComputeCommGraph onto the intersection application)
+ * built BEFORE this call knows nothing of those cells. When it came from iMOAB_ComputeCommGraph over this
+ * application's own communicator (both sides on the coupler ranks, as in the E3SM driver), this call rebuilds it
+ * with the same arguments; a graph over a joint component-coupler communicator cannot be rebuilt from here, and a
+ * receive through it fails with a message naming the fix (build it after this call). Setting the environment
+ * variable MOAB_GLL_ASSEMBLY=legacy restores the
+ * previous behaviour (each rank normalises its partial rows by its own partial nodal area; copies of a shared node
+ * then differ between ranks) for A/B comparison only.
+ *
  * <B>Operations:</B> Collective
  *
  * \param[in] pid_intersection (iMOAB_AppID)                The unique pointer to the intersection application ID.
@@ -1283,8 +1324,11 @@ ErrCode iMOAB_WriteMapFile(
  * \param[in] disc_order_source   (int *)                   The discretization order for the solution field on the source grid.
  * \param[in] disc_method_target  (iMOAB_String)            The discretization type ("fv", "cgll", "dgll") for the solution field on the source grid.
  * \param[in] disc_order_target   (int *)                   The discretization order for the solution field on the source grid.
- * \param[in] fNoBubble           (int *)                   The flag to indicate whether to use bubbles in the interior of SE nodes.
- *                                                          Default: true i.e., no bubbles used.
+ * \param[in] fNoBubble           (int *)                   Set to 0 (bubble on; the value every MOAB driver uses) so the GLL nodal areas of a
+ *                                                          spectral-element mesh sum to its face areas and an FV->SE or SE->SE map can be
+ *                                                          consistent and conservative at once; 1 drops the bubble and leaves the map
+ *                                                          conservative only to the quadrature error of the element areas. A null pointer
+ *                                                          also means bubble on.
  * \param[in] fMonotoneTypeID     (int *)                   The flag to indicate whether solution monotonicity is to be preserved. 0: none, 1: mono.
  * \param[in] fVolumetric         (int *)                   The flag to indicate whether we need to compute volumetric projection weights.
  * \param[in] fNoConservation     (int *)                   The flag to indicate whether to ignore conservation of solution field during projection.

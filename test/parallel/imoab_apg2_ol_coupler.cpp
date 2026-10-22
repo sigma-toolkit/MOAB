@@ -35,10 +35,13 @@
 #include "imoab_coupler_utils.hpp"
 
 #ifdef EXT_DATA_DIR
+// EXT_DATA_DIR is defined as a string literal, not stringified here: stringifying expands the
+// path through the preprocessor first, and GCC's predefined linux=1 would rewrite a build
+// directory such as moab-linux-full into moab-1-full.
 #ifdef __cplusplus
-const std::string ExtMeshDir( STRINGIFY(EXT_DATA_DIR) );
+const std::string ExtMeshDir( EXT_DATA_DIR );
 #else
-const char* ExtMeshDir = STRINGIFY(EXT_DATA_DIR);
+const char* ExtMeshDir = EXT_DATA_DIR;
 #endif
 #else
 #error Specify EXT_DATA_DIR to compile test
@@ -495,7 +498,7 @@ int main( int argc, char* argv[] )
 #endif
     MPI_Barrier( MPI_COMM_WORLD );
 
-    int fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 1, fNoConserve = 0, fNoBubble = 1, fInverseDistanceMap = 0;
+    int fMonotoneTypeID = 0, fVolumetric = 0, fValidate = 1, fNoConserve = 0, fNoBubble = 0, fInverseDistanceMap = 0;
 
 #ifdef ENABLE_ATMOCN_COUPLING
 #ifdef VERBOSE

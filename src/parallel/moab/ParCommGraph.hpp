@@ -176,6 +176,18 @@ class ParCommGraph
     {
         cover_set = cover;
     }
+    /// Coverage generation (TempestRemapper::GetCoverageGeneration) this graph was built from,
+    /// or -1 when it was not built from a coverage set. A receive through this graph onto a
+    /// coverage that changed since (the row assembly of a continuous-GLL target adds source
+    /// cells) would leave the newer cells without data, so iMOAB refuses it.
+    int get_coverage_generation() const
+    {
+        return coverage_generation;
+    }
+    void set_coverage_generation( int gen )
+    {
+        coverage_generation = gen;
+    }
 
     // return local graph for a specific task
     ErrorCode split_owned_range( int sender_rank, Range& owned );
@@ -250,6 +262,7 @@ class ParCommGraph
     int rankInJoin, joinSize;
     int compid1, compid2;
     int context_id;          // used to identify the other comp for intersection
+    int coverage_generation = -1;  // see get_coverage_generation()
     EntityHandle cover_set;  // will be initialized only if it is the receiver parcomm graph, in
                              // CoverageGraph
 
@@ -292,6 +305,12 @@ class ParCommGraph
     std::map< int, std::vector< int > >
         map_index;  // from index in involved[] to index in values[] of tag, for each corr task
     std::map< int, std::vector< int > > map_ptr;  //  lmap[ie], lmap[ie+1], pointer into map_index[corrTask]
+    // Number of ids this side of a DOF_BASED graph was settled with (valuesComp.size() in
+    // settle_comm_by_ids): one per element for a cell graph, nP*nP per element for a GLL one. A
+    // tag carries (its doubles per entity) * (entities / ids) doubles per id -- a 16-component
+    // tag moves 16 doubles per cell id but one double per GLL node id -- and the transfers size
+    // and index the buffers with that, so a multi-component tag survives a cell-id graph.
+    int n_ids_settled = -1;
 };
 
 }  // namespace moab

@@ -10,6 +10,12 @@ if HAVE_TEMPESTREMAP
   LDADD += $(TEMPESTREMAP_LIBS)
 endif
 
+if HAVE_NETCDF
+  # Several tools call the NetCDF API directly. A shared libMOAB does not
+  # supply those symbols to the tool's link command.
+  LDADD += $(NETCDF_LIBS)
+endif
+
 # For old (pre 1.10.x) versions of Automake
 docdir = @docdir@
 
@@ -31,6 +37,7 @@ EXTRA_DIST = docs/README.md \
              docs/measure.md \
              docs/hexmodops.md \
              docs/mbsize.md \
+             docs/mbpart.md \
              docs/mbskin.md \
              docs/mbsurfplot.md \
              docs/mbtagprop.md \
@@ -104,6 +111,7 @@ else
 endif
 
 if ENABLE_mbpart
+  doc_DATA += docs/mbpart.md
   bin_PROGRAMS += mbpart
   AM_CPPFLAGS += $(ZOLTAN_INC_FLAGS) 
   AM_CPPFLAGS += $(METIS_INCLUDES) 

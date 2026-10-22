@@ -277,8 +277,15 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
         vecDimSizes[0] = ( grid_rank == 2 ? 1 /* moab::TempestRemapper::RLL */ : 0 /* moab::TempestRemapper::CS */ );
         vecDimSizes[1] = grid_size;  // number of elements
         vecDimSizes[2] = grid_size;  // number of elements
-        rval           = mbImpl->tag_get_handle( "ClimateMetadata", 3, MB_TYPE_INTEGER, rectilinearTag,
-                                                 MB_TAG_SPARSE | MB_TAG_CREAT, vecDimSizes.data() );
+        // Deliberately created without a default value. It used to default to vecDimSizes,
+        // which made every entity that had never been tagged -- the root set, and the file set
+        // of any mesh loaded afterwards -- answer with *this* file's numbers. Reading a SCRIP
+        // grid and then an unstructured h5m mesh into one instance therefore left the h5m mesh
+        // looking like a rank-2 structured grid, and the map written from the pair claimed
+        // rank 2 on both sides. With no default an untagged set reports MB_TAG_NOT_FOUND,
+        // which is the honest answer and what TempestRemapper::LoadNativeMesh now relies on.
+        rval = mbImpl->tag_get_handle( "ClimateMetadata", 3, MB_TYPE_INTEGER, rectilinearTag,
+                                       MB_TAG_SPARSE | MB_TAG_CREAT );
         if( MB_ALREADY_ALLOCATED != rval && MB_SUCCESS != rval )
             MB_CHK_SET_ERR( rval, "can't create rectilinear sizes tag" );
 
@@ -327,10 +334,13 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
             double x, y;
             x             = xv[index_v_arr];
             y             = yv[index_v_arr];
-            double cosphi = cos( pideg * y );
-            double zmult  = sin( pideg * y );
-            double xmult  = cosphi * cos( x * pideg );
-            double ymult  = cosphi * sin( x * pideg );
+            double sinlat, coslat, sinlon, coslon;
+            nc_sincos_degrees( y, degrees, pideg, sinlat, coslat );
+            nc_sincos_degrees( x, degrees, pideg, sinlon, coslon );
+            double cosphi = coslat;
+            double zmult  = sinlat;
+            double xmult  = cosphi * coslon;
+            double ymult  = cosphi * sinlon;
             Node3D pt( xmult, ymult, zmult );
             vertex_map[pt] = 0;
         }
@@ -385,10 +395,13 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
             {
                 double x      = xv[index_v_arr];
                 double y      = yv[index_v_arr];
-                double cosphi = cos( pideg * y );
-                double zmult  = sin( pideg * y );
-                double xmult  = cosphi * cos( x * pideg );
-                double ymult  = cosphi * sin( x * pideg );
+                double sinlat, coslat, sinlon, coslon;
+                nc_sincos_degrees( y, degrees, pideg, sinlat, coslat );
+                nc_sincos_degrees( x, degrees, pideg, sinlon, coslon );
+                double cosphi = coslat;
+                double zmult  = sinlat;
+                double xmult  = cosphi * coslon;
+                double ymult  = cosphi * sinlon;
                 Node3D pt( xmult, ymult, zmult );
                 conn_arr[elem_index * nv + k] = vertex_map[pt];
             }
@@ -527,10 +540,13 @@ ErrorCode NCHelperScrip::redistribute_local_cells( int start_cell_idx, ParallelC
         {
             x        = xc[i];
             y        = yc[i];
-            cosphi   = cos( pideg * y );
-            zCell[i] = sin( pideg * y );
-            xCell[i] = cosphi * cos( x * pideg );
-            yCell[i] = cosphi * sin( x * pideg );
+            double sinlat, coslat, sinlon, coslon;
+            nc_sincos_degrees( y, degrees, pideg, sinlat, coslat );
+            nc_sincos_degrees( x, degrees, pideg, sinlon, coslon );
+            cosphi   = coslat;
+            zCell[i] = sinlat;
+            xCell[i] = cosphi * coslon;
+            yCell[i] = cosphi * sinlon;
         }
         MB_CHK_SET_ERR( mbZTool->repartition( xCell, yCell, zCell, start_cell_idx, "RCB", localGidCells ),
                         "Error in Zoltan partitioning" );

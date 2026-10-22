@@ -499,8 +499,8 @@ int main( int argc, char* argv[] )
                 CHECKIERR( ierr, "failed to get temperature field" );
                 int err_code = 1;
                 check_baseline_file( baseline, gidElems, tempElems, 1.e-9, err_code );
-                if( 0 == err_code )
-                    std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
+                CHECKIERR( err_code, "baseline test atm2ocn failed" )
+                std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
             }
         }
 

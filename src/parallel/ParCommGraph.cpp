@@ -3,7 +3,11 @@
  *
  */
 
+#include <cstring>
+
 #include "moab/ParCommGraph.hpp"
+
+#include <algorithm>
 // we need to recompute adjacencies for merging to work
 #include "moab/Core.hpp"
 #include "AEntityFactory.hpp"
@@ -731,11 +735,17 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
         // we do not want to get the tags by entity, it may be too expensive
         std::vector< std::vector< double > > valuesTags;
         valuesTags.resize( tag_handles.size() );
+        std::vector< int > perId( tag_handles.size(), 1 );  // doubles per settled id, for each tag
+        int bytes_per_id = 0;
         for( size_t i = 0; i < tag_handles.size(); i++ )
         {
             int bytes_per_tag;
             MB_CHK_ERR( mb->tag_get_bytes( tag_handles[i], bytes_per_tag ) );
             valuesTags[i].resize( owned.size() * bytes_per_tag / sizeof( double ) );
+            // one double per id for a GLL-node graph, the tag's component count for a cell graph
+            // (n_ids_settled is the number of ids this side was settled with)
+            if( n_ids_settled > 0 ) perId[i] = std::max< int >( 1, (int)valuesTags[i].size() / n_ids_settled );
+            bytes_per_id += perId[i] * (int)sizeof( double );
             // fill the whole array, we will pick up from here
             MB_CHK_ERR( mb->tag_get_data( tag_handles[i], owned, (void*)( valuesTags[i].data() ) ) );
         }
@@ -748,8 +758,7 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
             std::vector< int >& eids            = mit->second;
             std::vector< int >& index_in_values = map_index[receiver_proc];
             std::vector< int >& index_ptr       = map_ptr[receiver_proc];  // this is eids.size()+1;
-            int size_buffer                     = 4 + total_bytes_per_entity *
-                                      (int)eids.size();  // hopefully, below 2B; if more, we have a big problem ...
+            int size_buffer                     = 4 + bytes_per_id * (int)eids.size();
             ParallelComm::Buffer* buffer = new ParallelComm::Buffer( size_buffer );
             buffer->reset_ptr( sizeof( int ) );
 #ifdef VERBOSE
@@ -767,9 +776,14 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
                 int index_in_v = index_in_values[index_ptr[j]];
                 for( size_t i = 0; i < tag_handles.size(); i++ )
                 {
-                    // right now, move just doubles; but it could be any type of tag
-                    *( (double*)( buffer->buff_ptr ) ) = valuesTags[i][index_in_v];
-                    buffer->buff_ptr += 8;  // we know we are working with doubles only !!!
+                    // right now, move just doubles; but it could be any type of tag; the id's
+                    // doubles are contiguous in the flat tag array
+                    for( int c = 0; c < perId[i]; c++ )
+                    {
+                        const double value = valuesTags[i][static_cast< size_t >( index_in_v ) * perId[i] + c];
+                        std::memcpy( buffer->buff_ptr, &value, sizeof( value ) );
+                        buffer->buff_ptr += sizeof( value );
+                    }
                 }
             };
             *( (int*)buffer->mem_ptr ) = size_buffer;
@@ -939,11 +953,17 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
         // we do not want to get the tags by entity, it may be too expensive
         std::vector< std::vector< double > > valuesTags;
         valuesTags.resize( tag_handles.size() );
+        std::vector< int > perId( tag_handles.size(), 1 );  // doubles per settled id, for each tag
+        int bytes_per_id = 0;
         for( size_t i = 0; i < tag_handles.size(); i++ )
         {
             int bytes_per_tag;
             MB_CHK_ERR( mb->tag_get_bytes( tag_handles[i], bytes_per_tag ) );
             valuesTags[i].resize( owned.size() * bytes_per_tag / sizeof( double ) );
+            // one double per id for a GLL-node graph, the tag's component count for a cell graph
+            // (n_ids_settled is the number of ids this side was settled with)
+            if( n_ids_settled > 0 ) perId[i] = std::max< int >( 1, (int)valuesTags[i].size() / n_ids_settled );
+            bytes_per_id += perId[i] * (int)sizeof( double );
             // fill the whole array, we will pick up from here
             // we will fill this array, using data from received buffer
             // rval = mb->tag_get_data(owned, (void*)( valuesTags[i].data() ) );MB_CHK_ERR ( rval );
@@ -957,8 +977,7 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
             std::vector< int >& eids            = mit->second;
             std::vector< int >& index_in_values = map_index[sender_proc];
             std::vector< int >& index_ptr       = map_ptr[sender_proc];  // this is eids.size()+1;
-            int size_buffer                     = 4 + total_bytes_per_entity *
-                                      (int)eids.size();  // hopefully, below 2B; if more, we have a big problem ...
+            int size_buffer                     = 4 + bytes_per_id * (int)eids.size();
             ParallelComm::Buffer* buffer = new ParallelComm::Buffer( size_buffer );
             buffer->reset_ptr( sizeof( int ) );
 
@@ -972,10 +991,13 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
                 for( size_t i = 0; i < tag_handles.size(); i++ )
                 {
                     // right now, move just doubles; but it could be any type of tag
-                    double val = *( (double*)( buffer->buff_ptr ) );
-                    buffer->buff_ptr += 8;  // we know we are working with doubles only !!!
-                    for( int k = index_ptr[j]; k < index_ptr[j + 1]; k++ )
-                        valuesTags[i][index_in_values[k]] = val;
+                    for( int c = 0; c < perId[i]; c++ )
+                    {
+                        double val = *( (double*)( buffer->buff_ptr ) );
+                        buffer->buff_ptr += 8;  // we know we are working with doubles only !!!
+                        for( int k = index_ptr[j]; k < index_ptr[j + 1]; k++ )
+                            valuesTags[i][(size_t)index_in_values[k] * perId[i] + c] = val;
+                    }
                 }
             }
             // we are done with the buffer in which we received tags, release / delete it
@@ -1071,6 +1093,8 @@ void ParCommGraph::settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::v
     sort( vp.begin(), vp.end() );
 
     // vp[i].first, second
+
+    n_ids_settled = (int)valuesComp.size();
 
     // count now how many times some value appears in ordered (so in valuesComp)
     for( auto it = uniqueIDs.begin(); it != uniqueIDs.end(); ++it )

@@ -17,7 +17,7 @@ This directory contains miscellaneous tools built on MOAB. Some, like `mbconvert
 | `mbtagprop` | Propagate tags from entity sets to their contained entities |
 | `hexmodops` | Dual-based hex meshing research support |
 | `spheredecomp` | Decompose a tet mesh into hexes that resolve vertex-located spheres |
-| `mbpart` | Static partitioner — Zoltan / Metis / CHACO |
+| `mbpart` | Static partitioner — Zoltan / Metis ([mbpart.md](mbpart.md)) |
 | `mcnpmit` | Interpolate `.unv` meshes on MCNP meshtal files |
 | `qvdual` | Mesh visualization (Qt / VTK); hex-mesh dual support |
 | `vtkMOABReader` | MOAB reader plugin for VTK |

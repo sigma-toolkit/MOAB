@@ -269,15 +269,21 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/TempestRemapper.cpp
                         Remapping/TempestOnlineMap.cpp
                         Remapping/TempestLinearRemap.cpp
+                        Remapping/LinearRemapDualMesh.cpp
                         Remapping/TempestOnlineMapIO.cpp
                         Remapping/IntegerReprosum.cpp
+                        Remapping/SharedDofDirectory.cpp
+                        Remapping/GllRowAssembler.cpp
+                        Remapping/GllTargetAssembly.cpp
                         Remapping/netcdfcpp_par.hpp
                         )
   set( MOAB_INSTALL_HEADERS ${MOAB_INSTALL_HEADERS}
         moab/Remapping/Remapper.hpp
         moab/Remapping/TempestRemapper.hpp
         moab/Remapping/TempestOnlineMap.hpp
-        moab/Remapping/IntegerReprosum.hpp )
+        moab/Remapping/IntegerReprosum.hpp
+        moab/Remapping/SharedDofDirectory.hpp
+        moab/Remapping/GllRowAssembler.hpp )
 
 endif (MOAB_HAVE_TEMPESTREMAP)
 
