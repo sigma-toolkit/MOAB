@@ -314,6 +314,20 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                         --digest_prefix spmv_bfb_digest_omp4 )
       set_tests_properties( imoab_spmv_bfb_omp4 PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=4" )
     endif ( MOAB_HAVE_OPENMP )
+    # Same harness with the reordered batched kernel (row permutation + column relabel) forced on,
+    # so its SpMM-vs-per-field comparison exercises the permuted copy even on small, coherent maps
+    add_test( NAME imoab_spmv_bfb_reorder
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                      ${EXECUTABLE_OUTPUT_PATH}/imoab_spmv_bfb ${MPIEXEC_POSTFLAGS}
+                      --digest_prefix spmv_bfb_digest_reorder )
+    set_tests_properties( imoab_spmv_bfb_reorder PROPERTIES ENVIRONMENT "MOAB_SPMV_REORDER=1" )
+    if ( MOAB_HAVE_OPENMP )
+      add_test( NAME imoab_spmv_bfb_reorder_omp4
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/imoab_spmv_bfb ${MPIEXEC_POSTFLAGS}
+                        --digest_prefix spmv_bfb_digest_reorder_omp4 )
+      set_tests_properties( imoab_spmv_bfb_reorder_omp4 PROPERTIES ENVIRONMENT "MOAB_SPMV_REORDER=1;OMP_NUM_THREADS=4" )
+    endif ( MOAB_HAVE_OPENMP )
 
     # iMOAB BfB / tolerance / exit-code regression harness.
     #

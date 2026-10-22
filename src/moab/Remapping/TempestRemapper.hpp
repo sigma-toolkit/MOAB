@@ -599,6 +599,22 @@ class TempestRemapper : public Remapper
      */
     static const bool verbose = true;
 
+    /**
+     * @brief Shared source/target dof reordering for cache-coherent weight application.
+     *
+     * rowOrder[p] is the local target dof (matrix row) processed at position p; colRelabel[c]
+     * is the new index of local covering-source dof c. Derived from the sparsity of the first
+     * map between this source/target pair that needs it, and reused by every other map of the
+     * pair (scalar, flux, ...) so all of them apply in one common numbering. Empty until built;
+     * rebuilt by a map whose dof dimensions differ.
+     */
+    struct DofReordering
+    {
+        std::vector< int > rowOrder;
+        std::vector< int > colRelabel;
+    };
+    DofReordering sharedDofReordering;
+
   private:
     /**
      * @brief Convert all MOAB meshes to TempestRemap format.

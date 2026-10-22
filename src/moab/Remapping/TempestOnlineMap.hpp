@@ -729,8 +729,21 @@ class TempestOnlineMap : public OfflineMap
     WeightMatrix m_weightMatrix;
     WeightRowVector m_rowVector;
     WeightColVector m_colVector;
-    // Scratch blocks for the batched (sparse times dense) application; sized on first use
-    std::vector< double > m_spmmX, m_spmmY, m_spmmScratch;
+    // Batched (sparse times dense) application. The kernel reads either the weight matrix itself
+    // or, when the natural row order gathers X incoherently, a copy of it in the remapper's shared
+    // dof reordering (rows permuted, columns relabelled, every row's stored order unchanged).
+    struct ReorderedWeights
+    {
+        const void* key = nullptr;  // valuePtr() of the matrix this view was built for
+        long nnz        = -1;
+        bool permuted   = false;
+        std::vector< WeightMatrix::StorageIndex > outer, inner;
+        std::vector< double > vals;
+        std::vector< int > colmap, rowmap;  // local entity -> relabelled column / permuted row
+    };
+    ReorderedWeights m_reordered;
+    std::vector< double > m_spmmX, m_spmmY, m_spmmScratch;  // scratch, sized on first use
+    moab::ErrorCode PrepareBatchedApply();
 
 #endif
 
