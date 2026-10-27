@@ -19,6 +19,7 @@
 #include "MBTagConventions.hpp"
 
 #include <cassert>
+#include <algorithm>
 
 // #define ENABLE_DEBUG
 // #define CHECK_CONVEXITY
@@ -213,13 +214,19 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
     // now sort and orient the points in P, such that they are forming a convex polygon
     // this will be the foundation of our new mesh
     // this works if the polygons are convex
-    IntxUtils::SortAndRemoveDoubles2( P, nP, epsilon_1 );  // nP should be at most 8 in the end ?
+    // Collapse coincident intersection vertices: vertex_collapse_tol (if larger) cleans up
+    // near-degenerate geometry without retuning the general point matching tolerance.
+    IntxUtils::SortAndRemoveDoubles2( P, nP, std::max( epsilon_1, vertex_collapse_tol ) );
     // if there are more than 3 points, some area will be positive
 
     if( nP >= 3 )
     {
         for( int k = 1; k < nP - 1; k++ )
             area += IntxUtils::area2D( P, &P[2 * k], &P[2 * k + 2] );
+
+        // Drop slivers: zero area makes the caller skip the polygon (the `area > 0` test at
+        // the call sites) instead of emitting a near-degenerate overlap cell.
+        if( area < sliver_area_tol ) area = 0.0;
 #ifdef CHECK_CONVEXITY
         // each edge should be large enough that we can compute angles between edges
         for( int k = 0; k < nP; k++ )

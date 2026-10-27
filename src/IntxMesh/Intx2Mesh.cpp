@@ -43,8 +43,9 @@ int char_stat_ent( Interface* mbi, EntityHandle eh, Tag glid )
 Intx2Mesh::Intx2Mesh( Interface* mbimpl )
     : mb( mbimpl ), mbs1( 0 ), mbs2( 0 ), outSet( 0 ), gid( 0 ), TgtFlagTag( 0 ), tgtParentTag( 0 ), srcParentTag( 0 ),
       countTag( 0 ), srcNeighTag( 0 ), tgtNeighTag( 0 ), neighTgtEdgeTag( 0 ), orgSendProcTag( 0 ), imaskTag( 0 ),
-      tgtConn( nullptr ), srcConn( nullptr ), epsilon_1( 0.0 ), epsilon_area( 0.0 ), box_error( 0.0 ),
-      coverage_box_error( 0.0 ), localRoot( 0 ), my_rank( 0 )
+      tgtConn( nullptr ), srcConn( nullptr ), epsilon_1( 0.0 ), epsilon_area( 0.0 ),
+      sliver_area_tol( DEFAULT_SLIVER_AREA_TOL ), vertex_collapse_tol( DEFAULT_VERTEX_COLLAPSE_TOL ),
+      box_error( 0.0 ), coverage_box_error( 0.0 ), localRoot( 0 ), my_rank( 0 )
 #ifdef MOAB_HAVE_MPI
       ,
       parcomm( nullptr ), remote_cells( nullptr ), remote_cells_with_tracers( nullptr )

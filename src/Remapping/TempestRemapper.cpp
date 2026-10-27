@@ -1843,6 +1843,8 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
     mbintx->set_radius_source_mesh( radius_src );
     mbintx->set_radius_destination_mesh( radius_tgt );
     mbintx->set_box_error( boxeps );
+    mbintx->set_sliver_area_tolerance( m_sliver_area_tol );
+    mbintx->set_vertex_collapse_tolerance( m_vertex_collapse_tol );
 #ifdef MOAB_HAVE_MPI
     mbintx->set_parallel_comm( m_pcomm );
 #endif

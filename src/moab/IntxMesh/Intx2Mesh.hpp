@@ -51,6 +51,11 @@ class TupleList;
 class Intx2Mesh
 {
   public:
+    /// Default area below which an intersection polygon is treated as a sliver and dropped.
+    static constexpr double DEFAULT_SLIVER_AREA_TOL = 1.e-13;
+    /// Default distance below which two intersection vertices are collapsed into one.
+    static constexpr double DEFAULT_VERTEX_COLLAPSE_TOL = 1.e-12;
+
     Intx2Mesh( Interface* mbimpl );
 
     /// Which element DoF tag the coverage mesh must carry (default GLOBAL_DOFS).
@@ -123,6 +128,28 @@ class Intx2Mesh
     {
         epsilon_1    = eps;
         epsilon_area = eps * sqrt( eps );
+    }
+
+    //! Area below which an intersection polygon is discarded as a sliver. See sliver_area_tol.
+    void set_sliver_area_tolerance( double eps )
+    {
+        sliver_area_tol = eps;
+    }
+
+    double get_sliver_area_tolerance() const
+    {
+        return sliver_area_tol;
+    }
+
+    //! Distance below which two intersection vertices are collapsed. See vertex_collapse_tol.
+    void set_vertex_collapse_tolerance( double eps )
+    {
+        vertex_collapse_tol = eps;
+    }
+
+    double get_vertex_collapse_tolerance() const
+    {
+        return vertex_collapse_tol;
     }
 
 #ifdef MOAB_HAVE_MPI
@@ -252,6 +279,17 @@ class Intx2Mesh
 
     double epsilon_1;
     double epsilon_area;
+    // Absolute area below which an intersection polygon is discarded as a sliver rather than
+    // emitted as a cell of the overlap mesh. Slivers carry no meaningful weight but do carry
+    // near-degenerate geometry, so they are the usual source of machine-precision trouble
+    // downstream. Discarding them keeps the overlap mesh robust instead of relying on every
+    // consumer to cope. Settable via set_sliver_area_tolerance().
+    double sliver_area_tol;
+    // Distance below which two intersection vertices are treated as the same point and
+    // collapsed. Independent of epsilon_1 (which is the general merge/match tolerance) so
+    // that sliver removal can be tuned without perturbing intersection point matching.
+    // Settable via set_vertex_collapse_tolerance().
+    double vertex_collapse_tol;
 
     std::vector< double > allBoxes;
     // Tolerance for the per-pair geometric test that decides whether one source cell and one

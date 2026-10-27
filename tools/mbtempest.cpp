@@ -153,6 +153,8 @@ class ToolContext
     bool skip_intersection{ false };          ///< Skip intersection computation (for debugging)
     double boxeps{ 1e-7 };                    ///< Epsilon for bounding box checks
     double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
+    double sliverArea{ moab::Intx2Mesh::DEFAULT_SLIVER_AREA_TOL };  ///< Drop intersection cells below this area
+    double vertexCollapse{ moab::Intx2Mesh::DEFAULT_VERTEX_COLLAPSE_TOL };  ///< Collapse vertices closer than this
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
     moab::IntxAreaUtils::AreaMethod areaMethod{ moab::IntxAreaUtils::DEFAULT_AREA_METHOD };
 
@@ -434,6 +436,13 @@ class ToolContext
                                "Tolerance for matching/merging intersection points to existing mesh nodes and edges "
                                "(default=1e-12, TempestRemap's ReferenceTolerance)",
                                &epsrel );
+        opts.addOpt< double >( "sliver_area",
+                               "Discard intersection cells whose area is below this value, instead of emitting "
+                               "them as slivers (default=1e-13)",
+                               &sliverArea );
+        opts.addOpt< double >( "vertex_collapse",
+                               "Collapse intersection vertices closer together than this distance (default=1e-12)",
+                               &vertexCollapse );
 
         opts.addOpt< int >(
             "limiter",
@@ -1253,6 +1262,7 @@ int main( int argc, char* argv[] )
     remapper.SetAreaMethod( runCtx->areaMethod );
     // --rrmgrids: the two domains need not coincide, so cells may be partially covered.
     remapper.SetRegionalMesh( runCtx->rrmGrids );
+    remapper.SetIntersectionTolerances( runCtx->sliverArea, runCtx->vertexCollapse );
 
     // Area formula selected by --area_method (default: Van Oosterom-Strackee)
     moab::IntxAreaUtils areaAdaptor( runCtx->areaMethod );
@@ -1310,6 +1320,8 @@ int main( int argc, char* argv[] )
             moab::Intx2MeshOnSphere* mbintx = new moab::Intx2MeshOnSphere( mbCore, runCtx->areaMethod );
             mbintx->set_error_tolerance( runCtx->epsrel );
             mbintx->set_box_error( runCtx->boxeps );
+            mbintx->set_sliver_area_tolerance( runCtx->sliverArea );
+            mbintx->set_vertex_collapse_tolerance( runCtx->vertexCollapse );
             mbintx->set_radius_source_mesh( radius_src );
             mbintx->set_radius_destination_mesh( radius_dest );
 #ifdef MOAB_HAVE_MPI

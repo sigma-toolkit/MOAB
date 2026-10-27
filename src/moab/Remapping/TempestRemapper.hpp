@@ -230,6 +230,19 @@ class TempestRemapper : public Remapper
         return rrmgrids;
     }
 
+    /**
+     * @brief Robustness tolerances for the intersection mesh, forwarded to Intx2Mesh.
+     *
+     * Intersection polygons smaller than @p sliver_area are discarded, and vertices closer
+     * together than @p vertex_collapse are merged, so that near-degenerate slivers never reach
+     * the weight kernels. Must be set before ConstructCoveringSet() to take effect.
+     */
+    void SetIntersectionTolerances( double sliver_area, double vertex_collapse )
+    {
+        m_sliver_area_tol     = sliver_area;
+        m_vertex_collapse_tol = vertex_collapse;
+    }
+
     moab::ErrorCode ValidateGlobalIds( bool throw_error = true );
 
   private:
@@ -698,6 +711,10 @@ class TempestRemapper : public Remapper
     moab::Range        m_covering_source_vertices;
 
     IntxAreaUtils::AreaMethod m_area_method = IntxAreaUtils::DEFAULT_AREA_METHOD;
+
+    // Forwarded to Intx2Mesh in ConstructCoveringSet; see SetIntersectionTolerances().
+    double m_sliver_area_tol     = Intx2Mesh::DEFAULT_SLIVER_AREA_TOL;
+    double m_vertex_collapse_tol = Intx2Mesh::DEFAULT_VERTEX_COLLAPSE_TOL;
 
     bool rrmgrids       = false;
     bool is_parallel    = false;
