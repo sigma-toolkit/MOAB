@@ -744,13 +744,22 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
         map.source_edge_gids.push_back( source_topology.edges()[i].global_id );
     std::map< std::pair< int, int >, double > entries;
     std::set< EntityHandle > covered;
+    map.target_edge_fractions.assign( target_topology.edges().size(), 0.0 );
     for( size_t record_index = 0; record_index < decompositions.size(); ++record_index )
     {
         const EdgeIntersectionRecord& record = decompositions[record_index];
         const std::map< EntityHandle, size_t >::const_iterator row_it = target_rows.find( record.target_edge );
         if( row_it == target_rows.end() ) MB_CHK_SET_ERR( MB_FAILURE, "Decomposition references an unknown target edge" );
-        if( std::abs( record.recovered_fraction - 1.0 ) > tolerance )
+        if( !covered.insert( record.target_edge ).second )
+            MB_CHK_SET_ERR( MB_FAILURE, "Target edge " << record.target_edge << " has more than one decomposition" );
+        // An edge of a fully covered cell must itself be fully covered; keep that check strict,
+        // since a shortfall there is a geometry defect, not partial coverage.
+        if( record.bounds_covered_cell && std::abs( record.recovered_fraction - 1.0 ) > tolerance )
             MB_CHK_SET_ERR( MB_FAILURE, "Incomplete target-edge recovery fraction for edge " << record.target_edge );
+        if( record.recovered_fraction < -tolerance || record.recovered_fraction > 1.0 + tolerance )
+            MB_CHK_SET_ERR( MB_FAILURE, "Target-edge recovery fraction " << record.recovered_fraction
+                                                                         << " is outside [0, 1] for edge "
+                                                                         << record.target_edge );
         double recovered_length = 0.0;
         for( size_t segment_index = 0; segment_index < record.segments.size(); ++segment_index )
         {
@@ -758,6 +767,10 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
             if( segment.source_parent_gids.empty() ) MB_CHK_SET_ERR( MB_FAILURE, "Target segment has no source parent" );
             int selected_gid = 0;
             SphericalP0Reconstruction* selected = NULL;
+            // Probe the left side of the segment first (the coincident-edge ownership rule);
+            // if no candidate owns it, the segment lies on the source domain's rim with source
+            // only on the right, so take the flux from the side that exists.
+            for( int side = 1; side >= -1 && !selected; side -= 2 )
             for( size_t parent = 0; parent < segment.source_parent_gids.size(); ++parent )
             {
                 std::map< int, SphericalP0Reconstruction >::iterator candidate =
@@ -775,7 +788,7 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                 const Eigen::Vector2d delta = b - a;
                 const double scale = delta.norm();
                 const Eigen::Vector2d probe = 0.5 * ( a + b ) +
-                    ( 1.0e-11 * ( 1.0 + scale ) / scale ) * Eigen::Vector2d( -delta.y(), delta.x() );
+                    ( side * 1.0e-11 * ( 1.0 + scale ) / scale ) * Eigen::Vector2d( -delta.y(), delta.x() );
                 // A strict zero tolerance rejects a probe that floating-point roundoff in the
                 // gnomonic projection chain pushes a few numerical_tolerance past a cell's
                 // boundary -- observed in practice when source and target meshes have
@@ -789,7 +802,7 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                     break;
                 }
             }
-            if( !selected ) MB_CHK_SET_ERR( MB_FAILURE, "No source parent owns the target-cell-interior side of segment" );
+            if( !selected ) MB_CHK_SET_ERR( MB_FAILURE, "No source parent owns either side of target segment" );
             Eigen::RowVectorXd functional;
             MB_CHK_SET_ERR( segment_functional_local( mb, *selected, segment.start_vertex, segment.end_vertex,
                                                       functional ),
@@ -813,9 +826,12 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
         double xyz[6];
         MB_CHK_SET_ERR( mb->get_coords( target_conn, 2, xyz ), "Failed to get target-edge coordinates for coverage" );
         const double target_length = angle_robust( CartVect( xyz ), CartVect( xyz + 3 ) );
-        if( std::abs( recovered_length - target_length ) > tolerance * std::max( 1.0, target_length ) )
-            MB_CHK_SET_ERR( MB_FAILURE, "Recovered target-edge segment length is incomplete" );
-        covered.insert( record.target_edge );
+        if( std::abs( recovered_length - record.recovered_fraction * target_length ) >
+            tolerance * std::max( 1.0, target_length ) )
+            MB_CHK_SET_ERR( MB_FAILURE, "Recovered target-edge segment length does not match its covered fraction" );
+        double fraction = std::min( 1.0, std::max( 0.0, record.recovered_fraction ) );
+        if( std::abs( fraction - 1.0 ) <= tolerance ) fraction = 1.0;
+        map.target_edge_fractions[row_it->second] = fraction;
     }
     if( covered.size() != target_topology.edges().size() ) MB_CHK_SET_ERR( MB_FAILURE, "Not every target edge has a decomposition" );
 
@@ -870,6 +886,45 @@ ErrorCode assemble_target_incidence_operator( Interface* mb,
                 static_cast< Eigen::Index >( target_topology.edges().size() ) );
     op.A.setFromTriplets( triplets.begin(), triplets.end() );
     op.A.makeCompressed();
+    return MB_SUCCESS;
+}
+
+ErrorCode restrict_conforming_constraints_to_cells( const std::set< int >& constrained_cell_gids,
+                                                    TargetIncidenceOperator& incidence,
+                                                    Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                                    std::vector< int >& divergence_target_cell_gids )
+{
+    if( divergence_target_cell_gids != incidence.target_cell_gids ||
+        divergence_operator.rows() != incidence.A.rows() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Incidence and divergence operators do not list the same target cells" );
+    std::vector< int > keep_rows;
+    for( size_t row = 0; row < incidence.target_cell_gids.size(); ++row )
+        if( constrained_cell_gids.count( incidence.target_cell_gids[row] ) ) keep_rows.push_back( static_cast< int >( row ) );
+    if( keep_rows.size() != constrained_cell_gids.size() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Constrained cell list names " << constrained_cell_gids.size() - keep_rows.size()
+                                                                   << " cell(s) absent from the target operators" );
+
+    const auto filter = [&keep_rows]( const Eigen::SparseMatrix< double, Eigen::RowMajor >& in,
+                                      Eigen::SparseMatrix< double, Eigen::RowMajor >& out ) {
+        std::vector< Eigen::Triplet< double > > triplets;
+        for( size_t r = 0; r < keep_rows.size(); ++r )
+            for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( in, keep_rows[r] ); it; ++it )
+                triplets.push_back( Eigen::Triplet< double >( static_cast< int >( r ), static_cast< int >( it.col() ),
+                                                              it.value() ) );
+        out.resize( static_cast< Eigen::Index >( keep_rows.size() ), in.cols() );
+        out.setFromTriplets( triplets.begin(), triplets.end() );
+        out.makeCompressed();
+    };
+    Eigen::SparseMatrix< double, Eigen::RowMajor > A, D;
+    filter( incidence.A, A );
+    filter( divergence_operator, D );
+    std::vector< int > gids;
+    gids.reserve( keep_rows.size() );
+    for( size_t r = 0; r < keep_rows.size(); ++r ) gids.push_back( incidence.target_cell_gids[keep_rows[r]] );
+    incidence.A.swap( A );
+    divergence_operator.swap( D );
+    incidence.target_cell_gids  = gids;
+    divergence_target_cell_gids = gids;
     return MB_SUCCESS;
 }
 

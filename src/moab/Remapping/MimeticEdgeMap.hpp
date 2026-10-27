@@ -5,6 +5,7 @@
 #include "moab/MOABConfig.h"
 
 #include <string>
+#include <set>
 #include <vector>
 
 #ifdef MOAB_HAVE_EIGEN3
@@ -113,6 +114,11 @@ struct RawUniqueEdgeMap
     Eigen::SparseMatrix< double, Eigen::RowMajor > weights;
     std::vector< int > target_edge_gids;
     std::vector< int > source_edge_gids;
+    /** Covered length fraction of each target edge (row), in [0, 1]: 1 when the source
+     * covers the edge completely, 0 when not at all (the row is then empty). A partly
+     * covered row integrates the source flux over the covered stretches only; it is not
+     * divided by the fraction. */
+    std::vector< double > target_edge_fractions;
 };
 
 ErrorCode build_spherical_p0_reconstruction( Interface* mb,
@@ -147,6 +153,13 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
                                            EntityHandle segment_end,
                                            Eigen::RowVectorXd& functional );
 
+/** Assemble the raw edge-to-edge transfer from EdgeSplits' decompositions.
+ *
+ * Every target edge needs exactly one record. A record's segments are integrated against
+ * the reconstruction of the source cell owning each segment (the left side first, the
+ * right side for a segment on the source domain's rim). Partial and uncovered records are
+ * accepted and reported through `target_edge_fractions`; a record flagged
+ * `bounds_covered_cell` must be complete within `tolerance`. */
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
@@ -278,6 +291,18 @@ class GraphLaplacianSolver
     double K_inf_norm_;
     bool factorized_;
 };
+
+/** Keep only the constraint rows of the cells in `constrained_cell_gids`.
+ *
+ * Under partial source coverage only target cells the source covers completely carry a
+ * meaningful divergence integral, so only they are constrained. Rows of `incidence.A` and
+ * `divergence_operator` for every other cell are removed; columns are untouched, so edges
+ * that bound no kept cell receive no correction and keep the raw transfer. Both operators
+ * must list the same cells in the same order; every requested gid must be present. */
+ErrorCode restrict_conforming_constraints_to_cells( const std::set< int >& constrained_cell_gids,
+                                                    TargetIncidenceOperator& incidence,
+                                                    Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                                    std::vector< int >& divergence_target_cell_gids );
 
 /** Diagonal edge-multiplicity metric M: M[edge] is the number of target
  * cells incident to that unique edge (1 for a boundary edge, 2 for an
