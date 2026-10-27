@@ -73,8 +73,7 @@ int main( int argc, char** argv )
     // overlap search (a vertex-only-touching source cell near a pentagon-adjacent
     // junction is never discovered, since the front only follows edge-adjacency and
     // the vertex-widening fallback only fires on mesh *boundaries*, not interior
-    // gaps). See doc/MIMETIC_MBTEMPEST_HANDOFF.md, "Icosahedral-Dual Cross-Check"
-    // for the full trace. Run explicitly via
+    // gaps). Run explicitly via
     // `./mimetic_edge_map_convergence_test test_mimetic_convergence_study_icosahedral_dual`
     // once that advancing-front limitation is fixed, then re-enable here.
     REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
@@ -334,8 +333,8 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
     // divergence constraint in the H(div)-conforming correction gives the solver nothing to
     // push against for it -- this independently exercises the correction step's behavior
     // when that constraint is nearly vacuous, which the harmonic-field check above cannot
-    // (its non-trivial divergence masks a corresponding class of bug; see Task 18 in the
-    // handoff doc for the real bug this caught: a spurious edge-multiplicity scaling that
+    // (its non-trivial divergence masks a corresponding class of bug; this check caught a
+    // spurious edge-multiplicity scaling that
     // silently halved an already-correct raw flux whenever the divergence constraint was
     // too weak to force a compensating correction). ---
     double sumSqErrRot = 0.0, sumSqExactRot = 0.0, maxErrRot = 0.0;
@@ -849,9 +848,8 @@ void test_mimetic_convergence_study()
     // across all three transitions in this sweep. Assert comfortably below that observed
     // range (catches a real regression; tolerates normal coarse-mesh noise). The edge-flux
     // L2-relative metric is reported above but not asserted here: it stalls around 0.11-0.13
-    // rather than shrinking at this resolution range (see handoff doc for the open question
-    // this leaves -- whether that is expected behavior of the conforming projection or a
-    // separate, not-yet-understood limitation).
+    // rather than shrinking at this resolution range (whether that is expected behavior of
+    // the conforming projection or a separate limitation is still open).
     for( size_t level = 1; level < results.size(); ++level )
     {
         const LevelResult& coarse = results[level - 1];
@@ -965,7 +963,6 @@ void test_mimetic_convergence_study_icosahedral_dual()
     for( size_t level = 0; level < results.size(); ++level )
         CHECK( results[level].rotationDivLinf < 1.0e-6 );
 
-    // NOTE: no rate-based regression assertions yet -- this is the first run on this mesh
-    // family; see the handoff doc for the measured rates once recorded, then this test will
-    // gain the same kind of conservative floor the CS sweep has.
+    // NOTE: no rate-based regression assertions yet for this mesh family; add the same kind
+    // of conservative floor the CS sweep has once its rates are established.
 }

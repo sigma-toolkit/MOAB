@@ -126,7 +126,7 @@ class TempestOnlineMap : public OfflineMap
     ///     ComputeOverlapMesh pipeline (m_meshOverlap, vecFaceArea, etc.) at all, and must not
     ///     be preceded by a call to ComputeOverlapMesh for the same source/target pair: it
     ///     computes its own single intersection pass, both for the target-edge decomposition
-    ///     (Tasks 3/4) and the target-cell divergence integrals (Task 6), avoiding a second,
+    ///     and the target-cell divergence integrals, avoiding a second,
     ///     redundant geometric intersection computation.
     ///
     ///     Preconditions: m_remapper->ConstructCoveringSet(..., include_edges=true) must

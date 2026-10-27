@@ -8,8 +8,8 @@
  *                  TempestOnlineMap, using MOAB's native Intx2MeshEdges intersection
  *                  pipeline directly (never TempestRemap's own Mesh/OverlapMesh
  *                  ComputeOverlapMesh pipeline) so that a single intersection pass
- *                  supplies both the raw-map edge decomposition (Tasks 3/4) and the
- *                  target-cell divergence overlap areas (Task 6).
+ *                  supplies both the raw-map edge decomposition and the
+ *                  target-cell divergence overlap areas.
  *
  * =====================================================================================
  */
@@ -131,7 +131,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
             targetCellByGid[gids[idx]] = *it;
     }
 
-    // Build CellOverlapRecords (Task 6) from the intersection mesh's SourceParent/TargetParent
+    // Build CellOverlapRecords from the intersection mesh's SourceParent/TargetParent
     // tags, computing each overlap polygon's area in its own source cell's gnomonic chart
     // (overlap_area_in_source_chart) rather than any spherical/geodesic area convention.
     moab::Tag sourceParentTag, targetParentTag;
@@ -199,7 +199,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                         rawMap, areaTolerance ),
                     "Failed to assemble mimetic raw unique-edge map" );
 
-    // Incidence (A), metric (M), and divergence (D) operators (Task 6).
+    // Incidence (A), metric (M), and divergence (D) operators.
     moab::TargetIncidenceOperator incidence;
     MB_CHK_SET_ERR( moab::assemble_target_incidence_operator( m_interface, m_mimeticTargetTopology, incidence ),
                     "Failed to assemble mimetic incidence operator" );
