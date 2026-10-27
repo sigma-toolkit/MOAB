@@ -27,8 +27,18 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                                      bool closedSphereTarget,
                                                                      const std::string& srcDofTagName,
                                                                      const std::string& tgtDofTagName,
-                                                                     double truncationTolerance )
+                                                                     double truncationTolerance,
+                                                                     bool coastline )
 {
+#ifdef MOAB_HAVE_MPI
+    // The no-flux edges are the source mesh's own boundary; a rank's covering mesh has
+    // artificial boundaries that would be mistaken for coastline.
+    if( coastline && m_pcomm && m_pcomm->size() > 1 )
+        MB_CHK_SET_ERR( moab::MB_FAILURE, "Mimetic coastline mode is not supported with more than one MPI rank" );
+#endif
+    m_mimeticCoastline         = coastline;
+    m_mimeticNoFluxSourceEdges = 0;
+    m_mimeticIslandCells       = 0;
     moab::EntityHandle coveringSet = m_remapper->GetMeshSet( moab::Remapper::CoveringMesh );
     moab::EntityHandle targetSet   = m_remapper->GetMeshSet( moab::Remapper::TargetMesh );
 
@@ -78,8 +88,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     MB_CHK_SET_ERR( worker.EdgeSplits( areaTolerance ), "Failed to compute mimetic edge splits" );
 
     // Partial coverage: only target cells the source covers completely carry a meaningful
-    // divergence integral, so only they are constrained below.
+    // divergence integral, so only they are constrained below. Coastline mode instead
+    // constrains every cell with a covered edge (see restrict_conforming_constraints_to_coastline).
     std::set< int > constrainedCellGids;
+    if( !coastline )
     {
         const moab::Range& covered = worker.covered_target_cells();
         if( covered.empty() )
@@ -202,9 +214,30 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                                divergenceTargetCellGids ),
                     "Failed to assemble mimetic target divergence operator" );
 
-    MB_CHK_SET_ERR( moab::restrict_conforming_constraints_to_cells( constrainedCellGids, incidence,
-                                                                     divergenceOperator, divergenceTargetCellGids ),
-                    "Failed to restrict mimetic constraints to fully covered target cells" );
+    if( coastline )
+    {
+        // The source rim edges are the edges with a single incident source cell.
+        Eigen::VectorXd sourceMultiplicity;
+        MB_CHK_SET_ERR( moab::assemble_edge_multiplicity_metric( m_mimeticSourceTopology, sourceMultiplicity ),
+                        "Failed to count the cells incident to each mimetic source edge" );
+        std::vector< bool > noFlux( static_cast< size_t >( sourceMultiplicity.size() ) );
+        for( Eigen::Index i = 0; i < sourceMultiplicity.size(); ++i )
+        {
+            noFlux[static_cast< size_t >( i )] = sourceMultiplicity( i ) == 1.0;
+            if( noFlux[static_cast< size_t >( i )] ) ++m_mimeticNoFluxSourceEdges;
+        }
+        MB_CHK_SET_ERR( moab::restrict_conforming_constraints_to_coastline(
+                            noFlux, rawMap.target_edge_fractions, rawMap, incidence, divergenceOperator,
+                            divergenceTargetCellGids, m_mimeticIslandCells ),
+                        "Failed to restrict mimetic constraints to the coastline-bounded region" );
+        if( incidence.target_cell_gids.empty() )
+            MB_CHK_SET_ERR( moab::MB_FAILURE, "No target edge is covered by the source mesh; cannot build a mimetic map" );
+        constrainedCellGids.insert( incidence.target_cell_gids.begin(), incidence.target_cell_gids.end() );
+    }
+    else
+        MB_CHK_SET_ERR( moab::restrict_conforming_constraints_to_cells( constrainedCellGids, incidence,
+                                                                         divergenceOperator, divergenceTargetCellGids ),
+                        "Failed to restrict mimetic constraints to fully covered target cells" );
 
     // Covered length fractions: target edges from the raw map, source edges from the same
     // intersection mesh. Store them in map order and as a tag on the edges themselves.
@@ -235,9 +268,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                        &m_mimeticTargetEdgeFractions[i] ),
                             "Failed to tag target edge coverage fraction" );
 
-        // Target cells carry their covered area fraction under the same tag. It is exactly 1
-        // only for the constrained (completely covered) cells, so the tag also identifies
-        // where conservation is guaranteed.
+        // Target cells carry their covered area fraction under the same tag. Without coastline
+        // mode it is exactly 1 only for the constrained (completely covered) cells, so the tag
+        // also identifies where conservation is guaranteed.
         moab::Tag areaTag, areaDiffTag;
         MB_CHK_SET_ERR( m_interface->tag_get_handle( "area", areaTag ), "Failed to get the target cell area tag" );
         MB_CHK_SET_ERR( m_interface->tag_get_handle( "area_diff", areaDiffTag ),

@@ -155,6 +155,7 @@ class ToolContext
     double boxeps{ 1e-7 };                    ///< Epsilon for bounding box checks
     double mimeticTruncation{ moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE };  ///< relative truncation of the
                                                                              ///< mimetic conforming map (0 = lossless)
+    bool mimeticCoastline{ false };  ///< treat the source domain boundary as a no-flux coastline
     double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
     moab::IntxAreaUtils::AreaMethod areaMethod{ moab::IntxAreaUtils::DEFAULT_AREA_METHOD };
@@ -437,6 +438,12 @@ class ToolContext
                                "tol*max|column| are dropped and the rest re-projected onto the exact divergence "
                                "constraint (0 = lossless, dense; default=1e-5)",
                                &mimeticTruncation );
+
+        opts.addOpt< void >( "mimetic_coastline",
+                             "Treat the source mesh boundary as a no-flux coastline in the mimetic edge map: drop the "
+                             "source boundary edges and conserve on every target cell with a covered edge, including "
+                             "partly covered ones (default: conserve on completely covered target cells only)",
+                             &mimeticCoastline );
 
         opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
 
@@ -1817,7 +1824,8 @@ int main( int argc, char* argv[] )
             {
                 MB_CHK_SET_ERR( weightMap->GenerateMimeticEdgeWeights( 5.0e-12, true, runCtx->doftag_names[0],
                                                                        runCtx->doftag_names[1],
-                                                                       runCtx->mimeticTruncation ),
+                                                                       runCtx->mimeticTruncation,
+                                                                       runCtx->mimeticCoastline ),
                                 "Failed to generate mimetic edge-flux weights" );
                 const moab::MaterializedConformingMap& map     = weightMap->GetMimeticEdgeMap();
                 const moab::ConformingMapDiagnostics& d        = map.diagnostics;
@@ -1841,9 +1849,15 @@ int main( int argc, char* argv[] )
                     for( size_t i = 0; i < fs.size(); ++i )
                         if( fs[i] > 0.0 ) ++srcUsed;
                     std::cout << "[mimetic] coverage: " << weightMap->GetMimeticConstrainedCellCount()
-                              << " target cells fully covered (constrained); target edges " << whole << " covered, "
-                              << partial << " partial, " << none << " uncovered; source edges used " << srcUsed
-                              << " of " << fs.size() << "\n";
+                              << ( weightMap->IsMimeticCoastline() ? " target cells with a covered edge"
+                                                                   : " target cells fully covered" )
+                              << " (constrained); target edges " << whole << " covered, " << partial << " partial, "
+                              << none << " uncovered; source edges used " << srcUsed << " of " << fs.size() << "\n";
+                    if( weightMap->IsMimeticCoastline() )
+                        std::cout << "[mimetic] coastline: " << weightMap->GetMimeticNoFluxSourceEdgeCount()
+                                  << " source boundary edges treated as no-flux; "
+                                  << weightMap->GetMimeticIslandCellCount()
+                                  << " overlapping target cells without a covered edge left unconstrained\n";
                 }
             }
             else
@@ -2020,6 +2034,10 @@ int main( int argc, char* argv[] )
                         "[mimetic-verify] edge-flux L2 relative error = %12.6e, Linf relative error = %12.6e "
                         "(%zu fully covered target edges; %zu partly covered or uncovered edges excluded)\n",
                         edgeFluxL2Rel, edgeFluxLinfRel, measured, skipped );
+                if( !proc_id && weightMap->IsMimeticCoastline() )
+                    outputFormatter.printf( 0, "[mimetic-verify] note: the test field has flux through the source "
+                                               "boundary, which coastline mode drops; edges near the coast include "
+                                               "that difference\n" );
             }
             else if( runCtx->verifyWeights )
             {
