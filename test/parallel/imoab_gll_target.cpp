@@ -312,9 +312,10 @@ int main( int argc, char* argv[] )
         // behind the map's columns are migrated into a coverage set, and the same coverage
         // graph as below feeds it. The result must be bitwise the online one.
         int srcType = ( srcDisc == "fv" ? 3 : 1 ), tgtType = ( tgtDisc == "fv" ? 3 : 1 ), arearead = 0;
+        int srcEntType = IMOAB_FACE_ENTITY, tgtEntType = IMOAB_FACE_ENTITY;  // FV and GLL DoFs live on cells
         PUSH_TIMER( "Load map from file" )
         CHECKIERR( iMOAB_LoadMapFile( cplSrcPID, cplTgtPID, cplIntxPID, &srcType, &tgtType, &arearead, "scalar",
-                                      loadMapFile.c_str() ),
+                                      loadMapFile.c_str(), &srcEntType, &tgtEntType ),
                    "Cannot load map file" )
         POP_TIMER( couComm, rankInCouComm )
         PUSH_TIMER( "Migrate map coverage" )
@@ -363,7 +364,7 @@ int main( int argc, char* argv[] )
     }
     if( couComm != MPI_COMM_NULL )
     {
-        int tagType = DENSE_DOUBLE, tagIndex = -1;
+        int tagType = IMOAB_DENSE_DOUBLE_TAG, tagIndex = -1;
         int nSrc = srcNDofsPerEl, nTgt = tgtNDofsPerEl;
         CHECKIERR( iMOAB_DefineTagStorage( cplIntxPID, srcFields.c_str(), &tagType, &nSrc, &tagIndex ),
                    "Cannot define source tags on intersection app" )
@@ -376,17 +377,17 @@ int main( int argc, char* argv[] )
     // Seed the source field on the component mesh from its DoF ids, then carry it to the coverage.
     if( srcComm != MPI_COMM_NULL )
     {
-        int tagType = DENSE_DOUBLE, tagIndex = -1, nSrc = srcNDofsPerEl;
+        int tagType = IMOAB_DENSE_DOUBLE_TAG, tagIndex = -1, nSrc = srcNDofsPerEl;
         CHECKIERR( iMOAB_DefineTagStorage( cmpSrcPID, srcFields.c_str(), &tagType, &nSrc, &tagIndex ),
                    "Cannot define source tags on component" )
-        int intType = DENSE_INTEGER;
+        int intType = IMOAB_DENSE_INTEGER_TAG;
         CHECKIERR( iMOAB_DefineTagStorage( cmpSrcPID, srcDofTag.c_str(), &intType, &nSrc, &tagIndex ),
                    "Cannot access source DoF tag on component" )
         int nElems[3] = { 0, 0, 0 };
-        CHECKIERR( iMOAB_GetMeshInfo( cmpSrcPID, nullptr, nElems, nullptr, nullptr, nullptr ),
+        CHECKIERR( iMOAB_GetMeshInfo( cmpSrcPID, nullptr, nElems, nullptr, nullptr, nullptr, nullptr, nullptr ),
                    "Cannot get source mesh info" )
         const int nOwned = nElems[2];  // every visible element: the tag readers walk primary_elems
-        int entType      = 1;
+        int entType      = IMOAB_TAGSTORAGE_ELEMENT;
         std::vector< int > dofs( std::max( 1, nOwned * srcNDofsPerEl ), 0 );
         std::vector< double > vals( std::max( 1, nOwned * srcNDofsPerEl ), 0.0 );
         if( nOwned > 0 )
@@ -426,11 +427,11 @@ int main( int argc, char* argv[] )
         POP_TIMER( couComm, rankInCouComm )
 
         int nElems[3] = { 0, 0, 0 };
-        CHECKIERR( iMOAB_GetMeshInfo( cplTgtPID, nullptr, nElems, nullptr, nullptr, nullptr ),
+        CHECKIERR( iMOAB_GetMeshInfo( cplTgtPID, nullptr, nElems, nullptr, nullptr, nullptr, nullptr, nullptr ),
                    "Cannot get target mesh info" )
         const int nOwned = nElems[2];  // every visible element: the tag readers walk primary_elems
-        int entType      = 1;
-        int intType = DENSE_INTEGER, tagIndex = -1, nTgt = tgtNDofsPerEl;
+        int entType      = IMOAB_TAGSTORAGE_ELEMENT;
+        int intType = IMOAB_DENSE_INTEGER_TAG, tagIndex = -1, nTgt = tgtNDofsPerEl;
         CHECKIERR( iMOAB_DefineTagStorage( cplTgtPID, tgtDofTag.c_str(), &intType, &nTgt, &tagIndex ),
                    "Cannot access target DoF tag" )
         std::vector< int > dofs( nOwned * tgtNDofsPerEl, 0 );
@@ -459,7 +460,7 @@ int main( int argc, char* argv[] )
             const iMOAB_String tgtField2 = "GllTargetTgt2";
             const iMOAB_String tgtOne2   = "GllTargetTgtOne2";
             const std::string tgtFields2 = std::string( tgtField2 ) + ":" + tgtOne2;
-            int tagType = DENSE_DOUBLE, tagIndex2 = -1, nTgt2 = tgtNDofsPerEl;
+            int tagType = IMOAB_DENSE_DOUBLE_TAG, tagIndex2 = -1, nTgt2 = tgtNDofsPerEl;
             CHECKIERR( iMOAB_DefineTagStorage( cplTgtPID, tgtFields2.c_str(), &tagType, &nTgt2, &tagIndex2 ),
                        "Cannot define second target tags" )
             CHECKIERR( iMOAB_ApplyScalarProjectionWeights( cplIntxPID, &filter_type, "scalar2", srcFields.c_str(),

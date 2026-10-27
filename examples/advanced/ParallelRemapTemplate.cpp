@@ -267,7 +267,7 @@ class iMOABApplication
 
     void define( const Field& field )
     {
-        int tag_type  = DENSE_DOUBLE;
+        int tag_type  = IMOAB_DENSE_DOUBLE_TAG;
         int tag_index = 0;
         int components = field.components;
         check_iMOAB( iMOAB_DefineTagStorage( id(), field.name.c_str(), &tag_type, &components, &tag_index ),
@@ -278,7 +278,7 @@ class iMOABApplication
     {
         int vertices[3] = { 0, 0, 0 };
         int elements[3] = { 0, 0, 0 };
-        check_iMOAB( iMOAB_GetMeshInfo( id(), vertices, elements, nullptr, nullptr, nullptr ), "iMOAB_GetMeshInfo", comm_ );
+        check_iMOAB( iMOAB_GetMeshInfo( id(), vertices, elements, nullptr, nullptr, nullptr, nullptr, nullptr ), "iMOAB_GetMeshInfo", comm_ );
         return elements[2];
     }
 
@@ -287,7 +287,7 @@ class iMOABApplication
         std::vector< double > values( static_cast< size_t >( entities ) * field.components, 0.0 );
         if( values.empty() ) return values;
         int storage_length = checked_storage_length( values.size(), field.name );
-        int entity_type    = 1;
+        int entity_type    = IMOAB_TAGSTORAGE_ELEMENT;
         check_iMOAB( iMOAB_GetDoubleTagStorage( id(), field.name.c_str(), &storage_length, &entity_type, values.data() ),
                      "iMOAB_GetDoubleTagStorage(" + field.name + ")", comm_ );
         return values;
