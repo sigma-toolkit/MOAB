@@ -489,8 +489,8 @@ void test_pnetcdf_parallel_read()
     if( wrank == 0 ) remove( mapfile.c_str() );
 }
 
-// Integration test for Task 9 (TempestOnlineMap::GenerateMimeticEdgeWeights /
-// ApplyMimeticEdgeWeights). Builds two independently-generated but structurally identical
+// Integration test for TempestOnlineMap::GenerateMimeticEdgeWeights /
+// ApplyMimeticEdgeWeights. Builds two independently-generated but structurally identical
 // CS3 cubed-sphere meshes (source and target) in memory, creates explicit GLOBAL_ID-tagged
 // MBEDGE entities on both (a precondition GenerateCSMesh/ConvertTempestMesh do not satisfy
 // on their own), and exercises the full real-geometry pipeline: ConstructCoveringSet(...,
