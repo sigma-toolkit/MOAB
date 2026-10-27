@@ -58,6 +58,7 @@ using namespace moab;
 void test_mimetic_convergence_study();
 void test_mimetic_convergence_study_icosahedral_dual();
 void test_mimetic_truncation_sweep();
+void test_mimetic_partial_coverage();
 
 int main( int argc, char** argv )
 {
@@ -77,6 +78,7 @@ int main( int argc, char** argv )
     // once that advancing-front limitation is fixed, then re-enable here.
     REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
     REGISTER_TEST( test_mimetic_truncation_sweep );
+    REGISTER_TEST( test_mimetic_partial_coverage );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -107,13 +109,41 @@ int generate_icosahedral_dual_mesh( Mesh& mesh, int resolution )
  * context, and adds explicit GLOBAL_ID-tagged MBEDGE entities (required by
  * EdgeDofTopology::build, not created by ConvertTempestMesh on its own). Works for any cell
  * shape ConvertTempestMesh supports (MBQUAD or MBPOLYGON) -- nothing here is quad-specific. */
+/** Keeps only the faces whose vertex centroid lies within `radius` (radians) of `center`,
+ * producing a regional mesh. Done on the TempestRemap mesh before ConvertTempestMesh, so the
+ * remapper's cached entity ranges never reference deleted cells. Unused nodes stay in the
+ * node list; they become isolated vertices that no edge or cell references. */
+void cull_tempest_mesh_to_cap( Mesh& mesh, const CartVect& center, double radius )
+{
+    FaceVector kept;
+    for( size_t f = 0; f < mesh.faces.size(); ++f )
+    {
+        CartVect centroid( 0.0, 0.0, 0.0 );
+        const Face& face = mesh.faces[f];
+        for( size_t k = 0; k < face.edges.size(); ++k )
+        {
+            const Node& node = mesh.nodes[face[static_cast< int >( k )]];
+            centroid += CartVect( node.x, node.y, node.z );
+        }
+        centroid.normalize();
+        if( angle_robust( center, centroid ) <= radius ) kept.push_back( face );
+    }
+    mesh.faces.swap( kept );
+    mesh.edgemap.clear();
+    mesh.revnodearray.clear();
+    mesh.vecMask.clear();
+    mesh.CalculateFaceAreas( false );
+}
+
 ErrorCode build_tagged_mesh( Interface* mb,
                              TempestRemapper* remapper,
                              const MeshGenerator& generator,
                              int resolution,
                              Remapper::IntersectionContext ctx,
                              Range& cells,
-                             Range& edges )
+                             Range& edges,
+                             const CartVect* capCenter = NULL,
+                             double capRadius          = 0.0 )
 {
     Mesh* trMesh = new Mesh();
     const int ierr = generator( *trMesh, resolution );
@@ -122,6 +152,7 @@ ErrorCode build_tagged_mesh( Interface* mb,
         delete trMesh;
         MB_CHK_SET_ERR( MB_FAILURE, "Failed to generate mesh at resolution " << resolution );
     }
+    if( capCenter ) cull_tempest_mesh_to_cap( *trMesh, *capCenter, capRadius );
     remapper->SetMesh( ctx, trMesh );  // remapper takes ownership
     MB_CHK_SET_ERR( remapper->ConvertTempestMesh( ctx ), "Failed to convert mesh at resolution " << resolution );
 
@@ -172,7 +203,8 @@ struct LevelResult
     double edgeFluxL2Rel, edgeFluxLinf;
     double rotationFluxL2Rel, rotationFluxLinf;
     double divL1Rel, divL2Rel, divLinf;
-    double rotationDivLinf;
+    double rotationDivLinf;  // over constrained (completely covered) target cells only
+    size_t unconstrainedCells;
     // Materialized-map diagnostics (see ConformingMapDiagnostics).
     size_t nnz;
     double maxDrop, maxReproj, maxResidual, maxCompat;
@@ -362,6 +394,12 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
             targetCellByGid[gids[idx]] = *it;
     }
 
+    // Conservation, and with it the divergence-free property, is guaranteed only on target
+    // cells the source covers completely (coverage fraction exactly 1). Intersection
+    // undercoverage at coarse levels leaves a few cells partly covered and unconstrained.
+    Tag coverageTag;
+    MB_CHK_SET_ERR( mb->tag_get_handle( "MIMETIC_COVERAGE_FRACTION", coverageTag ), "Missing coverage fraction tag" );
+    result.unconstrainedCells = 0;
     double sumAbsError = 0.0, sumAbsExact = 0.0, sumSquaredDivError = 0.0, sumSquaredExactDiv = 0.0, maxDivError = 0.0,
            maxRotDivError = 0.0;
     for( size_t row = 0; row < incidence.target_cell_gids.size(); ++row )
@@ -389,8 +427,13 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
         sumSquaredDivError += error * error;
         sumSquaredExactDiv += exactIntegral * exactIntegral;
         maxDivError = std::max( maxDivError, std::abs( error ) );
-        maxRotDivError =
-            std::max( maxRotDivError, std::abs( rotationDivergenceRhs( static_cast< Eigen::Index >( row ) ) ) );
+        double coverage = 0.0;
+        MB_CHK_SET_ERR( mb->tag_get_data( coverageTag, &cell, 1, &coverage ), "Failed to read cell coverage" );
+        if( coverage == 1.0 )
+            maxRotDivError =
+                std::max( maxRotDivError, std::abs( rotationDivergenceRhs( static_cast< Eigen::Index >( row ) ) ) );
+        else
+            ++result.unconstrainedCells;
     }
     result.divL1Rel        = sumAbsError / sumAbsExact;
     result.divL2Rel        = std::sqrt( sumSquaredDivError ) / std::sqrt( sumSquaredExactDiv );
@@ -407,14 +450,179 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
 
 }  // namespace
 
+namespace
+{
+struct PartialCoverageResult
+{
+    size_t targetCells, constrainedCells;
+    size_t targetWhole, targetPartial, targetUncovered;
+    size_t sourceWhole, sourcePartial, sourceUnused;
+    double maxConservationResidual, maxCompatibilityResidual;
+    double edgeFluxL2Rel;           // harmonic field, fully covered target edges only
+    double maxRotationDivergence;   // |A w| for the divergence-free field on all-covered cells
+    size_t allCoveredCells;
+};
+
+/** Maps CS(sourceN) onto CS(targetN) with one of the two meshes culled to a spherical cap,
+ * so the source covers the target only partly (cullSource) or the target lies inside the
+ * source (otherwise). */
+ErrorCode run_partial_coverage_case( int sourceN, int targetN, bool cullSource, double tau,
+                                     PartialCoverageResult& r )
+{
+    Interface* mb = new ( std::nothrow ) Core;
+    if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Failed to create MOAB instance" );
+#ifdef MOAB_HAVE_MPI
+    ParallelComm* pcomm      = new ParallelComm( mb, MPI_COMM_SELF );
+    TempestRemapper* remapper = new TempestRemapper( mb, pcomm );
+#else
+    TempestRemapper* remapper = new TempestRemapper( mb );
+#endif
+    remapper->meshValidate = true;
+    MB_CHK_SET_ERR( remapper->initialize(), "Failed to initialize remapper" );
+
+    // Cap off-axis from the cubed-sphere faces, so its rim crosses cells at generic angles.
+    CartVect center( 1.0, 0.6, 0.35 );
+    center.normalize();
+    const double radius = 0.9;
+    Range srcCells, srcEdges, tgtCells, tgtEdges;
+    MB_CHK_ERR( build_tagged_mesh( mb, remapper, generate_cs_mesh, sourceN, Remapper::SourceMesh, srcCells, srcEdges,
+                                   cullSource ? &center : NULL, radius ) );
+    MB_CHK_ERR( build_tagged_mesh( mb, remapper, generate_cs_mesh, targetN, Remapper::TargetMesh, tgtCells, tgtEdges,
+                                   cullSource ? NULL : &center, radius ) );
+    MB_CHK_SET_ERR( remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true ),
+                    "Failed to construct covering set" );
+
+    TempestOnlineMap onlinemap( remapper );
+    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", tau ),
+                    "Failed to generate mimetic edge weights under partial coverage" );
+    const ConformingMapDiagnostics& d = onlinemap.GetMimeticEdgeMap().diagnostics;
+    r.targetCells              = tgtCells.size();
+    r.constrainedCells         = onlinemap.GetMimeticConstrainedCellCount();
+    r.maxConservationResidual  = d.max_conservation_residual;
+    r.maxCompatibilityResidual = d.max_compatibility_residual;
+    const std::vector< double >& ft = onlinemap.GetMimeticTargetEdgeFractions();
+    const std::vector< double >& fs = onlinemap.GetMimeticSourceEdgeFractions();
+    r.targetWhole = r.targetPartial = r.targetUncovered = 0;
+    r.sourceWhole = r.sourcePartial = r.sourceUnused = 0;
+    for( size_t i = 0; i < ft.size(); ++i )
+        ( ft[i] == 1.0 ? r.targetWhole : ( ft[i] > 0.0 ? r.targetPartial : r.targetUncovered ) )++;
+    for( size_t i = 0; i < fs.size(); ++i )
+        ( fs[i] >= 1.0 - 1.0e-12 ? r.sourceWhole : ( fs[i] > 0.0 ? r.sourcePartial : r.sourceUnused ) )++;
+
+    double zero = 0.0;
+    Tag srcH, tgtH, exactH, srcR, tgtR, coverage;
+    MB_CHK_ERR( mb->tag_get_handle( "pc_src_h", 1, MB_TYPE_DOUBLE, srcH, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_tgt_h", 1, MB_TYPE_DOUBLE, tgtH, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_exact_h", 1, MB_TYPE_DOUBLE, exactH, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_src_r", 1, MB_TYPE_DOUBLE, srcR, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_tgt_r", 1, MB_TYPE_DOUBLE, tgtR, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_SET_ERR( mb->tag_get_handle( "MIMETIC_COVERAGE_FRACTION", coverage ), "Missing coverage fraction tag" );
+    const std::function< CartVect( const CartVect& ) > harmonic = moab_test::harmonic_gradient_field;
+    const std::function< CartVect( const CartVect& ) > rotation =
+        moab_test::rigid_rotation_field( CartVect( 0.3, -0.2, 0.5 ) );
+    MB_CHK_ERR( tag_exact_edge_fluxes( mb, srcEdges, harmonic, srcH ) );
+    MB_CHK_ERR( tag_exact_edge_fluxes( mb, srcEdges, rotation, srcR ) );
+    MB_CHK_ERR( tag_exact_edge_fluxes( mb, tgtEdges, harmonic, exactH ) );
+    MB_CHK_ERR( onlinemap.ApplyMimeticEdgeWeights( srcH, tgtH ) );
+    MB_CHK_ERR( onlinemap.ApplyMimeticEdgeWeights( srcR, tgtR ) );
+
+    double se = 0.0, sx = 0.0;
+    for( Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
+    {
+        double f = 0.0, mapped = 0.0, exact = 0.0;
+        MB_CHK_ERR( mb->tag_get_data( coverage, &( *it ), 1, &f ) );
+        if( f != 1.0 ) continue;
+        MB_CHK_ERR( mb->tag_get_data( tgtH, &( *it ), 1, &mapped ) );
+        MB_CHK_ERR( mb->tag_get_data( exactH, &( *it ), 1, &exact ) );
+        se += ( mapped - exact ) * ( mapped - exact );
+        sx += exact * exact;
+    }
+    r.edgeFluxL2Rel = sx > 0.0 ? std::sqrt( se / sx ) : 0.0;
+
+    // Divergence of the mapped divergence-free field on every target cell whose edges are
+    // all fully covered: these are the constrained cells, where it must vanish to roundoff.
+    EdgeDofTopology tgtTopology;
+    MB_CHK_ERR( tgtTopology.build( mb, remapper->GetMeshSet( Remapper::TargetMesh ) ) );
+    std::map< EntityHandle, double > cellSum;
+    std::map< EntityHandle, bool > cellCovered;
+    for( size_t i = 0; i < tgtTopology.incidences().size(); ++i )
+    {
+        const CellEdgeIncidence& inc = tgtTopology.incidences()[i];
+        double f = 0.0, w = 0.0;
+        MB_CHK_ERR( mb->tag_get_data( coverage, &inc.edge, 1, &f ) );
+        MB_CHK_ERR( mb->tag_get_data( tgtR, &inc.edge, 1, &w ) );
+        if( !cellCovered.count( inc.cell ) ) cellCovered[inc.cell] = true;
+        if( f != 1.0 ) cellCovered[inc.cell] = false;
+        cellSum[inc.cell] += inc.orientation * w;
+    }
+    r.maxRotationDivergence = 0.0;
+    r.allCoveredCells       = 0;
+    for( std::map< EntityHandle, bool >::const_iterator it = cellCovered.begin(); it != cellCovered.end(); ++it )
+        if( it->second )
+        {
+            ++r.allCoveredCells;
+            r.maxRotationDivergence = std::max( r.maxRotationDivergence, std::fabs( cellSum[it->first] ) );
+        }
+
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+    return MB_SUCCESS;
+}
+}  // namespace
+
+// Partial coverage, both directions. A cap-culled source covering only part of a full
+// target must still produce a map: exactly conservative on the fully covered target cells,
+// a fraction for every target edge (some 1, some partial, some 0), and no centering because
+// the covered region is open. The reverse, a cap-culled target inside a full source, must
+// cover every target edge and use only part of the source edges.
+void test_mimetic_partial_coverage()
+{
+    for( int direction = 0; direction < 2; ++direction )
+    {
+        const bool cullSource = direction == 0;
+        PartialCoverageResult r;
+        CHECK_ERR( run_partial_coverage_case( 16, 18, cullSource, MIMETIC_DEFAULT_TRUNCATION_TOLERANCE, r ) );
+        std::cout << "[mimetic-partial] " << ( cullSource ? "regional source -> global target"
+                                                          : "global source -> regional target" )
+                  << ": target cells " << r.targetCells << ", constrained " << r.constrainedCells
+                  << ", all-edges-covered " << r.allCoveredCells << "; target edges whole/partial/none "
+                  << r.targetWhole << "/" << r.targetPartial << "/" << r.targetUncovered
+                  << "; source edges whole/partial/unused " << r.sourceWhole << "/" << r.sourcePartial << "/"
+                  << r.sourceUnused << "; residual " << r.maxConservationResidual << ", compat "
+                  << r.maxCompatibilityResidual << ", edgeFluxL2Rel " << r.edgeFluxL2Rel
+                  << ", div-free max|Aw| " << r.maxRotationDivergence << "\n";
+        CHECK( r.maxConservationResidual <= 1.0e-12 );
+        CHECK_REAL_EQUAL( 0.0, r.maxCompatibilityResidual, 0.0 );
+        CHECK( r.maxRotationDivergence <= 1.0e-12 );
+        // Same meshes on the full sphere give 4.67e-3 (test_mimetic_truncation_sweep, 16/18);
+        // measured here 4.59e-3 and 4.65e-3. Coverage must not degrade covered-edge accuracy.
+        CHECK( r.edgeFluxL2Rel < 6.0e-3 );
+        if( cullSource )
+        {
+            CHECK( r.constrainedCells > 0 && r.constrainedCells < r.targetCells );
+            CHECK( r.targetWhole > 0 && r.targetPartial > 0 && r.targetUncovered > 0 );
+            CHECK_EQUAL( r.constrainedCells, r.allCoveredCells );
+        }
+        else
+        {
+            CHECK_EQUAL( r.targetCells, r.constrainedCells );
+            CHECK( r.targetPartial == 0 && r.targetUncovered == 0 );
+            CHECK( r.sourcePartial > 0 && r.sourceUnused > 0 );
+        }
+    }
+}
+
 void test_mimetic_convergence_study()
 {
     // Resolution ceiling of 8 keeps this a routine test. The lossless (tau = 0) map is
     // mathematically dense, so the number of nonzeros alone grows as source_edges x
     // target_edges even though the Schur solve is sparse; the error tables below are the
     // reference the truncation sweep in test_mimetic_truncation_sweep is checked against.
-    // Note that levels 3/5 and 4/6 suffer from intersection undercoverage (unrecovered
-    // target cells), which only shows up through max_compatibility_residual.
+    // At 4/6 the intersection leaves 18 target cells partly covered; they are left
+    // unconstrained (no conservation), so rotationDivLinf is measured on covered cells only.
     const std::vector< int > sourceResolutions = { 3, 4, 6, 8 };
     std::vector< LevelResult > results( sourceResolutions.size() );
 
@@ -436,7 +644,7 @@ void test_mimetic_convergence_study()
                   << " edgeFluxL2Rel=" << r.edgeFluxL2Rel << " edgeFluxLinf=" << r.edgeFluxLinf
                   << " rotationFluxL2Rel=" << r.rotationFluxL2Rel << " rotationFluxLinf=" << r.rotationFluxLinf
                   << " divL1Rel=" << r.divL1Rel << " divL2Rel=" << r.divL2Rel << " divLinf=" << r.divLinf
-                  << " rotationDivLinf=" << r.rotationDivLinf << "\n";
+                  << " rotationDivLinf=" << r.rotationDivLinf << " unconstrained=" << r.unconstrainedCells << "\n";
     }
 
     std::cout << "[mimetic-convergence] consecutive-level rates (log(e_coarse/e_fine)/log(h_coarse/h_fine))\n";
@@ -489,13 +697,9 @@ void test_mimetic_convergence_study()
 // default; mbtempest --verify only prints.
 void test_mimetic_truncation_sweep()
 {
-    // Levels start at src=8: at src=4/tgt=6 the intersection leaves 18 target cells
-    // unrecovered (some source cells only 89% covered), so the divergence columns sum to
-    // up to 0.107 instead of zero and mean-centering spreads a 5e-4 per-cell offset over
-    // the whole target mesh -- a pre-existing coverage defect that the lossless map hides
-    // (it reproduces the offset everywhere) and a truncated map cannot (its support is
-    // local). maxCompat below reports that column sum so the defect is visible; at 8/10 and
-    // 16/18 coverage is complete and it is ~1e-15.
+    // Levels start at src=8: at src=4/tgt=6 the intersection leaves 18 target cells partly
+    // covered, so those cells are unconstrained and the level does not exercise a closed,
+    // fully conserved map. From 8/10 on coverage is complete and maxCompat is ~1e-15.
     const int levels[3][2] = { { 8, 10 }, { 12, 14 }, { 16, 18 } };
     const double taus[3]   = { 1.0e-7, 1.0e-6, 1.0e-5 };
     std::cout << "\n[mimetic-truncation] src tgt tau nnz entries/col maxDrop maxReproj maxResidual maxCompat "
@@ -563,7 +767,7 @@ void test_mimetic_convergence_study_icosahedral_dual()
                   << " edgeFluxL2Rel=" << r.edgeFluxL2Rel << " edgeFluxLinf=" << r.edgeFluxLinf
                   << " rotationFluxL2Rel=" << r.rotationFluxL2Rel << " rotationFluxLinf=" << r.rotationFluxLinf
                   << " divL1Rel=" << r.divL1Rel << " divL2Rel=" << r.divL2Rel << " divLinf=" << r.divLinf
-                  << " rotationDivLinf=" << r.rotationDivLinf << "\n";
+                  << " rotationDivLinf=" << r.rotationDivLinf << " unconstrained=" << r.unconstrainedCells << "\n";
     }
 
     std::cout << "[mimetic-convergence-icod] consecutive-level rates (log(e_coarse/e_fine)/log(h_coarse/h_fine))\n";

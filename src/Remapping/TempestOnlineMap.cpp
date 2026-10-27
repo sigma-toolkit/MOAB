@@ -99,6 +99,7 @@ moab::TempestOnlineMap::TempestOnlineMap( moab::TempestRemapper* remapper ) : Of
     m_nTotDofs_SrcGlobal = -1;
 
     m_mimeticEdgeMapGenerated = false;
+    m_mimeticConstrainedCells = 0;
 
     // Initialize dimension information from file
     this->setup_sizes_dimensions();

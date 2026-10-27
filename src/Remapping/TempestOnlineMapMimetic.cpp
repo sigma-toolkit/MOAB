@@ -17,7 +17,10 @@
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/IntxMesh/Intx2MeshEdges.hpp"
 
+#include <algorithm>
+#include <limits>
 #include <map>
+#include <set>
 #include <vector>
 
 moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaTolerance,
@@ -73,6 +76,20 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                     "Failed to create area tag" );
 
     MB_CHK_SET_ERR( worker.EdgeSplits( areaTolerance ), "Failed to compute mimetic edge splits" );
+
+    // Partial coverage: only target cells the source covers completely carry a meaningful
+    // divergence integral, so only they are constrained below.
+    std::set< int > constrainedCellGids;
+    {
+        const moab::Range& covered = worker.covered_target_cells();
+        if( covered.empty() )
+            MB_CHK_SET_ERR( moab::MB_FAILURE,
+                            "No target cell is covered completely by the source mesh; cannot build a mimetic map" );
+        std::vector< int > gids( covered.size() );
+        MB_CHK_SET_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covered, &gids[0] ),
+                        "Failed to read covered target cell GLOBAL_IDs" );
+        constrainedCellGids.insert( gids.begin(), gids.end() );
+    }
 
     // Build source/target cell GLOBAL_ID -> EntityHandle maps for overlap-record attribution.
     moab::Range sourceCells, targetCells;
@@ -184,6 +201,64 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                                m_mimeticTargetTopology, overlaps, divergenceOperator,
                                                                divergenceTargetCellGids ),
                     "Failed to assemble mimetic target divergence operator" );
+
+    MB_CHK_SET_ERR( moab::restrict_conforming_constraints_to_cells( constrainedCellGids, incidence,
+                                                                     divergenceOperator, divergenceTargetCellGids ),
+                    "Failed to restrict mimetic constraints to fully covered target cells" );
+
+    // Covered length fractions: target edges from the raw map, source edges from the same
+    // intersection mesh. Store them in map order and as a tag on the edges themselves.
+    m_mimeticTargetEdgeFractions = rawMap.target_edge_fractions;
+    m_mimeticConstrainedCells    = constrainedCellGids.size();
+    {
+        std::map< moab::EntityHandle, double > sourceFractions;
+        MB_CHK_SET_ERR( worker.SourceEdgeCoverage( sourceFractions ), "Failed to compute mimetic source edge coverage" );
+        const std::vector< moab::EdgeDof >& sourceEdges = m_mimeticSourceTopology.edges();
+        m_mimeticSourceEdgeFractions.assign( sourceEdges.size(), 0.0 );
+        for( size_t i = 0; i < sourceEdges.size(); ++i )
+        {
+            const std::map< moab::EntityHandle, double >::const_iterator it = sourceFractions.find( sourceEdges[i].edge );
+            if( it != sourceFractions.end() ) m_mimeticSourceEdgeFractions[i] = it->second;
+        }
+        double zero = 0.0;
+        moab::Tag fractionTag;
+        MB_CHK_SET_ERR( m_interface->tag_get_handle( "MIMETIC_COVERAGE_FRACTION", 1, moab::MB_TYPE_DOUBLE, fractionTag,
+                                                     moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &zero ),
+                        "Failed to create the mimetic coverage fraction tag" );
+        for( size_t i = 0; i < sourceEdges.size(); ++i )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( fractionTag, &sourceEdges[i].edge, 1,
+                                                       &m_mimeticSourceEdgeFractions[i] ),
+                            "Failed to tag source edge coverage fraction" );
+        const std::vector< moab::EdgeDof >& targetEdges = m_mimeticTargetTopology.edges();
+        for( size_t i = 0; i < targetEdges.size(); ++i )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( fractionTag, &targetEdges[i].edge, 1,
+                                                       &m_mimeticTargetEdgeFractions[i] ),
+                            "Failed to tag target edge coverage fraction" );
+
+        // Target cells carry their covered area fraction under the same tag. It is exactly 1
+        // only for the constrained (completely covered) cells, so the tag also identifies
+        // where conservation is guaranteed.
+        moab::Tag areaTag, areaDiffTag;
+        MB_CHK_SET_ERR( m_interface->tag_get_handle( "area", areaTag ), "Failed to get the target cell area tag" );
+        MB_CHK_SET_ERR( m_interface->tag_get_handle( "area_diff", areaDiffTag ),
+                        "Failed to get the target cell area difference tag" );
+        const moab::Range& covered = worker.covered_target_cells();
+        for( moab::Range::const_iterator it = targetCells.begin(); it != targetCells.end(); ++it )
+        {
+            double fraction = 1.0;
+            if( covered.index( *it ) < 0 )
+            {
+                double area = 0.0, areaDiff = 0.0;
+                MB_CHK_SET_ERR( m_interface->tag_get_data( areaTag, &( *it ), 1, &area ), "Failed to read cell area" );
+                MB_CHK_SET_ERR( m_interface->tag_get_data( areaDiffTag, &( *it ), 1, &areaDiff ),
+                                "Failed to read cell area difference" );
+                fraction = area > 0.0 ? 1.0 - areaDiff / area : 0.0;
+                fraction = std::max( 0.0, std::min( fraction, 1.0 - std::numeric_limits< double >::epsilon() ) );
+            }
+            MB_CHK_SET_ERR( m_interface->tag_set_data( fractionTag, &( *it ), 1, &fraction ),
+                            "Failed to tag target cell coverage fraction" );
+        }
+    }
 
     // Materialize the H(div)-conforming map W_c (sparse Schur solve, optional truncation
     // with exact local re-projection; see ConformingMapOptions).

@@ -144,6 +144,18 @@ class TempestOnlineMap : public OfflineMap
     ///     stays exactly the identity. Pass false only to require the divergence data to be
     ///     consistent on every closed component instead of repairing it.
     ///
+    ///     Partial coverage: the source need not cover the target. Only target cells the
+    ///     source covers completely are constrained, so the map is exactly conservative on
+    ///     them. Every target edge gets a row: edges of covered cells are corrected as usual,
+    ///     edges the source covers only partly carry the raw transfer over their covered
+    ///     stretches (not divided by the fraction), and uncovered edges get an empty row. The
+    ///     covered length fraction of every source and target edge is available from
+    ///     GetMimeticSourceEdgeFractions /
+    ///     GetMimeticTargetEdgeFractions and is also stored on the edges in the dense double tag
+    ///     MIMETIC_COVERAGE_FRACTION. Target cells carry their covered area fraction in the
+    ///     same tag, exactly 1 only for the constrained cells. Fails only if no target cell is
+    ///     covered completely.
+    ///
     ///     truncationTolerance is the relative per-column truncation of the materialized
     ///     conforming map (ConformingMapOptions::relative_truncation_tolerance): entries below
     ///     truncationTolerance * max|column| are dropped and the kept entries re-projected onto
@@ -177,6 +189,13 @@ class TempestOnlineMap : public OfflineMap
     /// GenerateMimeticEdgeWeights, for diagnostics/testing. Empty/default-constructed if
     /// GenerateMimeticEdgeWeights has not been called successfully.
     const moab::MaterializedConformingMap& GetMimeticEdgeMap() const { return m_mimeticEdgeMap; }
+
+    /// Covered length fraction, in [0, 1], of every source edge (map column order) and every
+    /// target edge (map row order) from the last GenerateMimeticEdgeWeights call, and the
+    /// number of target cells the source covers completely (the constrained cells).
+    const std::vector< double >& GetMimeticSourceEdgeFractions() const { return m_mimeticSourceEdgeFractions; }
+    const std::vector< double >& GetMimeticTargetEdgeFractions() const { return m_mimeticTargetEdgeFractions; }
+    size_t GetMimeticConstrainedCellCount() const { return m_mimeticConstrainedCells; }
 
     ///	<summary>
     ///		Read the OfflineMap from a NetCDF file.
@@ -909,6 +928,9 @@ class TempestOnlineMap : public OfflineMap
     moab::EdgeDofTopology m_mimeticSourceTopology;
     moab::EdgeDofTopology m_mimeticTargetTopology;
     moab::MaterializedConformingMap m_mimeticEdgeMap;
+    std::vector< double > m_mimeticSourceEdgeFractions;
+    std::vector< double > m_mimeticTargetEdgeFractions;
+    size_t m_mimeticConstrainedCells;
 
     // Key details about the current map
     int m_nDofsPEl_Src, m_nDofsPEl_Dest;
