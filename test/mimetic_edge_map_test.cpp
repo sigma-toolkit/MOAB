@@ -1311,6 +1311,81 @@ void test_restricted_constraints_conserve_kept_cells_only()
                  restrict_conforming_constraints_to_cells( unknown, incidence, divergence_operator, divergence_gids ) );
 }
 
+// Coastline restriction on the two-quad mesh: a no-flux source column disappears from the
+// raw map and divergence operator, uncovered target edges leave the constraints and keep
+// empty rows, a cell keeping one covered edge stays constrained, and a cell with none is
+// dropped and counted as an island when it still has divergence entries.
+void test_coastline_constraints_drop_rim_columns_and_uncovered_edges()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    TargetIncidenceOperator full_incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, full_incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    RawUniqueEdgeMap full_raw;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > full_divergence;
+    build_materialize_test_fixtures( topology, full_raw, full_divergence );
+    const Eigen::MatrixXd full_A( full_incidence.A );
+    const int row_a = full_incidence.target_cell_gids[0] == 71 ? 0 : 1, row_b = 1 - row_a;
+
+    std::vector< bool > no_flux( 3, false );
+    no_flux[2] = true;
+    for( int scenario = 0; scenario < 2; ++scenario )
+    {
+        // Edges of cell B only are uncovered; the shared edge is partly covered in scenario
+        // 0 (B keeps it, so B stays constrained) and uncovered in scenario 1.
+        std::vector< double > fractions( 7, 1.0 );
+        for( int e = 0; e < 7; ++e )
+        {
+            if( full_A( row_b, e ) != 0.0 && full_A( row_a, e ) == 0.0 ) fractions[e] = 0.0;
+            if( full_A( row_b, e ) != 0.0 && full_A( row_a, e ) != 0.0 ) fractions[e] = scenario == 0 ? 0.4 : 0.0;
+        }
+        RawUniqueEdgeMap raw_map                                       = full_raw;
+        TargetIncidenceOperator incidence                              = full_incidence;
+        Eigen::SparseMatrix< double, Eigen::RowMajor > divergence      = full_divergence;
+        std::vector< int > divergence_gids                             = incidence.target_cell_gids;
+        size_t islands                                                 = 99;
+        CHECK_ERR( restrict_conforming_constraints_to_coastline( no_flux, fractions, raw_map, incidence, divergence,
+                                                                 divergence_gids, islands ) );
+        CHECK_REAL_EQUAL( 0.0, Eigen::MatrixXd( raw_map.weights ).col( 2 ).cwiseAbs().maxCoeff(), 0.0 );
+        CHECK_REAL_EQUAL( 0.0, Eigen::MatrixXd( divergence ).col( 2 ).cwiseAbs().maxCoeff(), 0.0 );
+        const Eigen::MatrixXd A( incidence.A );
+        for( int e = 0; e < 7; ++e )
+            if( fractions[e] == 0.0 ) CHECK_REAL_EQUAL( 0.0, A.col( e ).cwiseAbs().maxCoeff(), 0.0 );
+        CHECK_EQUAL( scenario == 0 ? 2 : 1, static_cast< int >( incidence.target_cell_gids.size() ) );
+        CHECK_EQUAL( (size_t)( scenario == 0 ? 0 : 1 ), islands );
+        CHECK( incidence.target_cell_gids == divergence_gids );
+
+        MaterializedConformingMap materialized;
+        CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence, divergence_gids,
+                                                    ConformingMapOptions(), materialized ) );
+        const Eigen::MatrixXd W( materialized.matrix );
+        CHECK_REAL_EQUAL( 0.0, ( A * W - Eigen::MatrixXd( divergence ) ).cwiseAbs().maxCoeff(), 5.0e-13 );
+        CHECK_REAL_EQUAL( 0.0, W.col( 2 ).cwiseAbs().maxCoeff(), 0.0 );
+        for( int e = 0; e < 7; ++e )
+            if( fractions[e] == 0.0 )
+                CHECK_REAL_EQUAL( 0.0, ( W.row( e ) - Eigen::MatrixXd( raw_map.weights ).row( e ) ).cwiseAbs().maxCoeff(),
+                                  0.0 );
+    }
+
+    RawUniqueEdgeMap raw_map                                  = full_raw;
+    TargetIncidenceOperator incidence                         = full_incidence;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence = full_divergence;
+    std::vector< int > divergence_gids                        = incidence.target_cell_gids;
+    size_t islands                                            = 0;
+    CHECK_EQUAL( MB_FAILURE, restrict_conforming_constraints_to_coastline( std::vector< bool >( 2, false ),
+                                                                           std::vector< double >( 7, 1.0 ), raw_map,
+                                                                           incidence, divergence, divergence_gids,
+                                                                           islands ) );
+    CHECK_EQUAL( MB_FAILURE, restrict_conforming_constraints_to_coastline( no_flux, std::vector< double >( 6, 1.0 ),
+                                                                           raw_map, incidence, divergence,
+                                                                           divergence_gids, islands ) );
+}
+
 void test_materialized_conforming_map_rejects_incompatible_operators()
 {
     Core core;
@@ -2525,6 +2600,7 @@ int main()
     failures += RUN_TEST( test_open_mesh_self_map_is_exact_identity );
     failures += RUN_TEST( test_closed_component_divergence_is_still_mean_centered );
     failures += RUN_TEST( test_restricted_constraints_conserve_kept_cells_only );
+    failures += RUN_TEST( test_coastline_constraints_drop_rim_columns_and_uncovered_edges );
     failures += RUN_TEST( test_materialized_conforming_map_rejects_incompatible_operators );
 #endif
     return failures;

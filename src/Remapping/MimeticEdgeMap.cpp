@@ -928,6 +928,63 @@ ErrorCode restrict_conforming_constraints_to_cells( const std::set< int >& const
     return MB_SUCCESS;
 }
 
+namespace
+{
+// Remove from `matrix` every entry whose column is flagged in `drop_columns`.
+void drop_sparse_columns( const std::vector< bool >& drop_columns, Eigen::SparseMatrix< double, Eigen::RowMajor >& matrix )
+{
+    std::vector< Eigen::Triplet< double > > triplets;
+    triplets.reserve( static_cast< size_t >( matrix.nonZeros() ) );
+    for( Eigen::Index row = 0; row < matrix.outerSize(); ++row )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( matrix, row ); it; ++it )
+            if( !drop_columns[static_cast< size_t >( it.col() )] )
+                triplets.push_back(
+                    Eigen::Triplet< double >( static_cast< int >( row ), static_cast< int >( it.col() ), it.value() ) );
+    Eigen::SparseMatrix< double, Eigen::RowMajor > out( matrix.rows(), matrix.cols() );
+    out.setFromTriplets( triplets.begin(), triplets.end() );
+    out.makeCompressed();
+    matrix.swap( out );
+}
+}  // namespace
+
+ErrorCode restrict_conforming_constraints_to_coastline(
+    const std::vector< bool >& no_flux_source_columns,
+    const std::vector< double >& target_edge_fractions,
+    RawUniqueEdgeMap& raw_map,
+    TargetIncidenceOperator& incidence,
+    Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+    std::vector< int >& divergence_target_cell_gids,
+    size_t& island_cells )
+{
+    if( no_flux_source_columns.size() != static_cast< size_t >( raw_map.weights.cols() ) ||
+        no_flux_source_columns.size() != static_cast< size_t >( divergence_operator.cols() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "No-flux source column flags do not match the source-edge column count" );
+    if( target_edge_fractions.size() != static_cast< size_t >( incidence.A.cols() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Target edge fractions do not match the incidence operator's edge count" );
+    if( divergence_target_cell_gids != incidence.target_cell_gids ||
+        divergence_operator.rows() != incidence.A.rows() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Incidence and divergence operators do not list the same target cells" );
+
+    drop_sparse_columns( no_flux_source_columns, raw_map.weights );
+    drop_sparse_columns( no_flux_source_columns, divergence_operator );
+    std::vector< bool > uncovered( target_edge_fractions.size() );
+    for( size_t e = 0; e < target_edge_fractions.size(); ++e ) uncovered[e] = !( target_edge_fractions[e] > 0.0 );
+    drop_sparse_columns( uncovered, incidence.A );
+
+    std::set< int > constrained;
+    island_cells = 0;
+    for( Eigen::Index row = 0; row < incidence.A.rows(); ++row )
+    {
+        if( incidence.A.row( row ).nonZeros() > 0 )
+            constrained.insert( incidence.target_cell_gids[static_cast< size_t >( row )] );
+        else if( divergence_operator.row( row ).nonZeros() > 0 )
+            ++island_cells;
+    }
+    MB_CHK_ERR( restrict_conforming_constraints_to_cells( constrained, incidence, divergence_operator,
+                                                          divergence_target_cell_gids ) );
+    return MB_SUCCESS;
+}
+
 ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topology, Eigen::VectorXd& multiplicity )
 {
     multiplicity = Eigen::VectorXd::Zero( static_cast< Eigen::Index >( target_topology.edges().size() ) );
