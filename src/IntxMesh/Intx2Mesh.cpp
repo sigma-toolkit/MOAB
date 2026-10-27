@@ -444,6 +444,16 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
         max_length = std::sqrt( max_length );
     }
 
+#ifdef MOAB_HAVE_MPI
+    // max_length is a per-partition maximum; reduce to the global one before deriving the
+    // tolerances below, so they match serial and do not depend on the decomposition.
+    if( nullptr != parcomm )
+    {
+        double local_max_length = max_length;
+        MPI_Allreduce( &local_max_length, &max_length, 1, MPI_DOUBLE, MPI_MAX, parcomm->comm() );
+    }
+#endif
+
     // maximum sag on a spherical mesh make sense only for intx on a sphere, with radius 1 :(
     double tolerance = 1.e-15;
     if( max_length < 1. )
@@ -460,12 +470,6 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
             std::cout << " box overlap tolerance: " << box_error << "\n";
         }
     }
-#ifdef MOAB_HAVE_MPI
-    // reduce box tolerance on every task, if needed
-    double min_box_eps = box_error;
-    if( nullptr != parcomm ) MPI_Allreduce( &box_error, &min_box_eps, 1, MPI_DOUBLE, MPI_MIN, parcomm->comm() );
-    box_error = min_box_eps;
-#endif
 
     // create the kd tree on source cells, and intersect all targets in an expensive loop
     // build a kd tree with the rs1 (source) cells
