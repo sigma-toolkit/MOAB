@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <vector>
 
 #ifdef MOAB_HAVE_EIGEN3
@@ -104,6 +105,16 @@ CartVect sphere_point( double x, double y )
     CartVect point( 1.0, -y, x );
     point.normalize();
     return point;
+}
+
+// Point at parameter t in [0,1] along the great-circle arc from a to b.
+CartVect arc_point( const CartVect& a, const CartVect& b, double t )
+{
+    const double theta = angle_robust( a, b );
+    CartVect p         = a * ( std::sin( ( 1.0 - t ) * theta ) / std::sin( theta ) ) +
+                 b * ( std::sin( t * theta ) / std::sin( theta ) );
+    p.normalize();
+    return p;
 }
 
 ErrorCode make_spherical_quad( Interface* mb,
@@ -495,6 +506,69 @@ void test_nonmatching_raw_map_matches_direct_segment_transfer()
         const double direct = target_orientation * functional.dot( input );
         CHECK_REAL_EQUAL( direct, sparse( row ), 5.0e-13 );
     }
+}
+
+// Partial source coverage in the raw map. Row 0 is covered only from its start to its
+// midpoint, row 3 not at all, rows 1 and 2 completely. The partial row must be the
+// reconstructed flux integrated over the covered half only (zero extension of the source,
+// no division by the fraction), the uncovered row must be empty, and every row reports its
+// covered length fraction. A record that claims to bound a covered cell keeps the strict
+// full-coverage check, which is what caught the acos length bug at scale.
+void test_raw_map_partial_and_uncovered_rows()
+{
+    Core core;
+    const double source_xy[8] = { -0.4, -0.35, 0.42, -0.31, 0.38, 0.37, -0.36, 0.41 };
+    const double target_xy[8] = { 0.0, -0.23, 0.25, 0.0, 0.0, 0.29, -0.27, 0.0 };
+    SphericalQuad source, target;
+    CHECK_ERR( make_spherical_quad( &core, source_xy, 71, 101, 201, source ) );
+    CHECK_ERR( make_spherical_quad( &core, target_xy, 81, 301, 401, target ) );
+    EdgeDofTopology source_topology, target_topology;
+    CHECK_ERR( source_topology.build( &core, source.set ) );
+    CHECK_ERR( target_topology.build( &core, target.set ) );
+    std::vector< EdgeIntersectionRecord > records = whole_edge_records( target, 71 );
+    bind_record_edges( target_topology, records );
+
+    double xyz[6];
+    const EntityHandle ends[2] = { records[0].segments[0].start_vertex, records[0].segments[0].end_vertex };
+    CHECK_ERR( core.get_coords( ends, 2, xyz ) );
+    const CartVect mid_point = arc_point( CartVect( xyz ), CartVect( xyz + 3 ), 0.5 );
+    EntityHandle mid;
+    CHECK_ERR( core.create_vertex( mid_point.array(), mid ) );
+    records[0].segments[0].end_vertex = mid;
+    records[0].recovered_fraction     = 0.5;
+    records[0].bounds_covered_cell    = false;
+    records[3].segments.clear();
+    records[3].recovered_fraction  = 0.0;
+    records[3].bounds_covered_cell = false;
+
+    RawUniqueEdgeMap map;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map ) );
+    CHECK_EQUAL( (size_t)4, map.target_edge_fractions.size() );
+    const double expected_fraction[4] = { 0.5, 1.0, 1.0, 0.0 };
+    for( int row = 0; row < 4; ++row )
+        CHECK_REAL_EQUAL( expected_fraction[row], map.target_edge_fractions[row], 1.0e-14 );
+
+    std::vector< double > directed;
+    local_edge_fluxes( source_xy, true, directed );
+    const std::vector< double > source_values = unique_fluxes( source_topology, source.cell, directed );
+    Eigen::VectorXd input( source_values.size() );
+    for( size_t i = 0; i < source_values.size(); ++i ) input( i ) = source_values[i];
+    const Eigen::VectorXd mapped = map.weights * input;
+
+    SphericalP0Reconstruction reconstruction;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, source_topology, reconstruction ) );
+    int orientation = 0;
+    for( std::vector< CellEdgeIncidence >::const_iterator it = target_topology.incidences().begin();
+         it != target_topology.incidences().end(); ++it )
+        if( it->local_edge == 0 ) orientation = it->orientation;
+    Eigen::RowVectorXd half_functional;
+    CHECK_ERR( spherical_p0_segment_functional( &core, reconstruction, ends[0], mid, half_functional ) );
+    CHECK_REAL_EQUAL( orientation * half_functional.dot( input ), mapped( 0 ), 5.0e-13 );
+    CHECK_REAL_EQUAL( 0.0, mapped( 3 ), 0.0 );
+    CHECK_EQUAL( 0, static_cast< int >( map.weights.row( 3 ).nonZeros() ) );
+
+    records[0].bounds_covered_cell = true;
+    CHECK_EQUAL( MB_FAILURE, assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map ) );
 }
 
 // Regression: the coverage check in assemble_raw_unique_edge_map compares the summed sub-arc
@@ -1180,6 +1254,61 @@ void test_open_mesh_self_map_is_exact_identity()
         CHECK_REAL_EQUAL( 0.0, materialized.diagnostics.max_compatibility_residual, 0.0 );
         CHECK( materialized.diagnostics.max_conservation_residual <= 5.0e-13 );
     }
+}
+
+// Only fully covered target cells are constrained under partial coverage. Restricting the
+// two-quad mesh to cell 71 must keep exact conservation on that cell, while the edges that
+// belong to cell 72 alone receive no correction at all: their rows equal the raw transfer.
+// The shared edge is corrected, since it bounds the constrained cell.
+void test_restricted_constraints_conserve_kept_cells_only()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    Eigen::VectorXd multiplicity;
+    CHECK_ERR( assemble_edge_multiplicity_metric( topology, multiplicity ) );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence_operator;
+    build_materialize_test_fixtures( topology, raw_map, divergence_operator );
+    const Eigen::MatrixXd full_A( incidence.A );
+    const Eigen::MatrixXd full_D( divergence_operator );
+    const std::vector< int > all_gids = incidence.target_cell_gids;
+    CHECK_EQUAL( 2, static_cast< int >( all_gids.size() ) );
+
+    std::vector< int > divergence_gids = incidence.target_cell_gids;
+    std::set< int > keep;
+    keep.insert( 71 );
+    CHECK_ERR( restrict_conforming_constraints_to_cells( keep, incidence, divergence_operator, divergence_gids ) );
+    CHECK_EQUAL( 1, static_cast< int >( incidence.A.rows() ) );
+    CHECK_EQUAL( 1, static_cast< int >( divergence_operator.rows() ) );
+    CHECK_EQUAL( 71, incidence.target_cell_gids[0] );
+    CHECK_EQUAL( 71, divergence_gids[0] );
+    const int kept_row = all_gids[0] == 71 ? 0 : 1, dropped_row = 1 - kept_row;
+
+    for( int k = 0; k < 2; ++k )
+    {
+        ConformingMapOptions options;
+        options.relative_truncation_tolerance = k == 0 ? 0.0 : MIMETIC_DEFAULT_TRUNCATION_TOLERANCE;
+        MaterializedConformingMap materialized;
+        CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence_operator,
+                                                    divergence_gids, options, materialized ) );
+        const Eigen::MatrixXd W( materialized.matrix );
+        const Eigen::MatrixXd raw( raw_map.weights );
+        const Eigen::RowVectorXd conserved = full_A.row( kept_row ) * W - full_D.row( kept_row );
+        CHECK_REAL_EQUAL( 0.0, conserved.cwiseAbs().maxCoeff(), 5.0e-13 );
+        for( int e = 0; e < 7; ++e )
+            if( full_A( dropped_row, e ) != 0.0 && full_A( kept_row, e ) == 0.0 )
+                CHECK_REAL_EQUAL( 0.0, ( W.row( e ) - raw.row( e ) ).cwiseAbs().maxCoeff(), 0.0 );
+    }
+
+    std::set< int > unknown;
+    unknown.insert( 999 );
+    CHECK_EQUAL( MB_FAILURE,
+                 restrict_conforming_constraints_to_cells( unknown, incidence, divergence_operator, divergence_gids ) );
 }
 
 void test_materialized_conforming_map_rejects_incompatible_operators()
@@ -2161,6 +2290,151 @@ void test_edge_splits_public_identity_workflow()
     CHECK_EQUAL( 1, shared_records );
 }
 
+// Builds two spherical target triangles T1 = (v0, v1, v2) and T2 = (v1, v0, v3) sharing the
+// edge v0-v1, plus the edge-split tags EdgeSplits looks up by name. Overlap polygons are
+// added by the caller, all with TargetParent = T1 (gid 5); T2 (gid 6) is never covered.
+struct PartialSplitFixture
+{
+    Core core;
+    EntityHandle target_set, overlap_set;
+    EntityHandle v[4];
+    EntityHandle cells[2];
+    Tag target_parent, source_parent;
+    PartialSplitFixture()
+    {
+        CHECK_ERR( core.create_meshset( MESHSET_SET, target_set ) );
+        CHECK_ERR( core.create_meshset( MESHSET_SET, overlap_set ) );
+        const CartVect p[4] = { sphere_point( -0.2, 0.0 ), sphere_point( 0.2, 0.0 ), sphere_point( 0.0, 0.3 ),
+                                sphere_point( 0.0, -0.3 ) };
+        for( int i = 0; i < 4; ++i ) CHECK_ERR( core.create_vertex( p[i].array(), v[i] ) );
+        const EntityHandle t1[3] = { v[0], v[1], v[2] }, t2[3] = { v[1], v[0], v[3] };
+        CHECK_ERR( core.create_element( MBTRI, t1, 3, cells[0] ) );
+        CHECK_ERR( core.create_element( MBTRI, t2, 3, cells[1] ) );
+        CHECK_ERR( core.add_entities( target_set, cells, 2 ) );
+        Range edges;
+        CHECK_ERR( core.get_adjacencies( cells, 2, 1, true, edges, Interface::UNION ) );
+        const int gids[2] = { 5, 6 };
+        CHECK_ERR( core.tag_set_data( core.globalId_tag(), cells, 2, gids ) );
+        int zero = 0;
+        CHECK_ERR( core.tag_get_handle( "TargetParent", 1, MB_TYPE_INTEGER, target_parent,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+        CHECK_ERR( core.tag_get_handle( "SourceParent", 1, MB_TYPE_INTEGER, source_parent,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+        const double dzero = 0.0;
+        Tag tag;
+        const char* names[4] = { "edge_recovery_fraction", "num_sub_ents", "area_diff", "area" };
+        for( int i = 0; i < 4; ++i )
+            CHECK_ERR(
+                core.tag_get_handle( names[i], 1, MB_TYPE_DOUBLE, tag, MB_TAG_DENSE | MB_TAG_CREAT, &dzero ) );
+    }
+    CartVect point( int i )
+    {
+        double xyz[3];
+        CHECK_ERR( core.get_coords( &v[i], 1, xyz ) );
+        return CartVect( xyz );
+    }
+    EntityHandle add_overlap_triangle( EntityHandle a, EntityHandle b, EntityHandle c, int source_gid )
+    {
+        const EntityHandle conn[3] = { a, b, c };
+        EntityHandle tri;
+        CHECK_ERR( core.create_element( MBTRI, conn, 3, tri ) );
+        CHECK_ERR( core.add_entities( overlap_set, &tri, 1 ) );
+        const int target_gid = 5;
+        CHECK_ERR( core.tag_set_data( target_parent, &tri, 1, &target_gid ) );
+        CHECK_ERR( core.tag_set_data( source_parent, &tri, 1, &source_gid ) );
+        return tri;
+    }
+    EntityHandle vertex_at( const CartVect& p )
+    {
+        EntityHandle h;
+        CHECK_ERR( core.create_vertex( p.array(), h ) );
+        return h;
+    }
+    const EdgeIntersectionRecord* find( const std::vector< EdgeIntersectionRecord >& records, EntityHandle a,
+                                        EntityHandle b )
+    {
+        for( size_t i = 0; i < records.size(); ++i )
+        {
+            const EntityHandle* conn = NULL;
+            int n                    = 0;
+            CHECK_ERR( core.get_connectivity( records[i].target_edge, conn, n ) );
+            if( ( conn[0] == a && conn[1] == b ) || ( conn[0] == b && conn[1] == a ) ) return &records[i];
+        }
+        return NULL;
+    }
+};
+
+// A target that the source only partly covers. T1 is half covered by one overlap triangle
+// (v0, m, v2), m the midpoint of arc v0-v1; T2 is not covered at all. Neither cell is fully
+// covered, so the old EdgeSplits produced no records and the raw map then aborted with "Not
+// every target edge has a decomposition". Every target edge must now get a record carrying
+// its covered length fraction: 1/2 for v0-v1, 1 for v0-v2 (wholly inside the overlap), and 0
+// for v1-v2 and both edges of T2. None of them bounds a fully covered cell.
+void test_edge_splits_records_partial_and_uncovered_edges()
+{
+    PartialSplitFixture f;
+    const EntityHandle m = f.vertex_at( arc_point( f.point( 0 ), f.point( 1 ), 0.5 ) );
+    f.add_overlap_triangle( f.v[0], m, f.v[2], 41 );
+
+    TestIntx2MeshEdges worker( &f.core );
+    worker.set_edge_split_sets( f.target_set, f.overlap_set );
+    CHECK_ERR( worker.EdgeSplits( 1.0e-12 ) );
+    CHECK_EQUAL( (size_t)0, worker.covered_target_cells().size() );
+    const std::vector< EdgeIntersectionRecord >& records = worker.edge_decompositions();
+    CHECK_EQUAL( (size_t)5, records.size() );
+
+    const EdgeIntersectionRecord* half = f.find( records, f.v[0], f.v[1] );
+    CHECK( half != NULL );
+    CHECK_REAL_EQUAL( 0.5, half->recovered_fraction, 1.0e-12 );
+    CHECK( !half->bounds_covered_cell );
+    CHECK_EQUAL( (size_t)1, half->segments.size() );
+    CHECK_EQUAL( f.v[0], half->segments[0].start_vertex );
+    CHECK_EQUAL( m, half->segments[0].end_vertex );
+    CHECK_EQUAL( 41, half->segments[0].source_parent_gid );
+
+    const EdgeIntersectionRecord* whole = f.find( records, f.v[0], f.v[2] );
+    CHECK( whole != NULL );
+    CHECK_REAL_EQUAL( 1.0, whole->recovered_fraction, 1.0e-12 );
+    CHECK( !whole->bounds_covered_cell );
+    CHECK_EQUAL( (size_t)1, whole->segments.size() );
+
+    const EntityHandle zero_pairs[3][2] = { { f.v[1], f.v[2] }, { f.v[1], f.v[3] }, { f.v[0], f.v[3] } };
+    for( int k = 0; k < 3; ++k )
+    {
+        const EdgeIntersectionRecord* none = f.find( records, zero_pairs[k][0], zero_pairs[k][1] );
+        CHECK( none != NULL );
+        CHECK_REAL_EQUAL( 0.0, none->recovered_fraction, 0.0 );
+        CHECK_EQUAL( (size_t)0, none->segments.size() );
+    }
+}
+
+// A jagged source rim can enter and leave one target edge more than once. Two overlap
+// triangles cover v0-v1 over [0, 1/4] and [3/4, 1]: the record must keep both stretches in
+// arc order with the gap between them, and report the summed fraction 1/2.
+void test_edge_splits_orders_disjoint_covered_stretches()
+{
+    PartialSplitFixture f;
+    const CartVect a = f.point( 0 ), b = f.point( 1 );
+    const EntityHandle q1 = f.vertex_at( arc_point( a, b, 0.25 ) );
+    const EntityHandle q3 = f.vertex_at( arc_point( a, b, 0.75 ) );
+    f.add_overlap_triangle( q3, f.v[1], f.v[2], 52 );  // added first, so order is not insertion order
+    f.add_overlap_triangle( f.v[0], q1, f.v[2], 51 );
+
+    TestIntx2MeshEdges worker( &f.core );
+    worker.set_edge_split_sets( f.target_set, f.overlap_set );
+    CHECK_ERR( worker.EdgeSplits( 1.0e-12 ) );
+    const EdgeIntersectionRecord* r = f.find( worker.edge_decompositions(), f.v[0], f.v[1] );
+    CHECK( r != NULL );
+    CHECK_REAL_EQUAL( 0.5, r->recovered_fraction, 1.0e-12 );
+    CHECK_EQUAL( (size_t)2, r->segments.size() );
+    CHECK_EQUAL( f.v[0], r->segments[0].start_vertex );
+    CHECK_EQUAL( q1, r->segments[0].end_vertex );
+    CHECK_EQUAL( 51, r->segments[0].source_parent_gid );
+    CHECK_EQUAL( q3, r->segments[1].start_vertex );
+    CHECK_EQUAL( f.v[1], r->segments[1].end_vertex );
+    CHECK_EQUAL( 52, r->segments[1].source_parent_gid );
+}
+
 }  // namespace
 
 // Regression for the edge-recovery-fraction check in Intx2MeshEdges::EdgeSplits. The
@@ -2211,6 +2485,8 @@ int main()
     failures += RUN_TEST( test_decomposition_preserves_distinct_source_parents );
     failures += RUN_TEST( test_identity_decomposition_accepts_equal_parents_and_fraction );
     failures += RUN_TEST( test_edge_splits_public_identity_workflow );
+    failures += RUN_TEST( test_edge_splits_records_partial_and_uncovered_edges );
+    failures += RUN_TEST( test_edge_splits_orders_disjoint_covered_stretches );
 #ifdef MOAB_HAVE_EIGEN3
     failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
     failures += RUN_TEST( test_spherical_p0_reintegration_requires_global_flux_vector );
@@ -2220,6 +2496,7 @@ int main()
     failures += RUN_TEST( test_raw_unique_edge_identity_map );
     failures += RUN_TEST( test_nonmatching_raw_map_matches_direct_segment_transfer );
     failures += RUN_TEST( test_raw_map_accepts_very_short_sub_arcs );
+    failures += RUN_TEST( test_raw_map_partial_and_uncovered_rows );
     failures += RUN_TEST( test_multi_segment_raw_map_accumulates_across_source_cells );
     failures += RUN_TEST( test_target_incidence_operator_signs );
     failures += RUN_TEST( test_edge_multiplicity_metric_counts_incident_cells );
@@ -2247,6 +2524,7 @@ int main()
     failures += RUN_TEST( test_materialized_conforming_map_applies_component_compatibility_per_column );
     failures += RUN_TEST( test_open_mesh_self_map_is_exact_identity );
     failures += RUN_TEST( test_closed_component_divergence_is_still_mean_centered );
+    failures += RUN_TEST( test_restricted_constraints_conserve_kept_cells_only );
     failures += RUN_TEST( test_materialized_conforming_map_rejects_incompatible_operators );
 #endif
     return failures;
