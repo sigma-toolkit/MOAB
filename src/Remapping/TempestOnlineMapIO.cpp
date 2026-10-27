@@ -1303,11 +1303,15 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
         const int entriesMax = static_cast< int >( d.max_entries_per_column );
         ERR_MBNC( mbnc_put_att_int( ncid, NC_GLOBAL, "mimetic_entries_per_column_max", NC_INT, 1, &entriesMax ),
                   "mimetic_entries_per_column_max" );
-        const int cvals[4]    = { static_cast< int >( m_mimeticConstrainedCells ), targetWhole, targetPartial,
-                                  targetUncovered };
-        const char* cnames[4] = { "mimetic_constrained_target_cells", "mimetic_target_edges_covered",
-                                  "mimetic_target_edges_partial", "mimetic_target_edges_uncovered" };
-        for( int k = 0; k < 4; ++k )
+        const int cvals[7]    = { static_cast< int >( m_mimeticConstrainedCells ), targetWhole, targetPartial,
+                                  targetUncovered, m_mimeticCoastline ? 1 : 0,
+                                  static_cast< int >( m_mimeticNoFluxSourceEdges ),
+                                  static_cast< int >( m_mimeticIslandCells ) };
+        const char* cnames[7] = { "mimetic_constrained_target_cells", "mimetic_target_edges_covered",
+                                  "mimetic_target_edges_partial",     "mimetic_target_edges_uncovered",
+                                  "mimetic_coastline",                "mimetic_noflux_source_edges",
+                                  "mimetic_unconstrained_island_cells" };
+        for( int k = 0; k < 7; ++k )
             ERR_MBNC( mbnc_put_att_int( ncid, NC_GLOBAL, cnames[k], NC_INT, 1, &cvals[k] ), cnames[k] );
     }
 

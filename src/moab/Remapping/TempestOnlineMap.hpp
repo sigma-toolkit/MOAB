@@ -156,6 +156,14 @@ class TempestOnlineMap : public OfflineMap
     ///     same tag, exactly 1 only for the constrained cells. Fails only if no target cell is
     ///     covered completely.
     ///
+    ///     coastline treats the source domain's boundary as a no-flux wall (a coastline): the
+    ///     source rim edges are dropped from the map, since their DOFs are zero by assumption,
+    ///     and every target cell with at least one covered edge is constrained, so partly
+    ///     covered cells conserve the source divergence over their covered part as well.
+    ///     Uncovered target edges keep empty rows, and on a closed constrained region the
+    ///     constraints are compatible column by column. Source data with flux through the rim
+    ///     is not conserved in this mode. Serial only; fails if no target edge is covered.
+    ///
     ///     truncationTolerance is the relative per-column truncation of the materialized
     ///     conforming map (ConformingMapOptions::relative_truncation_tolerance): entries below
     ///     truncationTolerance * max|column| are dropped and the kept entries re-projected onto
@@ -172,7 +180,8 @@ class TempestOnlineMap : public OfflineMap
                                                 bool closedSphereTarget    = true,
                                                 const std::string& srcDofTagName = "GLOBAL_ID",
                                                 const std::string& tgtDofTagName = "GLOBAL_ID",
-                                                double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE );
+                                                double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE,
+                                                bool coastline             = false );
 
     ///	<summary>
     ///		Apply the materialized mimetic H(div)-conforming map built by
@@ -192,10 +201,18 @@ class TempestOnlineMap : public OfflineMap
 
     /// Covered length fraction, in [0, 1], of every source edge (map column order) and every
     /// target edge (map row order) from the last GenerateMimeticEdgeWeights call, and the
-    /// number of target cells the source covers completely (the constrained cells).
+    /// number of constrained target cells (the completely covered ones, or in coastline mode
+    /// every cell with a covered edge).
     const std::vector< double >& GetMimeticSourceEdgeFractions() const { return m_mimeticSourceEdgeFractions; }
     const std::vector< double >& GetMimeticTargetEdgeFractions() const { return m_mimeticTargetEdgeFractions; }
     size_t GetMimeticConstrainedCellCount() const { return m_mimeticConstrainedCells; }
+
+    /// Coastline mode of the last GenerateMimeticEdgeWeights call: whether it was on, the
+    /// number of source rim edges treated as no-flux, and the number of target cells that
+    /// overlap the source but have no covered edge (left unconstrained).
+    bool IsMimeticCoastline() const { return m_mimeticCoastline; }
+    size_t GetMimeticNoFluxSourceEdgeCount() const { return m_mimeticNoFluxSourceEdges; }
+    size_t GetMimeticIslandCellCount() const { return m_mimeticIslandCells; }
 
     ///	<summary>
     ///		Read the OfflineMap from a NetCDF file.
@@ -946,6 +963,9 @@ class TempestOnlineMap : public OfflineMap
     std::vector< double > m_mimeticSourceEdgeFractions;
     std::vector< double > m_mimeticTargetEdgeFractions;
     size_t m_mimeticConstrainedCells;
+    bool m_mimeticCoastline;
+    size_t m_mimeticNoFluxSourceEdges;
+    size_t m_mimeticIslandCells;
 
     // Key details about the current map
     int m_nDofsPEl_Src, m_nDofsPEl_Dest;

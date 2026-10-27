@@ -59,6 +59,7 @@ void test_mimetic_convergence_study();
 void test_mimetic_convergence_study_icosahedral_dual();
 void test_mimetic_truncation_sweep();
 void test_mimetic_partial_coverage();
+void test_mimetic_coastline();
 
 int main( int argc, char** argv )
 {
@@ -79,6 +80,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
     REGISTER_TEST( test_mimetic_truncation_sweep );
     REGISTER_TEST( test_mimetic_partial_coverage );
+    REGISTER_TEST( test_mimetic_coastline );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -452,6 +454,67 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
 
 namespace
 {
+// Smooth bump b = exp(1 - 1/(1 - s^2)), s = theta/theta0 (theta the arc distance from
+// `center`), zero for s >= 1. Supported strictly inside the source cap, its gradient field
+// has no flux through the cap's rim, so it is valid data for coastline mode, and its exact
+// flux is known on every target edge, covered or not.
+struct BumpField
+{
+    CartVect center;
+    double theta0;
+
+    double value( const CartVect& point ) const
+    {
+        CartVect p = point;
+        p.normalize();
+        const double s = angle_robust( center, p ) / theta0;
+        return s < 1.0 ? std::exp( 1.0 - 1.0 / ( 1.0 - s * s ) ) : 0.0;
+    }
+    // Surface gradient: db/dtheta along the unit tangent pointing away from `center`.
+    CartVect gradient( const CartVect& point ) const
+    {
+        CartVect p = point;
+        p.normalize();
+        const double theta = angle_robust( center, p ), s = theta / theta0;
+        if( s >= 1.0 || theta < 1.0e-14 ) return CartVect( 0.0, 0.0, 0.0 );
+        CartVect away = -1.0 * moab_test::tangential_project( p, center );
+        away.normalize();
+        const double q = 1.0 - s * s;
+        return ( value( p ) * ( -2.0 * s / ( q * q ) ) / theta0 ) * away;
+    }
+};
+
+// Flux of the divergence-free field r x grad(b) through the arc low -> high, in closed form:
+// with the outward-for-CCW normal n = t x r, (r x grad b) . n = -grad b . t, so the flux is
+// b(low) - b(high). Source data built this way telescopes to exactly zero divergence.
+ErrorCode tag_bump_stream_fluxes( Interface* mb, const Range& edges, const BumpField& bump, Tag fluxTag )
+{
+    Tag gid = mb->globalId_tag();
+    for( Range::const_iterator it = edges.begin(); it != edges.end(); ++it )
+    {
+        const EntityHandle* connectivity = NULL;
+        int count                        = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( *it, connectivity, count ), "Failed to get edge connectivity" );
+        if( count != 2 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge does not have exactly two vertices" );
+        int vertexGids[2];
+        MB_CHK_SET_ERR( mb->tag_get_data( gid, connectivity, 2, vertexGids ), "Failed to get edge vertex GIDs" );
+        double coordinates[6];
+        MB_CHK_SET_ERR( mb->get_coords( connectivity, 2, coordinates ), "Failed to get edge vertex coordinates" );
+        CartVect lowPoint( coordinates ), highPoint( coordinates + 3 );
+        if( vertexGids[0] > vertexGids[1] ) std::swap( lowPoint, highPoint );
+        const double flux = bump.value( lowPoint ) - bump.value( highPoint );
+        MB_CHK_SET_ERR( mb->tag_set_data( fluxTag, &( *it ), 1, &flux ), "Failed to tag stream edge flux" );
+    }
+    return MB_SUCCESS;
+}
+
+enum CapCull
+{
+    CULL_SOURCE,
+    CULL_TARGET,
+    CULL_NONE
+};
+
 struct PartialCoverageResult
 {
     size_t targetCells, constrainedCells;
@@ -461,14 +524,23 @@ struct PartialCoverageResult
     double edgeFluxL2Rel;           // harmonic field, fully covered target edges only
     double maxRotationDivergence;   // |A w| for the divergence-free field on all-covered cells
     size_t allCoveredCells;
+    size_t cellsWithCoveredEdge, noFluxSourceEdges;
+    // Bump fields, measured over every target edge and cell (their exact flux is zero
+    // outside the source, so uncovered edges count too).
+    double bumpFluxL2Rel;               // divergent field grad(b)
+    double bumpDivL2Rel;                // its per-cell divergence
+    double maxBumpStreamDivergence;     // |A w| of the divergence-free field, all cells
+    double maxBumpStreamDivergenceCov;  // the same, on cells with a covered edge only
 };
 
-/** Maps CS(sourceN) onto CS(targetN) with one of the two meshes culled to a spherical cap,
- * so the source covers the target only partly (cullSource) or the target lies inside the
- * source (otherwise). */
-ErrorCode run_partial_coverage_case( int sourceN, int targetN, bool cullSource, double tau,
+/** Maps CS(sourceN) onto CS(targetN) with the source or target culled to a spherical cap
+ * (or neither), so the source covers the target only partly (CULL_SOURCE) or the target lies
+ * inside the source (CULL_TARGET). `coastline` selects GenerateMimeticEdgeWeights' coastline
+ * mode. */
+ErrorCode run_partial_coverage_case( int sourceN, int targetN, CapCull cull, bool coastline, double tau,
                                      PartialCoverageResult& r )
 {
+    const bool cullSource = cull == CULL_SOURCE;
     Interface* mb = new ( std::nothrow ) Core;
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Failed to create MOAB instance" );
 #ifdef MOAB_HAVE_MPI
@@ -488,18 +560,19 @@ ErrorCode run_partial_coverage_case( int sourceN, int targetN, bool cullSource, 
     MB_CHK_ERR( build_tagged_mesh( mb, remapper, generate_cs_mesh, sourceN, Remapper::SourceMesh, srcCells, srcEdges,
                                    cullSource ? &center : NULL, radius ) );
     MB_CHK_ERR( build_tagged_mesh( mb, remapper, generate_cs_mesh, targetN, Remapper::TargetMesh, tgtCells, tgtEdges,
-                                   cullSource ? NULL : &center, radius ) );
+                                   cull == CULL_TARGET ? &center : NULL, radius ) );
     MB_CHK_SET_ERR( remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true ),
                     "Failed to construct covering set" );
 
     TempestOnlineMap onlinemap( remapper );
-    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", tau ),
+    MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", tau, coastline ),
                     "Failed to generate mimetic edge weights under partial coverage" );
     const ConformingMapDiagnostics& d = onlinemap.GetMimeticEdgeMap().diagnostics;
     r.targetCells              = tgtCells.size();
     r.constrainedCells         = onlinemap.GetMimeticConstrainedCellCount();
     r.maxConservationResidual  = d.max_conservation_residual;
     r.maxCompatibilityResidual = d.max_compatibility_residual;
+    r.noFluxSourceEdges        = onlinemap.GetMimeticNoFluxSourceEdgeCount();
     const std::vector< double >& ft = onlinemap.GetMimeticTargetEdgeFractions();
     const std::vector< double >& fs = onlinemap.GetMimeticSourceEdgeFractions();
     r.targetWhole = r.targetPartial = r.targetUncovered = 0;
@@ -526,6 +599,37 @@ ErrorCode run_partial_coverage_case( int sourceN, int targetN, bool cullSource, 
     MB_CHK_ERR( onlinemap.ApplyMimeticEdgeWeights( srcH, tgtH ) );
     MB_CHK_ERR( onlinemap.ApplyMimeticEdgeWeights( srcR, tgtR ) );
 
+    // The bump is centred on the cap with support radius 0.7, well inside the 0.9 cap.
+    BumpField bump;
+    bump.center = center;
+    bump.theta0 = 0.7;
+    const std::function< CartVect( const CartVect& ) > bumpGradient = [&bump]( const CartVect& p ) {
+        return bump.gradient( p );
+    };
+    Tag srcB, tgtB, exactB, srcS, tgtS;
+    MB_CHK_ERR( mb->tag_get_handle( "pc_src_b", 1, MB_TYPE_DOUBLE, srcB, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_tgt_b", 1, MB_TYPE_DOUBLE, tgtB, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_exact_b", 1, MB_TYPE_DOUBLE, exactB, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_src_s", 1, MB_TYPE_DOUBLE, srcS, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( mb->tag_get_handle( "pc_tgt_s", 1, MB_TYPE_DOUBLE, tgtS, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( tag_exact_edge_fluxes( mb, srcEdges, bumpGradient, srcB ) );
+    MB_CHK_ERR( tag_exact_edge_fluxes( mb, tgtEdges, bumpGradient, exactB ) );
+    MB_CHK_ERR( tag_bump_stream_fluxes( mb, srcEdges, bump, srcS ) );
+    MB_CHK_ERR( onlinemap.ApplyMimeticEdgeWeights( srcB, tgtB ) );
+    MB_CHK_ERR( onlinemap.ApplyMimeticEdgeWeights( srcS, tgtS ) );
+    {
+        double be = 0.0, bx = 0.0;
+        for( Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
+        {
+            double mapped = 0.0, exact = 0.0;
+            MB_CHK_ERR( mb->tag_get_data( tgtB, &( *it ), 1, &mapped ) );
+            MB_CHK_ERR( mb->tag_get_data( exactB, &( *it ), 1, &exact ) );
+            be += ( mapped - exact ) * ( mapped - exact );
+            bx += exact * exact;
+        }
+        r.bumpFluxL2Rel = std::sqrt( be / bx );
+    }
+
     double se = 0.0, sx = 0.0;
     for( Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
     {
@@ -543,17 +647,40 @@ ErrorCode run_partial_coverage_case( int sourceN, int targetN, bool cullSource, 
     // all fully covered: these are the constrained cells, where it must vanish to roundoff.
     EdgeDofTopology tgtTopology;
     MB_CHK_ERR( tgtTopology.build( mb, remapper->GetMeshSet( Remapper::TargetMesh ) ) );
-    std::map< EntityHandle, double > cellSum;
-    std::map< EntityHandle, bool > cellCovered;
+    std::map< EntityHandle, double > cellSum, bumpDiv, bumpExactDiv, streamDiv;
+    std::map< EntityHandle, bool > cellCovered, cellTouched;
     for( size_t i = 0; i < tgtTopology.incidences().size(); ++i )
     {
         const CellEdgeIncidence& inc = tgtTopology.incidences()[i];
-        double f = 0.0, w = 0.0;
+        double f = 0.0, w = 0.0, wb = 0.0, xb = 0.0, ws = 0.0;
         MB_CHK_ERR( mb->tag_get_data( coverage, &inc.edge, 1, &f ) );
         MB_CHK_ERR( mb->tag_get_data( tgtR, &inc.edge, 1, &w ) );
+        MB_CHK_ERR( mb->tag_get_data( tgtB, &inc.edge, 1, &wb ) );
+        MB_CHK_ERR( mb->tag_get_data( exactB, &inc.edge, 1, &xb ) );
+        MB_CHK_ERR( mb->tag_get_data( tgtS, &inc.edge, 1, &ws ) );
         if( !cellCovered.count( inc.cell ) ) cellCovered[inc.cell] = true;
         if( f != 1.0 ) cellCovered[inc.cell] = false;
+        if( f > 0.0 ) cellTouched[inc.cell] = true;
         cellSum[inc.cell] += inc.orientation * w;
+        bumpDiv[inc.cell] += inc.orientation * wb;
+        bumpExactDiv[inc.cell] += inc.orientation * xb;
+        streamDiv[inc.cell] += inc.orientation * ws;
+    }
+    {
+        double de = 0.0, dx = 0.0;
+        r.maxBumpStreamDivergence = r.maxBumpStreamDivergenceCov = 0.0;
+        for( std::map< EntityHandle, double >::const_iterator it = bumpDiv.begin(); it != bumpDiv.end(); ++it )
+        {
+            const double exact = bumpExactDiv[it->first];
+            de += ( it->second - exact ) * ( it->second - exact );
+            dx += exact * exact;
+            const double sd = std::fabs( streamDiv[it->first] );
+            r.maxBumpStreamDivergence = std::max( r.maxBumpStreamDivergence, sd );
+            if( cellTouched.count( it->first ) )
+                r.maxBumpStreamDivergenceCov = std::max( r.maxBumpStreamDivergenceCov, sd );
+        }
+        r.bumpDivL2Rel         = std::sqrt( de / dx );
+        r.cellsWithCoveredEdge = cellTouched.size();
     }
     r.maxRotationDivergence = 0.0;
     r.allCoveredCells       = 0;
@@ -584,7 +711,8 @@ void test_mimetic_partial_coverage()
     {
         const bool cullSource = direction == 0;
         PartialCoverageResult r;
-        CHECK_ERR( run_partial_coverage_case( 16, 18, cullSource, MIMETIC_DEFAULT_TRUNCATION_TOLERANCE, r ) );
+        CHECK_ERR( run_partial_coverage_case( 16, 18, cullSource ? CULL_SOURCE : CULL_TARGET, false,
+                                              MIMETIC_DEFAULT_TRUNCATION_TOLERANCE, r ) );
         std::cout << "[mimetic-partial] " << ( cullSource ? "regional source -> global target"
                                                           : "global source -> regional target" )
                   << ": target cells " << r.targetCells << ", constrained " << r.constrainedCells
@@ -613,6 +741,53 @@ void test_mimetic_partial_coverage()
             CHECK( r.sourcePartial > 0 && r.sourceUnused > 0 );
         }
     }
+}
+
+// Coastline mode on a cap-culled source over a full target. The source rim is a no-flux
+// wall, so every target cell with a covered edge is constrained, partly covered ones
+// included, and the constrained region closes up into one singular component whose
+// divergence data must be compatible without repair. A smooth bump field supported inside
+// the cap is valid coastline data with a known exact flux on every target edge: its
+// divergence-free part must map to zero divergence on every target cell, and its divergent
+// part must be about as accurate as the same field mapped between the full meshes.
+void test_mimetic_coastline()
+{
+    const char* labels[4] = { "full sphere", "regional source, partial", "regional source, coastline",
+                              "regional target, coastline" };
+    const CapCull culls[4] = { CULL_NONE, CULL_SOURCE, CULL_SOURCE, CULL_TARGET };
+    const bool coast[4]    = { false, false, true, true };
+    PartialCoverageResult r[4];
+    for( int k = 0; k < 4; ++k )
+    {
+        CHECK_ERR( run_partial_coverage_case( 16, 18, culls[k], coast[k], MIMETIC_DEFAULT_TRUNCATION_TOLERANCE, r[k] ) );
+        std::cout << "[mimetic-coastline] " << labels[k] << ": target cells " << r[k].targetCells << ", constrained "
+                  << r[k].constrainedCells << ", with covered edge " << r[k].cellsWithCoveredEdge
+                  << ", all-edges-covered " << r[k].allCoveredCells << ", no-flux source edges "
+                  << r[k].noFluxSourceEdges << "; residual " << r[k].maxConservationResidual << ", compat "
+                  << r[k].maxCompatibilityResidual << "; bump flux L2 " << r[k].bumpFluxL2Rel << ", bump div L2 "
+                  << r[k].bumpDivL2Rel << ", stream max|Aw| all " << r[k].maxBumpStreamDivergence
+                  << " covered " << r[k].maxBumpStreamDivergenceCov << "\n";
+    }
+    const PartialCoverageResult &full = r[0], &partial = r[1], &coastline = r[2], &inside = r[3];
+
+    CHECK( coastline.maxConservationResidual <= 1.0e-12 );
+    CHECK( coastline.maxCompatibilityResidual <= 1.0e-12 );
+    CHECK( coastline.noFluxSourceEdges > 0 );
+    CHECK_EQUAL( coastline.cellsWithCoveredEdge, coastline.constrainedCells );
+    CHECK( coastline.constrainedCells > coastline.allCoveredCells );
+    CHECK( coastline.maxBumpStreamDivergence <= 1.0e-12 );
+    // Without coastline mode the partly covered cells are unconstrained and pick up the
+    // corrections of their constrained neighbours (measured 3.8e-4).
+    CHECK( partial.maxBumpStreamDivergenceCov > 1.0e-6 );
+    // Measured 0.111606 / 0.326771 against 0.111607 / 0.326771 on the full meshes; the bump is
+    // coarse at CS16, so these compare the modes rather than measure convergence.
+    CHECK( coastline.bumpFluxL2Rel <= 1.01 * full.bumpFluxL2Rel );
+    CHECK( coastline.bumpDivL2Rel <= 1.01 * full.bumpDivL2Rel );
+
+    // A full source has no rim: coastline mode then changes nothing.
+    CHECK_EQUAL( (size_t)0, inside.noFluxSourceEdges );
+    CHECK_EQUAL( inside.targetCells, inside.constrainedCells );
+    CHECK( inside.maxBumpStreamDivergence <= 1.0e-12 );
 }
 
 void test_mimetic_convergence_study()
