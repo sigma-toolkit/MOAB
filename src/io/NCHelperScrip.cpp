@@ -8,6 +8,8 @@
 #include "moab/IntxMesh/IntxUtils.hpp"
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelMergeMesh.hpp"
+#include "moab/ParallelComm.hpp"
+#include "MBParallelConventions.h"
 #endif
 #ifdef MOAB_HAVE_ZOLTAN
 #include "moab/ZoltanPartitioner.hpp"
@@ -106,6 +108,40 @@ ErrorCode NCHelperScrip::assign_local_vertex_global_ids( Range& verts )
                     "Failed to assign GLOBAL_ID to SCRIP vertices" );
     return MB_SUCCESS;
 }
+
+#ifdef MOAB_HAVE_MPI
+ErrorCode NCHelperScrip::reconcile_shared_vertex_coords( const Range& faces )
+{
+    // Each rank folded only the corner copies of its own cells, and ParallelMergeMesh matches
+    // shared vertices within a tolerance without reconciling their coordinates. Reduce with
+    // MPI_MIN, which is exact and order independent, so every rank ends with the serial value.
+    Interface*& mbImpl    = _readNC->mbImpl;
+    ParallelComm* myPcomm = _readNC->myPcomm;
+    Range verts, shared;
+    MB_CHK_ERR( mbImpl->get_connectivity( faces, verts ) );
+    MB_CHK_ERR( myPcomm->filter_pstatus( verts, PSTATUS_SHARED, PSTATUS_AND, -1, &shared ) );
+
+    Tag coordTag;
+    double def[3] = { 0., 0., 0. };
+    MB_CHK_ERR( mbImpl->tag_get_handle( "__SCRIP_VERTEX_COORDS", 3, MB_TYPE_DOUBLE, coordTag,
+                                        MB_TAG_DENSE | MB_TAG_CREAT, def ) );
+    std::vector< double > coords( 3 * shared.size() );
+    if( !shared.empty() )
+    {
+        MB_CHK_ERR( mbImpl->get_coords( shared, coords.data() ) );
+        MB_CHK_ERR( mbImpl->tag_set_data( coordTag, shared, coords.data() ) );
+    }
+    // collective: every rank calls it, even with nothing shared
+    MB_CHK_ERR( myPcomm->reduce_tags( coordTag, MPI_MIN, shared ) );
+    if( !shared.empty() )
+    {
+        MB_CHK_ERR( mbImpl->tag_get_data( coordTag, shared, coords.data() ) );
+        MB_CHK_ERR( mbImpl->set_coords( shared, coords.data() ) );
+    }
+    MB_CHK_ERR( mbImpl->tag_delete( coordTag ) );
+    return MB_SUCCESS;
+}
+#endif
 
 ErrorCode NCHelperScrip::create_mesh( Range& faces )
 {
@@ -341,8 +377,20 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
             double zmult  = sinlat;
             double xmult  = cosphi * coslon;
             double ymult  = cosphi * sinlon;
-            Node3D pt( xmult, ymult, zmult );
-            vertex_map[pt] = 0;
+            // + 0.0 turns -0.0 into +0.0, so the min below never has to order signed zeros
+            Node3D pt( xmult + 0.0, ymult + 0.0, zmult + 0.0 );
+            auto inserted = vertex_map.emplace( pt, 0 );
+            if( !inserted.second )
+            {
+                // The same corner written by different cells can differ in the last bits
+                // (e.g. lon -0.1022727... in one cell and 359.8977... in the next). Keep the
+                // componentwise minimum of all copies, not the first one visited, so the
+                // vertex does not depend on which cells this rank holds; the key moves by
+                // far less than the dedup tolerance, so the map ordering is unaffected.
+                double* rep = const_cast< Node3D& >( inserted.first->first ).coords;
+                for( int d = 0; d < 3; d++ )
+                    rep[d] = std::min( rep[d], pt.coords[d] );
+            }
         }
     }
     int nLocalVertices = (int)vertex_map.size();
@@ -464,6 +512,7 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
                                    /* do not do local merge*/ false,
                                    /*  2d cells*/ 2 ),
                         "Failed to merge vertices in parallel" );
+        MB_CHK_ERR( reconcile_shared_vertex_coords( faces ) );
 
         // assign global ids only for vertices, cells have them fine
         MB_CHK_ERR( myPcomm->assign_global_ids( _fileSet, /*dim*/ 0 ) );

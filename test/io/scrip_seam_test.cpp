@@ -27,6 +27,7 @@
 #include "TestUtil.hpp"
 #include "moab/Core.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -38,6 +39,9 @@ std::string scrip_file = TestDir + "unittest/SCRIPgrid_2x2_nomask_c210211.nc";
 // CESM domain: 4x2 global lat-lon whose cell edges land on lon 0/90/180/270/360 and
 // lat -90/0/+90, so every corner is an angle whose sine or cosine must be exactly zero.
 std::string domain_file = TestDir + "unittest/io/domain.lnd.seam4x2_axisaligned.nc";
+// SCRIP: 4x2 band whose seam corner is spelled -0.10227272727272728 east of it and
+// 359.89772727272725 west of it -- the two decimals are not 360 apart, so no snapping applies.
+std::string inexact_file = TestDir + "unittest/io/scrip.seam4x2_inexact.nc";
 
 #ifdef MOAB_HAVE_MPI
 #include "moab_mpi.h"
@@ -50,6 +54,7 @@ const double seam_window = 1.0e-12;
 
 void test_scrip_seam_vertices_are_exact();
 void test_domain_seam_vertices_are_exact();
+void test_scrip_inexact_seam_is_order_independent();
 
 static int nprocs()
 {
@@ -75,6 +80,7 @@ int main( int argc, char* argv[] )
 
     result += RUN_TEST( test_scrip_seam_vertices_are_exact );
     result += RUN_TEST( test_domain_seam_vertices_are_exact );
+    result += RUN_TEST( test_scrip_inexact_seam_is_order_independent );
 
 #ifdef MOAB_HAVE_MPI
     fail = MPI_Finalize();
@@ -160,4 +166,53 @@ void test_domain_seam_vertices_are_exact()
     // and NO_CULLING keeps the masked-out cells, matching how the coupler loads these.
     check_seam_invariants( domain_file, "PARALLEL=READ_PART;PARTITION_METHOD=SQIJ;VARIABLE=;NO_CULLING",
                            1 == nprocs() );
+}
+
+// A corner spelled two inexact ways cannot be snapped, so the reader must pick a representative
+// that does not depend on which cells it saw first (or which cells a rank owns): the
+// componentwise minimum of all copies. Spelling B has the smaller y, and the first cell in the
+// file uses spelling A, so keeping the first copy fails here in serial as well as in parallel.
+void test_scrip_inexact_seam_is_order_independent()
+{
+    Core moab;
+    Interface& mb = moab;
+
+    std::string opts;
+    if( nprocs() > 1 ) opts = "PARALLEL=READ_PART;PARTITION_METHOD=RCBZOLTAN";
+
+    EntityHandle file_set;
+    ErrorCode rval = mb.create_meshset( MESHSET_SET, file_set );CHECK_ERR( rval );
+    rval = mb.load_file( inexact_file.c_str(), &file_set, opts.c_str() );CHECK_ERR( rval );
+
+    Range verts;
+    rval = mb.get_entities_by_dimension( file_set, 0, verts );CHECK_ERR( rval );
+    std::vector< double > coords( 3 * verts.size() );
+    if( !verts.empty() )
+    {
+        rval = mb.get_coords( verts, &coords[0] );CHECK_ERR( rval );
+    }
+
+    // Same arithmetic as the reader (NCHelperScrip / nc_sincos_degrees).
+    const double deg2rad  = acos( -1.0 ) / 180.0;
+    const double lonA     = -0.10227272727272728, lonB = 359.89772727272725;
+    const double lats[3]  = { -45.0, 10.0, 45.0 };
+    size_t n_seam         = 0;
+    for( size_t i = 0; i < verts.size(); ++i )
+    {
+        const double* c = &coords[3 * i];
+        if( c[0] <= 0.0 || fabs( c[1] ) > 1.e-2 ) continue;  // not on the seam column
+        for( int j = 0; j < 3; j++ )
+        {
+            const double lat = lats[j] * deg2rad;
+            if( fabs( c[2] - sin( lat ) ) > seam_window ) continue;
+            const double xa = cos( lat ) * cos( lonA * deg2rad ), ya = cos( lat ) * sin( lonA * deg2rad );
+            const double xb = cos( lat ) * cos( lonB * deg2rad ), yb = cos( lat ) * sin( lonB * deg2rad );
+            CHECK( ya != yb );  // the two spellings really disagree, or this test proves nothing
+            ++n_seam;
+            CHECK_REAL_EQUAL( std::min( xa, xb ), c[0], 0.0 );
+            CHECK_REAL_EQUAL( std::min( ya, yb ), c[1], 0.0 );
+            CHECK_REAL_EQUAL( sin( lat ), c[2], 0.0 );
+        }
+    }
+    if( 1 == nprocs() ) CHECK_EQUAL( (size_t)3, n_seam );
 }

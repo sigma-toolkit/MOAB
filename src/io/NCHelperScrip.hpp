@@ -31,6 +31,12 @@ class NCHelperScrip : public ScdNCHelper
 #endif
 
   private:
+#ifdef MOAB_HAVE_MPI
+    //! Replace the coordinates of every shared vertex of \p faces by the componentwise minimum
+    //! over all sharing ranks, matching the serial dedup in create_mesh().
+    ErrorCode reconcile_shared_vertex_coords( const Range& faces );
+#endif
+
     //! Number the given vertices 1..n in GLOBAL_ID, for the serial read path where
     //! ParallelComm::assign_global_ids() is not available.  Downstream consumers (notably
     //! the coverage-mesh migration in Intx2MeshOnSphere) key vertices by GLOBAL_ID.
