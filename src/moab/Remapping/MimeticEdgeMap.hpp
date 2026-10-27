@@ -304,6 +304,28 @@ ErrorCode restrict_conforming_constraints_to_cells( const std::set< int >& const
                                                     Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
                                                     std::vector< int >& divergence_target_cell_gids );
 
+/** Coastline constraints: the source domain's rim is a no-flux wall.
+ *
+ * The source columns flagged in `no_flux_source_columns` (the source rim edges) are removed
+ * from `raw_map.weights` and `divergence_operator`, so the map ignores those DOFs, which are
+ * zero by assumption. Target edges with a zero covered fraction are removed from
+ * `incidence.A`, so they receive no correction and keep their empty rows. Every target cell
+ * left with at least one covered edge is then constrained to `A_T w = D_T u`: its edges
+ * carry the source divergence integrated over its covered part, partly covered cells
+ * included. The other rows are dropped as in restrict_conforming_constraints_to_cells.
+ * On a closed constrained component every column sums to zero, since interior source edges
+ * cancel and rim columns are absent, so no compatibility repair is needed.
+ * `island_cells` counts the dropped cells that still overlap the source (a source island
+ * inside one target cell, whose divergence integral vanishes for no-flux data). */
+ErrorCode restrict_conforming_constraints_to_coastline(
+    const std::vector< bool >& no_flux_source_columns,
+    const std::vector< double >& target_edge_fractions,
+    RawUniqueEdgeMap& raw_map,
+    TargetIncidenceOperator& incidence,
+    Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+    std::vector< int >& divergence_target_cell_gids,
+    size_t& island_cells );
+
 /** Diagonal edge-multiplicity metric M: M[edge] is the number of target
  * cells incident to that unique edge (1 for a boundary edge, 2 for an
  * interior edge of a manifold 2D mesh). This matches the Mimetic-SphPoly
