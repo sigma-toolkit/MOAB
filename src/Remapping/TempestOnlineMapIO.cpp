@@ -1232,8 +1232,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
             yc[i]                               = midSc.lat * 180.0 / M_PI;
             xc[i]                               = midSc.lon * 180.0 / M_PI;
 
-            const double cosOmega = std::max( -1.0, std::min( 1.0, lowUnit % highUnit ) );
-            area[i]                = std::acos( cosOmega );  // arc length (radians), in place of face area
+            area[i] = moab::angle_robust( lowUnit, highUnit );  // arc length (radians), in place of face area
         }
         return moab::MB_SUCCESS;
     };
@@ -1242,8 +1241,25 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
     MB_CHK_SET_ERR( fillEdgeArrays( targetEdges, yc_b, xc_b, area_b, yv_b, xv_b ),
                     "Failed to compute target edge coordinate arrays" );
 
-    const std::vector< int > masksA( nA, 1 ), masksB( nB, 1 );
-    const std::vector< double > fracA( nA, 1.0 ), fracB( nB, 1.0 );
+    // frac = covered length fraction of each edge (1 everywhere when the meshes cover each
+    // other completely), mask = 1 where any part of the edge is covered. Same meaning as
+    // frac/mask in a cell map, measured along the edge instead of over the cell.
+    std::vector< double > fracA( nA, 1.0 ), fracB( nB, 1.0 );
+    if( m_mimeticSourceEdgeFractions.size() == nA ) fracA = m_mimeticSourceEdgeFractions;
+    if( m_mimeticTargetEdgeFractions.size() == nB ) fracB = m_mimeticTargetEdgeFractions;
+    std::vector< int > masksA( nA, 1 ), masksB( nB, 1 );
+    int targetWhole = 0, targetPartial = 0, targetUncovered = 0;
+    for( size_t i = 0; i < nA; ++i ) masksA[i] = fracA[i] > 0.0 ? 1 : 0;
+    for( size_t i = 0; i < nB; ++i )
+    {
+        masksB[i] = fracB[i] > 0.0 ? 1 : 0;
+        if( fracB[i] == 1.0 )
+            ++targetWhole;
+        else if( fracB[i] > 0.0 )
+            ++targetPartial;
+        else
+            ++targetUncovered;
+    }
 
     // ---- sparse entries are streamed straight from the materialized map (see below);
     //      no full-size row/col/S copies are made ----
@@ -1287,6 +1303,12 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
         const int entriesMax = static_cast< int >( d.max_entries_per_column );
         ERR_MBNC( mbnc_put_att_int( ncid, NC_GLOBAL, "mimetic_entries_per_column_max", NC_INT, 1, &entriesMax ),
                   "mimetic_entries_per_column_max" );
+        const int cvals[4]    = { static_cast< int >( m_mimeticConstrainedCells ), targetWhole, targetPartial,
+                                  targetUncovered };
+        const char* cnames[4] = { "mimetic_constrained_target_cells", "mimetic_target_edges_covered",
+                                  "mimetic_target_edges_partial", "mimetic_target_edges_uncovered" };
+        for( int k = 0; k < 4; ++k )
+            ERR_MBNC( mbnc_put_att_int( ncid, NC_GLOBAL, cnames[k], NC_INT, 1, &cvals[k] ), cnames[k] );
     }
 
     // ---- dimensions ----
@@ -1360,12 +1382,12 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPEdgeMapFile( const std::string
     ERR_MBNC( mbnc_put_vara_double( ncid, vXCA, &sA, &cA, nA ? &xc_a[0] : NULL ), "put xc_a" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vYCB, &sB, &cB, nB ? &yc_b[0] : NULL ), "put yc_b" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vXCB, &sB, &cB, nB ? &xc_b[0] : NULL ), "put xc_b" );
-    ERR_MBNC( mbnc_put_vara_int( ncid, vMaskA, &sA, &cA, nA ? (int*)&masksA[0] : NULL ), "put mask_a" );
-    ERR_MBNC( mbnc_put_vara_int( ncid, vMaskB, &sB, &cB, nB ? (int*)&masksB[0] : NULL ), "put mask_b" );
+    ERR_MBNC( mbnc_put_vara_int( ncid, vMaskA, &sA, &cA, nA ? &masksA[0] : NULL ), "put mask_a" );
+    ERR_MBNC( mbnc_put_vara_int( ncid, vMaskB, &sB, &cB, nB ? &masksB[0] : NULL ), "put mask_b" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vAreaA, &sA, &cA, nA ? &area_a[0] : NULL ), "put area_a" );
     ERR_MBNC( mbnc_put_vara_double( ncid, vAreaB, &sB, &cB, nB ? &area_b[0] : NULL ), "put area_b" );
-    ERR_MBNC( mbnc_put_vara_double( ncid, vFracA, &sA, &cA, nA ? (double*)&fracA[0] : NULL ), "put frac_a" );
-    ERR_MBNC( mbnc_put_vara_double( ncid, vFracB, &sB, &cB, nB ? (double*)&fracB[0] : NULL ), "put frac_b" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vFracA, &sA, &cA, nA ? &fracA[0] : NULL ), "put frac_a" );
+    ERR_MBNC( mbnc_put_vara_double( ncid, vFracB, &sB, &cB, nB ? &fracB[0] : NULL ), "put frac_b" );
     {
         // Stream row/col/S in fixed-size chunks (4M entries = 64 MB of buffers) so the
         // writer never holds three full-size copies of the map.

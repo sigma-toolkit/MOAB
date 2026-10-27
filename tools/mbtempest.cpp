@@ -1852,6 +1852,19 @@ int main( int argc, char* argv[] )
                           << " (" << d.schur_components << " components, " << d.schur_singular_components
                           << " singular), factorize " << d.factorization_seconds << " s, correction "
                           << d.correction_seconds << " s\n";
+                {
+                    const std::vector< double >& ft = weightMap->GetMimeticTargetEdgeFractions();
+                    const std::vector< double >& fs = weightMap->GetMimeticSourceEdgeFractions();
+                    size_t whole = 0, partial = 0, none = 0, srcUsed = 0;
+                    for( size_t i = 0; i < ft.size(); ++i )
+                        ( ft[i] == 1.0 ? whole : ( ft[i] > 0.0 ? partial : none ) )++;
+                    for( size_t i = 0; i < fs.size(); ++i )
+                        if( fs[i] > 0.0 ) ++srcUsed;
+                    std::cout << "[mimetic] coverage: " << weightMap->GetMimeticConstrainedCellCount()
+                              << " target cells fully covered (constrained); target edges " << whole << " covered, "
+                              << partial << " partial, " << none << " uncovered; source edges used " << srcUsed
+                              << " of " << fs.size() << "\n";
+                }
             }
             else
             {
@@ -1988,9 +2001,26 @@ int main( int argc, char* argv[] )
                                 "Failed to apply mimetic edge weights" );
                 runCtx->timer_pop();
 
+                // Measure only target edges the source covers completely: a partly covered edge
+                // carries the flux through its covered stretch only, and an uncovered one none,
+                // so comparing them with the whole-edge exact flux would measure coverage, not
+                // accuracy.
+                moab::Tag coverageTag;
+                MB_CHK_SET_ERR( mbCore->tag_get_handle( "MIMETIC_COVERAGE_FRACTION", coverageTag ),
+                                "Failed to get the mimetic coverage fraction tag" );
+                size_t measured = 0, skipped = 0;
                 double sumSqDiff = 0.0, sumSqExact = 0.0, maxAbsDiff = 0.0, maxAbsExact = 0.0;
                 for( moab::Range::const_iterator it = tgtEdges.begin(); it != tgtEdges.end(); ++it )
                 {
+                    double coverage = 0.0;
+                    MB_CHK_SET_ERR( mbCore->tag_get_data( coverageTag, &( *it ), 1, &coverage ),
+                                    "Failed to read target edge coverage fraction" );
+                    if( coverage != 1.0 )
+                    {
+                        ++skipped;
+                        continue;
+                    }
+                    ++measured;
                     double projected = 0.0, exact = 0.0;
                     MB_CHK_SET_ERR( mbCore->tag_get_data( tgtProjectedTag, &( *it ), 1, &projected ),
                                     "Failed to read projected target edge flux" );
@@ -2006,8 +2036,10 @@ int main( int argc, char* argv[] )
                 const double edgeFluxLinfRel = ( maxAbsExact > 0.0 ) ? ( maxAbsDiff / maxAbsExact ) : 0.0;
                 if( !proc_id )
                     outputFormatter.printf(
-                        0, "[mimetic-verify] edge-flux L2 relative error = %12.6e, Linf relative error = %12.6e\n",
-                        edgeFluxL2Rel, edgeFluxLinfRel );
+                        0,
+                        "[mimetic-verify] edge-flux L2 relative error = %12.6e, Linf relative error = %12.6e "
+                        "(%zu fully covered target edges; %zu partly covered or uncovered edges excluded)\n",
+                        edgeFluxL2Rel, edgeFluxLinfRel, measured, skipped );
             }
             else if( runCtx->verifyWeights )
             {
