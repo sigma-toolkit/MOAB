@@ -222,6 +222,16 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
 
   endif ( MOAB_HAVE_HDF5 )
 
+  # Shared vertices must get identical coordinates on every rank after a tolerant merge.
+  set_source_files_properties( parallel/parmerge_coords_test.cpp
+    COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+  add_executable( parmerge_coords_test parallel/parmerge_coords_test.cpp )
+  target_link_libraries( parmerge_coords_test MOAB )
+  foreach( np 2 3 4 )
+    add_test( Testparmerge_coords_np${np} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+              ${EXECUTABLE_OUTPUT_PATH}/parmerge_coords_test ${MPIEXEC_POSTFLAGS} )
+  endforeach()
+
   set_source_files_properties( parallel/parallel_unit_tests.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( parallel_unit_tests parallel/parallel_unit_tests.cpp )

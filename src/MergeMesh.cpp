@@ -7,6 +7,7 @@
 
 #include "Internals.hpp"
 #include <vector>
+#include <map>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -170,6 +171,33 @@ ErrorCode MergeMesh::perform_merge( Tag merge_tag )
     std::copy( deadEnts.rbegin(), deadEnts.rend(), range_inserter( deadEntsRange ) );
     result = mbImpl->tag_get_data( merge_tag, deadEntsRange, &merge_tag_val[0] );
     if( MB_SUCCESS != result ) return result;
+
+    // The surviving vertex is whichever copy the search reached first, which depends on the
+    // vertices this instance holds (in parallel, on the partition). Give it the componentwise
+    // minimum over all merged copies instead, so its coordinates do not depend on that choice.
+    {
+        std::vector< double > deadCoords( 3 * deadEntsRange.size() );
+        result = mbImpl->get_coords( deadEntsRange, deadCoords.data() );
+        if( MB_SUCCESS != result ) return result;
+        std::map< EntityHandle, CartVect > folded;
+        for( size_t k = 0; k < deadEntsRange.size(); k++ )
+        {
+            if( MBVERTEX != TYPE_FROM_HANDLE( merge_tag_val[k] ) ) continue;
+            auto ins = folded.emplace( merge_tag_val[k], CartVect() );
+            if( ins.second )
+            {
+                result = mbImpl->get_coords( &merge_tag_val[k], 1, ins.first->second.array() );
+                if( MB_SUCCESS != result ) return result;
+                fold_min_coords( ins.first->second.array(), ins.first->second.array() );
+            }
+            fold_min_coords( ins.first->second.array(), &deadCoords[3 * k] );
+        }
+        for( auto& kv : folded )
+        {
+            result = mbImpl->set_coords( &kv.first, 1, kv.second.array() );
+            if( MB_SUCCESS != result ) return result;
+        }
+    }
 
     std::set< EntityHandle >::iterator rit;
     unsigned int i;
