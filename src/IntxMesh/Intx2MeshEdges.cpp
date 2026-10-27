@@ -6,6 +6,8 @@
  */
 
 #include "moab/IntxMesh/Intx2MeshEdges.hpp"
+#include <algorithm>
+#include <cmath>
 #include <set>
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"
@@ -97,28 +99,8 @@ ErrorCode Intx2MeshEdges::recordEdgeDecomposition( EntityHandle targetEdge,
         if( subedgeConnectivity[orientations[j] > 0 ? 0 : 1] != orderedStart )
             MB_CHK_SET_ERR( MB_FAILURE, "Subedge connectivity changed while recording target edge " << targetEdge );
 
-        std::vector< EntityHandle > adjacentPolygons;
-        MB_CHK_SET_ERR( mb->get_adjacencies( &subedge, 1, 2, false, adjacentPolygons, Interface::UNION ),
-                        "Failed to get polygons adjacent to subedge " << subedge );
-        std::set< int > sourceParents;
-        for( size_t polygon = 0; polygon < adjacentPolygons.size(); ++polygon )
-        {
-            const EntityHandle candidate = adjacentPolygons[polygon];
-            int candidateParent           = 0;
-            MB_CHK_SET_ERR( mb->tag_get_data( sourceParentTag, &candidate, 1, &candidateParent ),
-                            "Failed to read source parent for subedge " << subedge );
-            if( candidateParent > 0 ) sourceParents.insert( candidateParent );
-        }
-        if( sourceParents.empty() )
-            MB_CHK_SET_ERR( MB_FAILURE, "Subedge " << subedge << " has no positive source parent ID" );
-
         EdgeIntersectionSegment segment;
-        segment.subedge           = subedge;
-        segment.start_vertex      = orderedStart;
-        segment.end_vertex        = orderedEnd;
-        segment.source_parent_gids.assign( sourceParents.begin(), sourceParents.end() );
-        segment.source_parent_gid = segment.source_parent_gids.front();
-        segment.orientation       = orientations[j];
+        MB_CHK_ERR( makeSegment( subedge, orderedStart, orderedEnd, orientations[j], sourceParentTag, segment ) );
         record.segments.push_back( segment );
         chainVertices.push_back( orderedEnd );
         polygonIds.push_back( segment.source_parent_gid );
@@ -127,6 +109,190 @@ ErrorCode Intx2MeshEdges::recordEdgeDecomposition( EntityHandle targetEdge,
 
     subEdges = chain;
     edgeDecompositions.push_back( record );
+    return MB_SUCCESS;
+}
+
+ErrorCode Intx2MeshEdges::makeSegment( EntityHandle subedge,
+                                       EntityHandle start,
+                                       EntityHandle end,
+                                       int orientation,
+                                       Tag sourceParentTag,
+                                       EdgeIntersectionSegment& segment )
+{
+    std::vector< EntityHandle > adjacentPolygons;
+    MB_CHK_SET_ERR( mb->get_adjacencies( &subedge, 1, 2, false, adjacentPolygons, Interface::UNION ),
+                    "Failed to get polygons adjacent to subedge " << subedge );
+    std::set< int > sourceParents;
+    for( size_t polygon = 0; polygon < adjacentPolygons.size(); ++polygon )
+    {
+        const EntityHandle candidate = adjacentPolygons[polygon];
+        int candidateParent           = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( sourceParentTag, &candidate, 1, &candidateParent ),
+                        "Failed to read source parent for subedge " << subedge );
+        if( candidateParent > 0 ) sourceParents.insert( candidateParent );
+    }
+    if( sourceParents.empty() )
+        MB_CHK_SET_ERR( MB_FAILURE, "Subedge " << subedge << " has no positive source parent ID" );
+
+    segment.subedge      = subedge;
+    segment.start_vertex = start;
+    segment.end_vertex   = end;
+    segment.source_parent_gids.assign( sourceParents.begin(), sourceParents.end() );
+    segment.source_parent_gid = segment.source_parent_gids.front();
+    segment.orientation       = orientation;
+    return MB_SUCCESS;
+}
+
+ErrorCode Intx2MeshEdges::coveredStretches( EntityHandle edge,
+                                            const std::vector< EntityHandle >& polygons,
+                                            std::vector< CoveredStretch >& stretches,
+                                            double& edgeLength )
+{
+    stretches.clear();
+    const EntityHandle* conn = NULL;
+    int nv                   = 0;
+    MB_CHK_SET_ERR( mb->get_connectivity( edge, conn, nv ), "Failed to get connectivity of edge " << edge );
+    if( nv != 2 ) MB_CHK_SET_ERR( MB_FAILURE, "Edge " << edge << " does not have two endpoints" );
+    CartVect ends[2];
+    MB_CHK_SET_ERR( mb->get_coords( conn, 2, ends[0].array() ), "Failed to get coordinates of edge " << edge );
+    ends[0].normalize();
+    ends[1].normalize();
+    edgeLength = angle_robust( ends[0], ends[1] );
+    if( !( edgeLength > 0.0 ) ) MB_CHK_SET_ERR( MB_FAILURE, "Edge " << edge << " has zero length" );
+    CartVect normal = ends[0] * ends[1];
+    normal.normalize();
+
+    std::vector< EntityHandle > candidates;
+    if( !polygons.empty() )
+        MB_CHK_SET_ERR( mb->get_adjacencies( &polygons[0], static_cast< int >( polygons.size() ), 1, false, candidates,
+                                             Interface::UNION ),
+                        "Failed to get sub-edges of the polygons adjacent to edge " << edge );
+
+    // A sub-edge lies on the edge when both endpoints are on its great circle (distance from
+    // the plane, in radians) and inside the arc. The tolerance is absolute in radians, so it
+    // does not depend on the edge length the way a projected-area test does.
+    const double tolerance = 1.0e-12;
+    std::vector< CoveredStretch > found;
+    for( size_t i = 0; i < candidates.size(); ++i )
+    {
+        const EntityHandle* sconn = NULL;
+        int snv                   = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( candidates[i], sconn, snv ), "Failed to get sub-edge connectivity" );
+        if( snv != 2 ) continue;
+        CartVect p[2];
+        MB_CHK_SET_ERR( mb->get_coords( sconn, 2, p[0].array() ), "Failed to get sub-edge coordinates" );
+        bool onEdge = true;
+        double t[2] = { 0.0, 0.0 };
+        for( int j = 0; j < 2 && onEdge; ++j )
+        {
+            p[j].normalize();
+            if( std::fabs( normal % p[j] ) > tolerance ) onEdge = false;
+            t[j] = angle_robust( ends[0], p[j] );
+            if( t[j] + angle_robust( p[j], ends[1] ) > edgeLength + tolerance ) onEdge = false;
+        }
+        if( !onEdge || std::fabs( t[1] - t[0] ) <= tolerance ) continue;
+        CoveredStretch stretch;
+        stretch.subedge = candidates[i];
+        const int first = t[0] < t[1] ? 0 : 1;
+        stretch.start_vertex = sconn[first];
+        stretch.end_vertex   = sconn[1 - first];
+        stretch.t_start      = t[first];
+        stretch.t_end        = t[1 - first];
+        stretch.orientation  = first == 0 ? 1 : -1;
+        found.push_back( stretch );
+    }
+
+    // Order along the arc. The two cells on either side of the edge can each contribute the
+    // same stretch, so a stretch starting before the previous one ended is a duplicate and is
+    // dropped; one that overlaps without matching means inconsistent intersection geometry.
+    std::sort( found.begin(), found.end(), []( const CoveredStretch& x, const CoveredStretch& y ) {
+        return x.t_start != y.t_start ? x.t_start < y.t_start : x.t_end < y.t_end;
+    } );
+    double lastEnd = -1.0;
+    for( size_t i = 0; i < found.size(); ++i )
+    {
+        if( found[i].t_start >= lastEnd - tolerance )
+        {
+            stretches.push_back( found[i] );
+            lastEnd = found[i].t_end;
+        }
+        else if( found[i].t_end > lastEnd + tolerance )
+            MB_CHK_SET_ERR( MB_FAILURE, "Intersection sub-edges partially overlap along edge " << edge );
+    }
+    return MB_SUCCESS;
+}
+
+ErrorCode Intx2MeshEdges::recordPartialEdgeDecomposition( EntityHandle targetEdge,
+                                                          const std::vector< CoveredStretch >& stretches,
+                                                          double edgeLength,
+                                                          Tag sourceParentTag )
+{
+    EdgeIntersectionRecord record;
+    record.target_edge         = targetEdge;
+    record.bounds_covered_cell = false;
+    record.segments.reserve( stretches.size() );
+    std::vector< EntityHandle >& chainVertices = edgeVertices[targetEdge];
+    std::vector< int >& polygonIds             = edgePolygons[targetEdge];
+    chainVertices.clear();
+    polygonIds.clear();
+    double covered = 0.0;
+    for( size_t i = 0; i < stretches.size(); ++i )
+    {
+        EdgeIntersectionSegment segment;
+        MB_CHK_ERR( makeSegment( stretches[i].subedge, stretches[i].start_vertex, stretches[i].end_vertex,
+                                 stretches[i].orientation, sourceParentTag, segment ) );
+        record.segments.push_back( segment );
+        chainVertices.push_back( stretches[i].start_vertex );
+        chainVertices.push_back( stretches[i].end_vertex );
+        polygonIds.push_back( segment.source_parent_gid );
+        covered += stretches[i].t_end - stretches[i].t_start;
+    }
+    record.recovered_fraction = std::min( 1.0, covered / edgeLength );
+    edgeDecompositions.push_back( record );
+    return MB_SUCCESS;
+}
+
+ErrorCode Intx2MeshEdges::SourceEdgeCoverage( std::map< EntityHandle, double >& fractions )
+{
+    fractions.clear();
+    Tag sourceParentTag;
+    MB_CHK_SET_ERR( mb->tag_get_handle( "SourceParent", sourceParentTag ), "Failed to get the SourceParent tag" );
+    Tag gidTag = mb->globalId_tag();
+    Range sourceCells, polygons, sourceEdges;
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( mbs1, 2, sourceCells ), "Failed to get source cells" );
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( outSet, 2, polygons ), "Failed to get intersection polygons" );
+    std::map< int, std::vector< EntityHandle > > polygonsByParent;
+    if( !polygons.empty() )
+    {
+        std::vector< int > parents( polygons.size() );
+        MB_CHK_SET_ERR( mb->tag_get_data( sourceParentTag, polygons, &parents[0] ),
+                        "Failed to read intersection polygon source parents" );
+        size_t i = 0;
+        for( Range::iterator it = polygons.begin(); it != polygons.end(); ++it, ++i )
+            polygonsByParent[parents[i]].push_back( *it );
+    }
+    MB_CHK_SET_ERR( mb->get_adjacencies( sourceCells, 1, false, sourceEdges, Interface::UNION ),
+                    "Failed to get source edges" );
+    for( Range::iterator e = sourceEdges.begin(); e != sourceEdges.end(); ++e )
+    {
+        std::vector< EntityHandle > adjacent, candidates;
+        MB_CHK_SET_ERR( mb->get_adjacencies( &( *e ), 1, 2, false, adjacent, Interface::UNION ),
+                        "Failed to get cells adjacent to source edge" );
+        for( size_t k = 0; k < adjacent.size(); ++k )
+        {
+            if( sourceCells.index( adjacent[k] ) < 0 ) continue;
+            int gid = 0;
+            MB_CHK_SET_ERR( mb->tag_get_data( gidTag, &adjacent[k], 1, &gid ), "Failed to read source cell id" );
+            const std::map< int, std::vector< EntityHandle > >::const_iterator it = polygonsByParent.find( gid );
+            if( it != polygonsByParent.end() ) candidates.insert( candidates.end(), it->second.begin(), it->second.end() );
+        }
+        std::vector< CoveredStretch > stretches;
+        double length = 0.0;
+        MB_CHK_ERR( coveredStretches( *e, candidates, stretches, length ) );
+        double covered = 0.0;
+        for( size_t k = 0; k < stretches.size(); ++k ) covered += stretches[k].t_end - stretches[k].t_start;
+        fractions[*e] = std::min( 1.0, covered / length );
+    }
     return MB_SUCCESS;
 }
 
@@ -347,8 +513,48 @@ ErrorCode Intx2MeshEdges::EdgeSplits( double areaTolerance )
         recoveredEdges++;
     }
 
+    // Every target edge that bounds no covered cell: record only the stretches that lie in
+    // the source domain, collected from the overlap polygons of whichever adjacent target
+    // cells have any, with their covered length fraction (0 when the edge is uncovered).
+    Range otherEdges = subtract( initialEdges, recoverableEdges );
+    int wholeEdges = 0, partialEdges = 0, uncoveredEdges = 0;
+    for( Range::iterator eit = otherEdges.begin(); eit != otherEdges.end(); ++eit )
+    {
+        EntityHandle edge = *eit;
+        Range adjacentCells;
+        rval = mb->get_adjacencies( &edge, 1, 2, false, adjacentCells, Interface::UNION );MB_CHK_SET_ERR( rval, "can't get cells adjacent to edge" );
+        adjacentCells = intersect( adjacentCells, parentCells );
+        std::vector< EntityHandle > polygons;
+        for( Range::iterator cit = adjacentCells.begin(); cit != adjacentCells.end(); ++cit )
+        {
+            int cellGid = 0;
+            rval        = mb->tag_get_data( gidTag, &( *cit ), 1, &cellGid );MB_CHK_SET_ERR( rval, "can't get id of adjacent cell" );
+            const std::vector< EntityHandle >& cellPolygons = mapFromParentGIDToIntxCells[cellGid];
+            polygons.insert( polygons.end(), cellPolygons.begin(), cellPolygons.end() );
+        }
+        std::vector< CoveredStretch > stretches;
+        double edgeLength = 0.0;
+        MB_CHK_SET_ERR( coveredStretches( edge, polygons, stretches, edgeLength ),
+                        "Failed to collect covered stretches of target edge " << edge );
+        MB_CHK_SET_ERR( recordPartialEdgeDecomposition( edge, stretches, edgeLength, otherParentTag ),
+                        "Failed to record partial decomposition for target edge " << edge );
+        double fraction   = edgeDecompositions.back().recovered_fraction;
+        double numSubEdge = double( stretches.size() );
+        rval              = mb->tag_set_data( fractionTag, &edge, 1, &fraction );MB_CHK_SET_ERR( rval, "can't set fraction on edge" );
+        rval              = mb->tag_set_data( subTag, &edge, 1, &numSubEdge );MB_CHK_SET_ERR( rval, "can't set number of subedges on edge" );
+        if( stretches.empty() )
+            uncoveredEdges++;
+        else if( std::fabs( fraction - 1.0 ) <= areaTolerance )
+            wholeEdges++;
+        else
+            partialEdges++;
+    }
+
     std::cout << " recoveredEdges:" << recoveredEdges << " identity edges:" << identity_edges
               << " unrecovered edges:" << unrecovered << "\n";
+    if( !otherEdges.empty() )
+        std::cout << " edges bounding no covered cell:" << otherEdges.size() << " (whole:" << wholeEdges
+                  << " partial:" << partialEdges << " uncovered:" << uncoveredEdges << ")\n";
     return MB_SUCCESS;
 }
 
