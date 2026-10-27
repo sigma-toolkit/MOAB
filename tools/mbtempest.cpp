@@ -155,7 +155,7 @@ class ToolContext
     double boxeps{ 1e-7 };                    ///< Epsilon for bounding box checks
     double mimeticTruncation{ moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE };  ///< relative truncation of the
                                                                              ///< mimetic conforming map (0 = lossless)
-    bool mimeticCoastline{ false };  ///< treat the source domain boundary as a no-flux coastline
+    bool mimeticCoastline{ false };  ///< --method mimetic_coastline: source boundary is a no-flux coastline
     double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
     moab::IntxAreaUtils::AreaMethod areaMethod{ moab::IntxAreaUtils::DEFAULT_AREA_METHOD };
@@ -334,7 +334,10 @@ class ToolContext
             "verbose,v", "Print verbose diagnostic messages during intersection and map computation (default=false)",
             &print_diagnostics );
 
-        opts.addOpt< std::string >( "method,m", "Discretization method for the source and target solution fields",
+        opts.addOpt< std::string >( "method,m",
+                                    "Discretization method for the source and target solution fields: fv, cgll, dgll, "
+                                    "pcloud, mimetic, or mimetic_coastline (mimetic with the source mesh boundary "
+                                    "treated as a no-flux coastline, so partly covered target cells are conserved too)",
                                     &expectedMethod );
 
         opts.addOpt< int >( "order,o", "Discretization orders for the source and target solution fields",
@@ -438,12 +441,6 @@ class ToolContext
                                "tol*max|column| are dropped and the rest re-projected onto the exact divergence "
                                "constraint (0 = lossless, dense; default=1e-5)",
                                &mimeticTruncation );
-
-        opts.addOpt< void >( "mimetic_coastline",
-                             "Treat the source mesh boundary as a no-flux coastline in the mimetic edge map: drop the "
-                             "source boundary edges and conserve on every target cell with a covered edge, including "
-                             "partly covered ones (default: conserve on completely covered target cells only)",
-                             &mimeticCoastline );
 
         opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
 
@@ -830,14 +827,20 @@ class ToolContext
                 throw std::runtime_error( "Must specify 1 or 2 values for method (source [target])" );
             }
 
-            // Validate method values
-            for( const auto& method : this->disc_methods )
+            // Validate method values. mimetic_coastline is the mimetic method with the coastline
+            // option on; it is stored as "mimetic" from here on.
+            for( auto& method : this->disc_methods )
             {
+                if( method == "mimetic_coastline" )
+                {
+                    method           = "mimetic";
+                    mimeticCoastline = true;
+                }
                 if( method != "fv" && method != "cgll" && method != "dgll" && method != "pcloud" &&
                     method != "mimetic" )
                 {
                     throw std::runtime_error( "Invalid method '" + method +
-                                              "'. Must be one of: fv, cgll, dgll, pcloud, mimetic" );
+                                              "'. Must be one of: fv, cgll, dgll, pcloud, mimetic, mimetic_coastline" );
                 }
             }
 

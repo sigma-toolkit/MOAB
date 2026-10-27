@@ -163,6 +163,7 @@ class TempestOnlineMap : public OfflineMap
     ///     Uncovered target edges keep empty rows, and on a closed constrained region the
     ///     constraints are compatible column by column. Source data with flux through the rim
     ///     is not conserved in this mode. Serial only; fails if no target edge is covered.
+    ///     mbtempest selects it with `--method mimetic_coastline`.
     ///
     ///     truncationTolerance is the relative per-column truncation of the materialized
     ///     conforming map (ConformingMapOptions::relative_truncation_tolerance): entries below
