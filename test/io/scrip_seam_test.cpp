@@ -42,6 +42,8 @@ std::string domain_file = TestDir + "unittest/io/domain.lnd.seam4x2_axisaligned.
 // SCRIP: 4x2 band whose seam corner is spelled -0.10227272727272728 east of it and
 // 359.89772727272725 west of it -- the two decimals are not 360 apart, so no snapping applies.
 std::string inexact_file = TestDir + "unittest/io/scrip.seam4x2_inexact.nc";
+// The same band as a CESM domain file.
+std::string inexact_domain_file = TestDir + "unittest/io/domain.lnd.seam4x2_inexact.nc";
 
 #ifdef MOAB_HAVE_MPI
 #include "moab_mpi.h"
@@ -55,6 +57,7 @@ const double seam_window = 1.0e-12;
 void test_scrip_seam_vertices_are_exact();
 void test_domain_seam_vertices_are_exact();
 void test_scrip_inexact_seam_is_order_independent();
+void test_domain_inexact_seam_is_order_independent();
 
 static int nprocs()
 {
@@ -81,6 +84,7 @@ int main( int argc, char* argv[] )
     result += RUN_TEST( test_scrip_seam_vertices_are_exact );
     result += RUN_TEST( test_domain_seam_vertices_are_exact );
     result += RUN_TEST( test_scrip_inexact_seam_is_order_independent );
+    result += RUN_TEST( test_domain_inexact_seam_is_order_independent );
 
 #ifdef MOAB_HAVE_MPI
     fail = MPI_Finalize();
@@ -172,17 +176,18 @@ void test_domain_seam_vertices_are_exact()
 // that does not depend on which cells it saw first (or which cells a rank owns): the
 // componentwise minimum of all copies. Spelling B has the smaller y, and the first cell in the
 // file uses spelling A, so keeping the first copy fails here in serial as well as in parallel.
-void test_scrip_inexact_seam_is_order_independent()
+// In parallel the copies also end up on different ranks, which ParallelMergeMesh must reconcile.
+static void check_inexact_seam( const std::string& file, const std::string& parallel_opts )
 {
     Core moab;
     Interface& mb = moab;
 
     std::string opts;
-    if( nprocs() > 1 ) opts = "PARALLEL=READ_PART;PARTITION_METHOD=RCBZOLTAN";
+    if( nprocs() > 1 ) opts = parallel_opts;
 
     EntityHandle file_set;
     ErrorCode rval = mb.create_meshset( MESHSET_SET, file_set );CHECK_ERR( rval );
-    rval = mb.load_file( inexact_file.c_str(), &file_set, opts.c_str() );CHECK_ERR( rval );
+    rval = mb.load_file( file.c_str(), &file_set, opts.c_str() );CHECK_ERR( rval );
 
     Range verts;
     rval = mb.get_entities_by_dimension( file_set, 0, verts );CHECK_ERR( rval );
@@ -215,4 +220,14 @@ void test_scrip_inexact_seam_is_order_independent()
         }
     }
     if( 1 == nprocs() ) CHECK_EQUAL( (size_t)3, n_seam );
+}
+
+void test_scrip_inexact_seam_is_order_independent()
+{
+    check_inexact_seam( inexact_file, "PARALLEL=READ_PART;PARTITION_METHOD=RCBZOLTAN" );
+}
+
+void test_domain_inexact_seam_is_order_independent()
+{
+    check_inexact_seam( inexact_domain_file, "PARALLEL=READ_PART;PARTITION_METHOD=SQIJ;VARIABLE=;NO_CULLING" );
 }

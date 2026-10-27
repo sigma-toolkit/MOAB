@@ -10,6 +10,7 @@ EXTRA_DIST = HommeMapping.nc \
 	     domain.ocn.ne4np4_oQU240.160614.nc \
 	     domain.lnd.seam4x2_axisaligned.nc \
 	     scrip.seam4x2_inexact.nc \
+	     domain.lnd.seam4x2_inexact.nc \
 	     ocean.QU.240km.scrip.151209.nc \
 	     cubtest12.cub \
 	     cubtest14.cub \
