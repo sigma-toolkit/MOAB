@@ -339,13 +339,23 @@ ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topol
  * constant divergence (`SphericalP0Reconstruction::coefficients` row 0,
  * scattered into the shared global source-edge column space through
  * `global_columns`) times the overlap area. `target_cell_gids[row]` gives the
- * row ordering. */
+ * row ordering.
+ *
+ * A source cell whose overlap areas sum to its chart area within the relative
+ * `full_coverage_tolerance` is treated as fully covered and its overlap areas
+ * are normalized by that sum, so the cell contributes exactly its orientation
+ * on each of its edges and an interior source edge's column sums to zero up to
+ * summation round-off. This removes the ~1e-12 relative tiling error of a real
+ * intersection, which would otherwise leave a closed truncation patch
+ * inconsistent. A partly covered source cell (deficit above the tolerance, which
+ * includes one whose overlaps are split across ranks) keeps its chart area. */
 ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                const EdgeDofTopology& source_topology,
                                                const EdgeDofTopology& target_topology,
                                                const std::vector< CellOverlapRecord >& overlaps,
                                                Eigen::SparseMatrix< double, Eigen::RowMajor >& D,
-                                               std::vector< int >& target_cell_gids );
+                                               std::vector< int >& target_cell_gids,
+                                               double full_coverage_tolerance = 1.0e-8 );
 
 /** Enforce the closed-sphere compatibility constraint sum(rhs) == 0, matching
  * the reference prototype's spherical mean-centering step. If
@@ -436,8 +446,11 @@ struct ConformingMapOptions
      * entirely, which then requires the divergence data to be consistent on
      * every closed component. */
     bool apply_closed_sphere_projection;
-    /** Tolerance for the per-patch feasibility check of the truncation
-     * re-projection. */
+    /** Relative tolerance for the per-patch feasibility check of the truncation
+     * re-projection: a closed (singular) patch component whose divergence sum
+     * exceeds this times the column's stored sum |b| is rejected; a smaller leftover is
+     * round-off and is mean-centered over the component and reported in
+     * `max_compatibility_residual`. */
     double closed_sphere_tolerance;
     /** Relative per-column truncation `tau` in [0, 1): entries with
      * |w| < tau * max|w| are dropped, then the kept entries are re-projected
@@ -445,7 +458,7 @@ struct ConformingMapOptions
      * lossless (every exact-nonzero entry kept, no re-projection). */
     double relative_truncation_tolerance;
     ConformingMapOptions()
-        : apply_closed_sphere_projection( true ), closed_sphere_tolerance( 5.0e-12 ),
+        : apply_closed_sphere_projection( true ), closed_sphere_tolerance( 1.0e-10 ),
           relative_truncation_tolerance( 0.0 )
     {
     }
@@ -536,7 +549,8 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
  * The column loop is OpenMP-parallel and bit-for-bit independent of the thread
  * count. Fails if a lossless map would exceed the 32-bit index limit, if a
  * truncated patch cannot conserve (its divergence sum is not zero within
- * `closed_sphere_tolerance`), or if any solve fails its residual guard. */
+ * `closed_sphere_tolerance` relative to the column's sum |b|), or if any solve fails its
+ * residual guard. */
 ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
                                            const TargetIncidenceOperator& incidence,
                                            const Eigen::VectorXd& edge_multiplicity,

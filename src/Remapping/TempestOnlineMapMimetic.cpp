@@ -191,7 +191,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
         overlaps.push_back( record );
     }
 
-    // Assemble the raw unique-edge map (Tasks 3/4) directly from this single intersection
+    // Assemble the raw unique-edge map directly from this single intersection
     // pass's edge decomposition.
     moab::RawUniqueEdgeMap rawMap;
     MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology,
@@ -297,7 +297,6 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     // with exact local re-projection; see ConformingMapOptions).
     moab::ConformingMapOptions options;
     options.apply_closed_sphere_projection = closedSphereTarget;
-    options.closed_sphere_tolerance        = areaTolerance;
     options.relative_truncation_tolerance  = truncationTolerance;
     MB_CHK_SET_ERR( moab::materialize_hdiv_conforming_map( rawMap, incidence, multiplicity, divergenceOperator,
                                                            divergenceTargetCellGids, options, m_mimeticEdgeMap ),

@@ -1008,9 +1008,12 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                const EdgeDofTopology& target_topology,
                                                const std::vector< CellOverlapRecord >& overlaps,
                                                Eigen::SparseMatrix< double, Eigen::RowMajor >& D,
-                                               std::vector< int >& target_cell_gids )
+                                               std::vector< int >& target_cell_gids,
+                                               double full_coverage_tolerance )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble target divergence operator with a null MOAB interface" );
+    if( !( full_coverage_tolerance >= 0.0 ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Full-coverage tolerance must be nonnegative" );
     Tag gid = mb->globalId_tag();
 
     std::map< int, EntityHandle > source_cells;
@@ -1044,6 +1047,27 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
         target_cell_gids.push_back( it->first );
     }
 
+    // Overlap areas from a real intersection tile a fully covered source cell only to
+    // ~1e-12 relative (vertex round-off measured against small cells), so normalizing by
+    // the cell's own chart area would leave each interior edge's column that far from
+    // cancelling. A source cell whose overlaps sum to its area within
+    // full_coverage_tolerance is normalized by that sum instead, making its overlaps
+    // contribute exactly its orientation; a partly covered cell keeps its chart area.
+    std::map< int, double > overlap_area_sum;
+    for( size_t i = 0; i < overlaps.size(); ++i )
+        overlap_area_sum[overlaps[i].source_cell_gid] += overlaps[i].overlap_area;
+    std::map< int, double > area_scale;
+    for( std::map< int, double >::const_iterator it = overlap_area_sum.begin(); it != overlap_area_sum.end(); ++it )
+    {
+        const std::map< int, SphericalP0Reconstruction >::const_iterator source_it = reconstructions.find( it->first );
+        if( source_it == reconstructions.end() )
+            MB_CHK_SET_ERR( MB_FAILURE, "Overlap record references an unknown source cell global ID " << it->first );
+        const double cell_area = std::fabs( signed_area( source_it->second.chart_vertices ) );
+        const bool covered =
+            it->second > 0.0 && std::fabs( it->second - cell_area ) <= full_coverage_tolerance * cell_area;
+        area_scale[it->first] = covered ? cell_area / it->second : 1.0;
+    }
+
     std::map< std::pair< int, int >, double > entries;
     for( size_t i = 0; i < overlaps.size(); ++i )
     {
@@ -1057,12 +1081,13 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
                             "Overlap record references an unknown source cell global ID " << overlap.source_cell_gid );
         if( overlap.overlap_area <= 0.0 ) MB_CHK_SET_ERR( MB_FAILURE, "Overlap record has a nonpositive area" );
         const SphericalP0Reconstruction& reconstruction = source_it->second;
+        const double area                               = overlap.overlap_area * area_scale[overlap.source_cell_gid];
         for( Eigen::Index k = 0; k < reconstruction.coefficients.cols(); ++k )
         {
             const double divergence = reconstruction.coefficients( 0, k );
             if( divergence == 0.0 ) continue;
             entries[std::make_pair( row_it->second, reconstruction.global_columns[static_cast< size_t >( k )] )] +=
-                overlap.overlap_area * divergence;
+                area * divergence;
         }
     }
 
@@ -1405,22 +1430,53 @@ ErrorCode truncate_and_reproject_column( const Eigen::SparseMatrix< double, Eige
         MB_CHK_SET_ERR( rval, "Local re-projection factorization failed for source-edge column " << column );
     }
 
-    // Feasibility is checked, not manufactured: every singular patch component must have
-    // sum(b) == 0 within tolerance, otherwise deflation would silently lose conservation.
+    // Feasibility is checked, not manufactured: every singular (closed) patch component
+    // must have sum(b) == 0 relative to the column's stored sum |b|, otherwise deflation
+    // would silently lose conservation. (Not relative to the component's own sum |b|: a
+    // component split off by truncation may carry only the global centering offset.) A
+    // leftover within that tolerance is round-off (overlap areas, or the global centering
+    // offset on cells the patch does not reach); it is mean-centered over the component
+    // and reported, mirroring project_singular_component_compatibility.
+    double patch_offset = 0.0;
     {
-        std::vector< double > comp_sum( static_cast< size_t >( local.num_components() ), 0.0 );
+        const size_t ncomp                = static_cast< size_t >( local.num_components() );
+        const std::vector< int >& comp_of = local.component_of_cell();
+        std::vector< double > sum( ncomp, 0.0 ), compensation( ncomp, 0.0 );
+        double magnitude = 0.0;
+        for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
+            magnitude += std::fabs( it.value() );
+        std::vector< size_t > count( ncomp, 0 );
         for( Eigen::Index i = 0; i < nC; ++i )
-            comp_sum[static_cast< size_t >( local.component_of_cell()[static_cast< size_t >( i )] )] += ws.b_local( i );
-        const double b_scale = std::max( 1.0, b.size() > 0 ? b.cwiseAbs().maxCoeff() : 0.0 );
-        for( int comp = 0; comp < local.num_components(); ++comp )
-            if( local.component_is_singular()[static_cast< size_t >( comp )] &&
-                std::fabs( comp_sum[static_cast< size_t >( comp )] ) > closed_sphere_tolerance * b_scale )
+        {
+            const size_t comp  = static_cast< size_t >( comp_of[static_cast< size_t >( i )] );
+            const double value = ws.b_local( i );
+            const double t     = sum[comp] + value;
+            compensation[comp] +=
+                std::fabs( sum[comp] ) >= std::fabs( value ) ? ( sum[comp] - t ) + value : ( value - t ) + sum[comp];
+            sum[comp] = t;
+            ++count[comp];
+        }
+        std::vector< double > offset( ncomp, 0.0 );
+        for( size_t comp = 0; comp < ncomp; ++comp )
+        {
+            if( !local.component_is_singular()[comp] ) continue;
+            const double total = sum[comp] + compensation[comp];
+            if( std::fabs( total ) > closed_sphere_tolerance * magnitude )
             {
                 cleanup_truncation_workspace( ws );
                 MB_CHK_SET_ERR( MB_FAILURE, "Truncated support for source-edge column "
                                                 << column << " cannot conserve: patch component " << comp
-                                                << " has divergence sum " << comp_sum[static_cast< size_t >( comp )] );
+                                                << " has divergence sum " << total << " (column sum |b| " << magnitude
+                                                << ")" );
             }
+            if( total == 0.0 ) continue;
+            offset[comp]        = total / static_cast< double >( count[comp] );
+            patch_offset        = std::max( patch_offset, std::fabs( offset[comp] ) );
+            stats.compatibility = std::max( stats.compatibility, std::fabs( total ) );
+        }
+        if( patch_offset > 0.0 )
+            for( Eigen::Index i = 0; i < nC; ++i )
+                ws.b_local( i ) -= offset[static_cast< size_t >( comp_of[static_cast< size_t >( i )] )];
     }
     ws.rho = A_S * ws.w_tilde - ws.b_local;
     rval   = local.solve( ws.rho, ws.mu, /*min_norm=*/false );
@@ -1444,7 +1500,7 @@ ErrorCode truncate_and_reproject_column( const Eigen::SparseMatrix< double, Eige
             ++stats.entries;
         }
     stats.residual = nC > 0 ? ( A_S * ws.w_tilde - ws.b_local ).cwiseAbs().maxCoeff() : 0.0;
-    stats.residual = std::max( stats.residual, std::fabs( centering_offset ) );
+    stats.residual = std::max( stats.residual, std::fabs( centering_offset ) + patch_offset );
 
     cleanup_truncation_workspace( ws );
     return MB_SUCCESS;

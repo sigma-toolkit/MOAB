@@ -931,6 +931,51 @@ void test_target_divergence_operator_accumulates_across_source_cells()
     }
 }
 
+void test_target_divergence_operator_renormalizes_fully_covered_source_cells()
+{
+    // Overlap areas from a real intersection tile a fully covered source cell only to
+    // ~1e-12 relative. The operator must then normalize by the summed overlap area so
+    // every source cell contributes exactly its orientation (an interior edge's column
+    // cancels), while a partly covered source cell keeps its genuine coverage deficit.
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh( &core, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    SphericalP0Reconstruction rec_a, rec_b;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[0], topology, rec_a ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[1], topology, rec_b ) );
+    const double area_a = std::fabs( chart_polygon_area( rec_a.chart_vertices ) );
+    const double area_b = std::fabs( chart_polygon_area( rec_b.chart_vertices ) );
+
+    for( int partial = 0; partial < 2; ++partial )
+    {
+        const double cover_b = partial ? 0.5 : 1.0 - 3.0e-12;
+        std::vector< CellOverlapRecord > overlaps( 3 );
+        overlaps[0].target_cell     = mesh.cells[0];
+        overlaps[0].source_cell_gid = 71;
+        overlaps[0].overlap_area    = 0.6 * area_a;
+        overlaps[1].target_cell     = mesh.cells[1];
+        overlaps[1].source_cell_gid = 71;
+        overlaps[1].overlap_area    = 0.4 * area_a * ( 1.0 + 5.0e-12 );
+        overlaps[2].target_cell     = mesh.cells[1];
+        overlaps[2].source_cell_gid = 72;
+        overlaps[2].overlap_area    = cover_b * area_b;
+
+        Eigen::SparseMatrix< double, Eigen::RowMajor > D;
+        std::vector< int > target_cell_gids;
+        CHECK_ERR( assemble_target_divergence_operator( &core, topology, topology, overlaps, D, target_cell_gids ) );
+        const Eigen::MatrixXd dense( D );
+        for( int col = 0; col < dense.cols(); ++col )
+        {
+            // full-cell integral of a source cell's divergence is its orientation on the edge
+            const double expected = area_a * spherical_p0_coefficient( rec_a, 0, col ) +
+                                    ( partial ? 0.5 : 1.0 ) * area_b * spherical_p0_coefficient( rec_b, 0, col );
+            CHECK_REAL_EQUAL( expected, dense.col( col ).sum(), partial ? 1.0e-11 : 1.0e-15 );
+        }
+    }
+}
+
 void test_closed_sphere_compatibility_mean_centers_divergence_residual()
 {
     Eigen::VectorXd rhs( 4 );
@@ -1055,7 +1100,7 @@ void test_hdiv_conforming_projection_rejects_mismatched_sizes_and_nonpositive_me
  * space, decoupled from any real source mesh. This exercises
  * `materialize_hdiv_conforming_map`'s linear-algebra contract -- that its
  * column-by-column factorized solve reproduces dense matrix application --
- * independent of Tasks 3/4/6's own geometric assembly (covered by their own
+ * independent of the raw-map, incidence and divergence assembly (covered by their own
  * tests). */
 void build_materialize_test_fixtures( const EdgeDofTopology& topology, RawUniqueEdgeMap& raw_map,
                                       Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator )
@@ -1839,6 +1884,36 @@ void test_truncated_conforming_map_rejects_infeasible_patch()
                                                               incidence.target_cell_gids, options, out ) );
 }
 
+void test_truncated_conforming_map_absorbs_roundoff_patch_inconsistency()
+{
+    // A divergence column whose entries miss exact cancellation at round-off level (as
+    // overlap areas from a real intersection do). Closed-sphere centering spreads the
+    // global sum over all 64 cells, so a truncated patch that does not cover every cell
+    // keeps a round-off-sized leftover; with default options it must be absorbed (and
+    // reported), not rejected.
+    TargetIncidenceOperator incidence;
+    Eigen::VectorXd multiplicity;
+    torus_incidence_operator( incidence, multiplicity );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence;
+    build_torus_materialize_fixtures( raw_map, divergence );
+    const double inconsistency  = 4.0e-11;  // ~5e-11 relative to the column's sum |b| = 0.8
+    divergence.coeffRef( 0, 0 ) = 0.4 + inconsistency;
+    ConformingMapOptions options;
+    options.relative_truncation_tolerance = 1.0e-1;
+    MaterializedConformingMap out;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence,
+                                                incidence.target_cell_gids, options, out ) );
+    CHECK( out.diagnostics.max_conservation_residual <= inconsistency );
+    CHECK( out.diagnostics.max_compatibility_residual >= 0.99 * inconsistency );
+    // conservation against the uncentered column: A w' - b sums to -inconsistency and
+    // is spread over the cells, so no single cell is off by more than the inconsistency
+    const Eigen::MatrixXd residual =
+        Eigen::MatrixXd( incidence.A ) * Eigen::MatrixXd( out.matrix ) - Eigen::MatrixXd( divergence );
+    CHECK_REAL_EQUAL( -inconsistency, residual.col( 0 ).sum(), 1.0e-15 );
+    CHECK( residual.col( 0 ).cwiseAbs().maxCoeff() <= inconsistency );
+}
+
 #ifdef MOAB_HAVE_OPENMP
 void test_materialized_conforming_map_is_thread_count_independent()
 {
@@ -2577,6 +2652,7 @@ int main()
     failures += RUN_TEST( test_edge_multiplicity_metric_counts_incident_cells );
     failures += RUN_TEST( test_target_divergence_operator_exact_for_identity_overlap );
     failures += RUN_TEST( test_target_divergence_operator_accumulates_across_source_cells );
+    failures += RUN_TEST( test_target_divergence_operator_renormalizes_fully_covered_source_cells );
     failures += RUN_TEST( test_closed_sphere_compatibility_mean_centers_divergence_residual );
     failures += RUN_TEST( test_graph_laplacian_solver_closed_component_matches_minimum_norm );
     failures += RUN_TEST( test_graph_laplacian_solver_open_component_is_nonsingular );
@@ -2589,6 +2665,7 @@ int main()
     failures += RUN_TEST( test_truncated_conforming_map_conserves_exactly_and_reports_drop );
     failures += RUN_TEST( test_truncated_conforming_map_diagnostics_monotone_in_tau );
     failures += RUN_TEST( test_truncated_conforming_map_rejects_infeasible_patch );
+    failures += RUN_TEST( test_truncated_conforming_map_absorbs_roundoff_patch_inconsistency );
 #ifdef MOAB_HAVE_OPENMP
     failures += RUN_TEST( test_materialized_conforming_map_is_thread_count_independent );
 #endif
