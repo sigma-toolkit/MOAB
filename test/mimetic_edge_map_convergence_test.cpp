@@ -722,7 +722,8 @@ void test_mimetic_partial_coverage()
                   << r.maxCompatibilityResidual << ", edgeFluxL2Rel " << r.edgeFluxL2Rel
                   << ", div-free max|Aw| " << r.maxRotationDivergence << "\n";
         CHECK( r.maxConservationResidual <= 1.0e-12 );
-        CHECK_REAL_EQUAL( 0.0, r.maxCompatibilityResidual, 0.0 );
+        // open covered region: no closed component globally; only truncated-patch round-off
+        CHECK( r.maxCompatibilityResidual <= 1.0e-14 );
         CHECK( r.maxRotationDivergence <= 1.0e-12 );
         // Same meshes on the full sphere give 4.67e-3 (test_mimetic_truncation_sweep, 16/18);
         // measured here 4.59e-3 and 4.65e-3. Coverage must not degrade covered-edge accuracy.
