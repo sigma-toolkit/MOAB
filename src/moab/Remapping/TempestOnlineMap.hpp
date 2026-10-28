@@ -214,6 +214,17 @@ class TempestOnlineMap : public OfflineMap
     bool IsMimeticCoastline() const { return m_mimeticCoastline; }
     size_t GetMimeticNoFluxSourceEdgeCount() const { return m_mimeticNoFluxSourceEdges; }
     size_t GetMimeticIslandCellCount() const { return m_mimeticIslandCells; }
+    /// Source cells of the last GenerateMimeticEdgeWeights call whose overlap areas were
+    /// normalized by their sum (fully covered up to intersection round-off), and the largest
+    /// relative area correction that normalization applied.
+    size_t GetMimeticNormalizedSourceCellCount() const
+    {
+        return m_mimeticNormalizedSourceCells;
+    }
+    double GetMimeticMaxSourceAreaCorrection() const
+    {
+        return m_mimeticMaxSourceAreaCorrection;
+    }
 
     ///	<summary>
     ///		Read the OfflineMap from a NetCDF file.
@@ -952,6 +963,8 @@ class TempestOnlineMap : public OfflineMap
     bool m_mimeticCoastline;
     size_t m_mimeticNoFluxSourceEdges;
     size_t m_mimeticIslandCells;
+    size_t m_mimeticNormalizedSourceCells;
+    double m_mimeticMaxSourceAreaCorrection;
 
     // Key details about the current map
     int m_nDofsPEl_Src, m_nDofsPEl_Dest;

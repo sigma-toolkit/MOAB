@@ -1009,7 +1009,9 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                const std::vector< CellOverlapRecord >& overlaps,
                                                Eigen::SparseMatrix< double, Eigen::RowMajor >& D,
                                                std::vector< int >& target_cell_gids,
-                                               double full_coverage_tolerance )
+                                               double full_coverage_tolerance,
+                                               size_t* normalized_source_cells,
+                                               double* max_area_correction )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble target divergence operator with a null MOAB interface" );
     if( !( full_coverage_tolerance >= 0.0 ) )
@@ -1048,7 +1050,8 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
     }
 
     // Overlap areas from a real intersection tile a fully covered source cell only to
-    // ~1e-12 relative (vertex round-off measured against small cells), so normalizing by
+    // ~1e-12 relative (vertex round-off measured against small cells; at most 4.3e-12 on
+    // 16 km SOMA cells), so normalizing by
     // the cell's own chart area would leave each interior edge's column that far from
     // cancelling. A source cell whose overlaps sum to its area within
     // full_coverage_tolerance is normalized by that sum instead, making its overlaps
@@ -1057,6 +1060,8 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
     for( size_t i = 0; i < overlaps.size(); ++i )
         overlap_area_sum[overlaps[i].source_cell_gid] += overlaps[i].overlap_area;
     std::map< int, double > area_scale;
+    size_t normalized = 0;
+    double correction = 0.0;
     for( std::map< int, double >::const_iterator it = overlap_area_sum.begin(); it != overlap_area_sum.end(); ++it )
     {
         const std::map< int, SphericalP0Reconstruction >::const_iterator source_it = reconstructions.find( it->first );
@@ -1066,7 +1071,14 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
         const bool covered =
             it->second > 0.0 && std::fabs( it->second - cell_area ) <= full_coverage_tolerance * cell_area;
         area_scale[it->first] = covered ? cell_area / it->second : 1.0;
+        if( covered )
+        {
+            ++normalized;
+            correction = std::max( correction, std::fabs( it->second - cell_area ) / cell_area );
+        }
     }
+    if( normalized_source_cells ) *normalized_source_cells = normalized;
+    if( max_area_correction ) *max_area_correction = correction;
 
     std::map< std::pair< int, int >, double > entries;
     for( size_t i = 0; i < overlaps.size(); ++i )

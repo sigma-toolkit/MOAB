@@ -948,9 +948,12 @@ void test_target_divergence_operator_renormalizes_fully_covered_source_cells()
     const double area_a = std::fabs( chart_polygon_area( rec_a.chart_vertices ) );
     const double area_b = std::fabs( chart_polygon_area( rec_b.chart_vertices ) );
 
-    for( int partial = 0; partial < 2; ++partial )
+    // partial: 0 = both cells covered up to round-off; 1 = cell B half covered; 2 = cell B
+    // short by 1e-9, a genuine (if tiny) deficit above the default tolerance that must be kept
+    for( int partial = 0; partial < 3; ++partial )
     {
-        const double cover_b = partial ? 0.5 : 1.0 - 3.0e-12;
+        const double deficit_b = partial == 1 ? 0.5 : ( partial == 2 ? 1.0e-9 : 3.0e-12 );
+        const double cover_b   = 1.0 - deficit_b;
         std::vector< CellOverlapRecord > overlaps( 3 );
         overlaps[0].target_cell     = mesh.cells[0];
         overlaps[0].source_cell_gid = 71;
@@ -964,14 +967,26 @@ void test_target_divergence_operator_renormalizes_fully_covered_source_cells()
 
         Eigen::SparseMatrix< double, Eigen::RowMajor > D;
         std::vector< int > target_cell_gids;
-        CHECK_ERR( assemble_target_divergence_operator( &core, topology, topology, overlaps, D, target_cell_gids ) );
+        size_t normalized     = 0;
+        double max_correction = -1.0;
+        CHECK_ERR( assemble_target_divergence_operator( &core, topology, topology, overlaps, D, target_cell_gids,
+                                                        1.0e-10, &normalized, &max_correction ) );
+        // cell A (overlaps sum to 1 + 2e-12) is always normalized; cell B only at round-off
+        CHECK_EQUAL( static_cast< size_t >( partial == 0 ? 2 : 1 ), normalized );
+        CHECK_REAL_EQUAL( partial == 0 ? 3.0e-12 : 2.0e-12, max_correction, 1.0e-15 );
+        // the default tolerance must behave the same (guards against loosening it)
+        Eigen::SparseMatrix< double, Eigen::RowMajor > D_default;
+        CHECK_ERR(
+            assemble_target_divergence_operator( &core, topology, topology, overlaps, D_default, target_cell_gids ) );
+        CHECK_REAL_EQUAL( 0.0, ( Eigen::MatrixXd( D_default ) - Eigen::MatrixXd( D ) ).cwiseAbs().maxCoeff(), 0.0 );
         const Eigen::MatrixXd dense( D );
         for( int col = 0; col < dense.cols(); ++col )
         {
             // full-cell integral of a source cell's divergence is its orientation on the edge
+            const double kept_b   = partial == 0 ? 1.0 : cover_b;
             const double expected = area_a * spherical_p0_coefficient( rec_a, 0, col ) +
-                                    ( partial ? 0.5 : 1.0 ) * area_b * spherical_p0_coefficient( rec_b, 0, col );
-            CHECK_REAL_EQUAL( expected, dense.col( col ).sum(), partial ? 1.0e-11 : 1.0e-15 );
+                                    kept_b * area_b * spherical_p0_coefficient( rec_b, 0, col );
+            CHECK_REAL_EQUAL( expected, dense.col( col ).sum(), 1.0e-15 );
         }
     }
 }

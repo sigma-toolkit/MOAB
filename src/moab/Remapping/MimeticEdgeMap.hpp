@@ -348,14 +348,21 @@ ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topol
  * summation round-off. This removes the ~1e-12 relative tiling error of a real
  * intersection, which would otherwise leave a closed truncation patch
  * inconsistent. A partly covered source cell (deficit above the tolerance, which
- * includes one whose overlaps are split across ranks) keeps its chart area. */
+ * includes one whose overlaps are split across ranks) keeps its chart area.
+ * The default tolerance is ~20x the largest tiling error measured on 16 km
+ * SOMA meshes, so a genuine uncovered fraction above 1e-10 is never absorbed.
+ * If given, `normalized_source_cells` receives the number of normalized cells
+ * and `max_area_correction` the largest relative correction applied
+ * (|sum - area| / area), so the absorbed amount is always reportable. */
 ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                const EdgeDofTopology& source_topology,
                                                const EdgeDofTopology& target_topology,
                                                const std::vector< CellOverlapRecord >& overlaps,
                                                Eigen::SparseMatrix< double, Eigen::RowMajor >& D,
                                                std::vector< int >& target_cell_gids,
-                                               double full_coverage_tolerance = 1.0e-8 );
+                                               double full_coverage_tolerance  = 1.0e-10,
+                                               size_t* normalized_source_cells = NULL,
+                                               double* max_area_correction     = NULL );
 
 /** Enforce the closed-sphere compatibility constraint sum(rhs) == 0, matching
  * the reference prototype's spherical mean-centering step. If

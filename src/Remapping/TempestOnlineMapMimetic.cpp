@@ -39,6 +39,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     m_mimeticCoastline         = coastline;
     m_mimeticNoFluxSourceEdges = 0;
     m_mimeticIslandCells       = 0;
+    m_mimeticNormalizedSourceCells   = 0;
+    m_mimeticMaxSourceAreaCorrection = 0.0;
     moab::EntityHandle coveringSet = m_remapper->GetMeshSet( moab::Remapper::CoveringMesh );
     moab::EntityHandle targetSet   = m_remapper->GetMeshSet( moab::Remapper::TargetMesh );
 
@@ -209,10 +211,11 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
 
     Eigen::SparseMatrix< double, Eigen::RowMajor > divergenceOperator;
     std::vector< int > divergenceTargetCellGids;
-    MB_CHK_SET_ERR( moab::assemble_target_divergence_operator( m_interface, m_mimeticSourceTopology,
-                                                               m_mimeticTargetTopology, overlaps, divergenceOperator,
-                                                               divergenceTargetCellGids ),
-                    "Failed to assemble mimetic target divergence operator" );
+    MB_CHK_SET_ERR(
+        moab::assemble_target_divergence_operator( m_interface, m_mimeticSourceTopology, m_mimeticTargetTopology,
+                                                   overlaps, divergenceOperator, divergenceTargetCellGids, 1.0e-10,
+                                                   &m_mimeticNormalizedSourceCells, &m_mimeticMaxSourceAreaCorrection ),
+        "Failed to assemble mimetic target divergence operator" );
 
     if( coastline )
     {
