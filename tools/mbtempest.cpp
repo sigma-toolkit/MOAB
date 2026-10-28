@@ -1874,6 +1874,10 @@ int main( int argc, char* argv[] )
                                                                    : " target cells fully covered" )
                               << " (constrained); target edges " << whole << " covered, " << partial << " partial, "
                               << none << " uncovered; source edges used " << srcUsed << " of " << fs.size() << "\n";
+                    std::cout << "[mimetic] source cells normalized by overlap area (fully covered up to "
+                                 "intersection round-off): "
+                              << weightMap->GetMimeticNormalizedSourceCellCount() << ", max relative area correction "
+                              << weightMap->GetMimeticMaxSourceAreaCorrection() << "\n";
                     if( weightMap->IsMimeticCoastline() )
                         std::cout << "[mimetic] coastline: " << weightMap->GetMimeticNoFluxSourceEdgeCount()
                                   << " source boundary edges treated as no-flux; "

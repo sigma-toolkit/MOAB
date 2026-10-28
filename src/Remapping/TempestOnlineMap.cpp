@@ -103,6 +103,8 @@ moab::TempestOnlineMap::TempestOnlineMap( moab::TempestRemapper* remapper ) : Of
     m_mimeticCoastline         = false;
     m_mimeticNoFluxSourceEdges = 0;
     m_mimeticIslandCells       = 0;
+    m_mimeticNormalizedSourceCells   = 0;
+    m_mimeticMaxSourceAreaCorrection = 0.0;
 
     // Initialize dimension information from file
     this->setup_sizes_dimensions();
