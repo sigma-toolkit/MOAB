@@ -295,59 +295,23 @@ class ToolContext
         // Create options object with description
         ProgOptions opts( "mbtempest - A mesh generation and remapping tool" );
 
-        // Mesh generation options
-        opts.addOpt< int >( "type,t",
-                            "Type of mesh (default=CS; Choose from [CS=0, RLL=1, ICO=2, OVERLAP_FILES=3, "
-                            "OVERLAP_MEMORY=4, OVERLAP_MOAB=5])",
+        // One-line descriptions; --manual has the details.
+        opts.addOpt< int >( "type,t", "Mode: 0 CS, 1 RLL, 2 ICO, 3/4 TempestRemap overlap, 5 MOAB remap (default 0)",
                             &imeshType );
-
-        opts.addOpt< int >( "res,r", "Resolution of the mesh (default=5)", &blockSize );
-
-        opts.addOpt< void >( "dual,d", "Output the dual of the mesh (relevant only for ICO mesh type)", &computeDual );
-
-        opts.addOpt< std::string >( "file,f", "Output computed mesh or remapping weights to specified filename",
-                                    &outFilename );
-
-        // Input/Output options
-        opts.addOpt< std::string >(
-            "load,l", "Input mesh filenames for source and target meshes. (relevant only when computing weights)",
-            &expectedFName );
-
-        // NOTE: addOpt<void> sets the target bool to true when the flag is present.
-        // Pointing it at kdtreeSearch (which already defaults to true) made "-a" a no-op,
-        // so the advancing-front algorithm could never be selected.  Use a separate flag
-        // and invert it after parsing instead.
-        opts.addOpt< void >( "advfront,a",
-                             "Use the advancing front intersection instead of the Kd-tree based algorithm to compute "
-                             "mesh intersections.",
-                             &advFrontSearch );
-
-        opts.addOpt< std::string >( "intx,i", "Output TempestRemap intersection mesh filename", &intxFilename );
-
-        opts.addOpt< void >(
-            "weights,w",
-            "Compute and output the weights using the overlap mesh (generally relevant only for OVERLAP mesh)",
-            &computeWeights );
-
-        // Discretization options
-        opts.addOpt< void >(
-            "verbose,v", "Print verbose diagnostic messages during intersection and map computation (default=false)",
-            &print_diagnostics );
-
-        opts.addOpt< std::string >( "method,m", "Discretization method for the source and target solution fields",
-                                    &expectedMethod );
-
-        opts.addOpt< int >( "order,o", "Discretization orders for the source and target solution fields",
-                            &expectedOrder );
-
-        opts.addOpt< std::string >( "global_id,g",
-                                    "Tag name that contains the global DoF IDs for source and target solution fields",
-                                    &expectedDofTagName );
-
-        // Advanced options
-        opts.addOpt< std::string >( "fvmethod",
-                                    "Sub-type method for FV-FV projections (invdist, delaunay, bilin, intbilin, "
-                                    "intbilingb, none. Default: none)",
+        opts.addOpt< int >( "res,r", "Mesh resolution (default 5)", &blockSize );
+        opts.addOpt< void >( "dual,d", "ICO: write the dual mesh", &computeDual );
+        opts.addOpt< std::string >( "file,f", "Output mesh or map file", &outFilename );
+        opts.addOpt< std::string >( "load,l", "Input mesh (twice: source, target)", &expectedFName );
+        // addOpt<void> sets its bool when the flag is present; kdtreeSearch already defaults to
+        // true, so the advancing-front request has its own flag, inverted after parsing.
+        opts.addOpt< void >( "advfront,a", "Advancing-front intersection instead of kd-tree", &advFrontSearch );
+        opts.addOpt< std::string >( "intx,i", "Write the intersection mesh", &intxFilename );
+        opts.addOpt< void >( "weights,w", "Compute the remapping weights", &computeWeights );
+        opts.addOpt< void >( "verbose,v", "Verbose diagnostics", &print_diagnostics );
+        opts.addOpt< std::string >( "method,m", "Discretization: fv, cgll, dgll, pcloud", &expectedMethod );
+        opts.addOpt< int >( "order,o", "Discretization order, 1-4", &expectedOrder );
+        opts.addOpt< std::string >( "global_id,g", "Global DoF tag (default GLOBAL_ID)", &expectedDofTagName );
+        opts.addOpt< std::string >( "fvmethod", "invdist, delaunay, bilin, intbilin, intbilingb, normalize (';' list)",
                                     &expectedFVMethod );
 
         opts.addOpt< std::string >(
@@ -448,11 +412,12 @@ class ToolContext
 
         opts.addOpt< int >(
             "limiter",
-            "Apply a CAAS nonlinear filter after linear map application: 0 = none (default), 1 = global, "
-            "2 = local, 3 = local with adjacent cells, 4 = QLT",
+            "With --verify, apply a CAAS nonlinear filter to the projected field: 0 = none (default), "
+            "1 = global, 2 = local, 3 = local with adjacent cells, 4 = QLT",
             &useCAAS );
 
-        opts.addOpt< std::string >( "baseline", "Output baseline file", &baselineFile );
+        opts.addOpt< std::string >( "baseline", "With --verify on one rank: write the projected field to this file",
+                                    &baselineFile );
 
         opts.addOpt< void >( "manual", "Show a short usage summary with examples" );
 
@@ -716,14 +681,23 @@ class ToolContext
                   << "                           1 = Monotone\n"
                   << "                           2 = mono2 (spectral element source or target only)\n"
                   << "                           3 = mono3 (spectral element source or target only)\n\n"
-                  << "  --limiter N           Nonlinear limiting (default: 0):\n"
+                  << "  --limiter N           Nonlinear limiting of the --verify field (default: 0):\n"
                   << "                           0 = No limiting\n"
                   << "                           1 = Global CAAS limiting\n"
                   << "                           2 = Local CAAS limiting\n"
                   << "                           3 = Local CAAS limiting with adjacent cells\n"
                   << "                           4 = Quasi-Local Tree-based (QLT) limiting\n\n"
+                  << "Intersection Options:\n"
+                  << "  --area_method NAME    Spherical area formula (default: vos):\n"
+                  << "                           vos = Van Oosterom-Strackee, lhuiller, girard,\n"
+                  << "                           gquad = Gauss quadrature\n"
+                  << "  --vertex_collapse D   Merge intersection vertices closer than D (default: 1e-12)\n"
+                  << "  --sliver_area A       Drop intersection cells smaller than A instead of emitting them;\n"
+                  << "                        their area is lost (default: 0, off)\n\n"
                   << "Input/Output Options:\n"
                   << "  -l, --load FILE       Load input mesh file (use twice for source and target)\n"
+                  << "  -w, --weights         Compute the remapping weights (otherwise only the intersection)\n"
+                  << "  -v, --verbose         Report area recovery of the intersection and other diagnostics\n"
                   << "  -g, --global_id TAG   Global ID tag name (default: GLOBAL_ID)\n"
                   << "  -i, --intx FILE       Output filename for the intersection mesh\n"
                   << "  --diagnostics         List the diagnostic dump environment variables and exit\n\n"
@@ -988,7 +962,6 @@ class ToolContext
             }
             if( fvAlgorithm != "none" ) this->mapOptions.fNoConservation = true;
         }
-
 
         // Configure monotonicity with validation
         this->ensureMonotonicity = std::max( 0, std::min( 3, this->ensureMonotonicity ) );  // Clamp to 0-3
