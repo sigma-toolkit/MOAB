@@ -532,9 +532,10 @@ endmacro()
 
 # Add a mesh partitioning test using mbpart with --inferred for co-partitioning
 # Usage: add_partition_test(NAME test_name NPROCS n TARGET tgt.h5m SOURCE src.h5m
-#                           OUTPUT_TARGET tgt_pN.h5m [DEPENDS ...])
+#                           OUTPUT_TARGET tgt_pN.h5m [SCALE_SPHERE] [DEPENDS ...])
+# SCALE_SPHERE adds mbpart --scale_sphere; the fidelity tests then check it leaves the meshes intact.
 macro(add_partition_test)
-  cmake_parse_arguments(PT "" "NAME;NPROCS;TARGET;SOURCE;OUTPUT_TARGET;OUTPUT_INFERRED" "LABELS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(PT "SCALE_SPHERE" "NAME;NPROCS;TARGET;SOURCE;OUTPUT_TARGET;OUTPUT_INFERRED" "LABELS;DEPENDS" ${ARGN})
   # Every partition ever registered, so a case can ask whether the pair it needs at this rank
   # count already exists. `if(TEST ...)` cannot answer that: without MPI or Zoltan this macro
   # registers no test at all, and the same partition would then be re-registered per case.
@@ -545,6 +546,7 @@ macro(add_partition_test)
               -DMBPART=${MBPART_EXE} -DNPROCS=${PT_NPROCS}
               -DTARGET=${PT_TARGET} -DOUTPUT_TARGET=${PT_OUTPUT_TARGET}
               -DSOURCE=${PT_SOURCE} -DOUTPUT_INFERRED=${PT_OUTPUT_INFERRED}
+              -DSCALE_SPHERE=${PT_SCALE_SPHERE}
               -DWORKDIR=${MBTEMPEST_TEST_DIR}
               -P ${CMAKE_CURRENT_SOURCE_DIR}/run_partition.cmake
       WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR}
@@ -894,6 +896,16 @@ add_partition_test(NAME mbtempest_partition_rll90_ne30_np2
   OUTPUT_TARGET ne30_part2_rll90_ne30.h5m
   LABELS "mbtempest_remap"
   OUTPUT_INFERRED rll90_inferred2_rll90_ne30.h5m)
+
+# mbpart --scale_sphere must leave both meshes bit-identical to the inputs, or a map computed
+# from the partitioned files no longer equals the one computed from the originals.
+add_partition_test(NAME mbtempest_partition_rll90_ne30_np2_scaled
+  NPROCS 2
+  TARGET ne30.h5m SOURCE rll90.h5m
+  OUTPUT_TARGET ne30_part2s_rll90_ne30.h5m
+  SCALE_SPHERE
+  LABELS "mbtempest_remap"
+  OUTPUT_INFERRED rll90_inferred2s_rll90_ne30.h5m)
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_rll90_ne30_fv_fv_o1_np2
   NPROCS 2
