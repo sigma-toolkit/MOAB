@@ -65,6 +65,9 @@ CMPMAP|mbtempest_gold_rll90_ne30_fv_fv_o1|-1|0|1e-14|@BASELINE@/gold_rll90_ne30_
 PART|mbtempest_partition_rll90_ne30_np2|2|ne30.h5m|rll90.h5m|ne30_part2_rll90_ne30.h5m|rll90_inferred2_rll90_ne30.h5m
 CMPFILE|mbtempest_partition_rll90_ne30_np2_target_fidelity|-c -p 2|ne30.h5m|ne30_part2_rll90_ne30.h5m
 CMPFILE|mbtempest_partition_rll90_ne30_np2_source_fidelity|-c -p 2|rll90.h5m|rll90_inferred2_rll90_ne30.h5m
+PART|mbtempest_partition_rll90_ne30_np2_scaled|2|ne30.h5m|rll90.h5m|ne30_part2s_rll90_ne30.h5m|rll90_inferred2s_rll90_ne30.h5m
+CMPFILE|mbtempest_partition_rll90_ne30_np2_scaled_target_fidelity|-c -p 2|ne30.h5m|ne30_part2s_rll90_ne30.h5m
+CMPFILE|mbtempest_partition_rll90_ne30_np2_scaled_source_fidelity|-c -p 2|rll90.h5m|rll90_inferred2s_rll90_ne30.h5m
 MPI|mbtempest_remap_rll90_ne30_fv_fv_o1_np2|2|-t 5 -l rll90_inferred2_rll90_ne30.h5m -l ne30_part2_rll90_ne30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH -f map_rll90_ne30_fv_fv_o1_np2.nc
 CMPMAP|mbtempest_compare_rll90_ne30_fv_fv_o1_serial_vs_np2|0.0|1||map_rll90_ne30_fv_fv_o1.nc|map_rll90_ne30_fv_fv_o1_np2.nc
 SERIAL|mbtempest_remap_ico30_ne30_fv_fv_o1|-t 5 -l ico30.h5m -l ne30.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH -f map_ico30_ne30_fv_fv_o1.nc
