@@ -552,17 +552,22 @@ int main( int argc, char* argv[] )
               << " \n squared norm for difference: " << diff.squaredNorm() << "\n"
               << " minv: " << minv << " maxv: " << maxv << "\n";
 
-    // print out the largest 20 absolute values and position in diff sparse matrix
+    // print out the largest print_diff absolute values and position in diff sparse matrix, but only
+    // when the difference fails the tolerance given (any nonzero difference if none was given)
+    const double absNorm = diff.norm(), w1Norm = weight1.norm();
+    bool listDiffs       = ( tolerance >= 0.0 ? absNorm > tolerance : absNorm > 0.0 );
+    if( rel_tolerance >= 0.0 )
+        listDiffs = ( tolerance >= 0.0 && listDiffs ) || ( w1Norm > 0.0 ? absNorm / w1Norm : absNorm ) > rel_tolerance;
     std::priority_queue< Triplet, std::vector< Triplet >, CompareTriplets > largestDiffs;
 
-    for( int k = 0; ( k < diff.outerSize() ); ++k )  // this is by column
+    for( int k = 0; listDiffs && ( k < diff.outerSize() ); ++k )  // this is by column
     {
         for( Eigen::SparseMatrix< double >::InnerIterator it( diff, k ); ( it ); ++it )
         {
             double val = it.value();
             Triplet tp( it.row(), it.col(), val );
             largestDiffs.push( tp );
-            if( largestDiffs.size() > print_diff ) largestDiffs.pop();
+            if( largestDiffs.size() > (size_t)print_diff ) largestDiffs.pop();
         }
     }
     std::cout << std::setprecision( 16 );
