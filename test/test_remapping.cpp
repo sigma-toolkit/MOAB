@@ -467,7 +467,8 @@ void test_map_coordinates_from_scrip()
 }
 
 // A SCRIP grid converted to h5m (as mbconvert does) carries the grid's centres as tags, so a map
-// computed from the h5m, with no grid file named, has the file's centres bit for bit. Its corners
+// computed from the h5m, with no grid file named, has the file's centres bit for bit, in both the
+// SCRIP and the HDF5 map formats. Its corners
 // come from the mesh vertices, within 2 ulp of the file's latitudes on this grid (latitude from
 // asin(z) was off by 4 here, and by up to 25 next to the poles of a 0.25 degree grid).
 void test_map_coordinates_from_converted_scrip()
@@ -527,6 +528,50 @@ void test_map_coordinates_from_converted_scrip()
     nc_close( gid );
     nc_close( mid );
     remove( fname.str().c_str() );
+
+    // the HDF5 map writer too; its centre arrays are in local cell order, so compare them with the
+    // file's as sorted (lon, lat) pairs
+    std::stringstream hname;
+    hname << "scrip_converted_map_" << wrank << ".h5m";
+    write_self_map( h5m.str(), std::map< std::string, std::string >(), hname.str() );
+    std::vector< std::pair< double, double > > filePairs( cLon.size() );
+    for( size_t i = 0; i < cLon.size(); i++ )
+        filePairs[i] = std::make_pair( cLon[i], cLat[i] );
+    std::sort( filePairs.begin(), filePairs.end() );
+    {
+        moab::Core mb;
+        moab::ErrorCode rval = mb.load_file( hname.str().c_str() );CHECK_ERR( rval );
+        const char* names[2][2] = { { "SourceCoordCenterLon", "SourceCoordCenterLat" },
+                                    { "TargetCoordCenterLon", "TargetCoordCenterLat" } };
+        for( int side = 0; side < 2; side++ )
+        {
+            moab::Tag tags[2];
+            rval = mb.tag_get_handle( names[side][0], tags[0] );CHECK_ERR( rval );
+            rval = mb.tag_get_handle( names[side][1], tags[1] );CHECK_ERR( rval );
+            moab::Range sets;
+            rval = mb.get_entities_by_type_and_tag( 0, moab::MBENTITYSET, tags, NULL, 1, sets );CHECK_ERR( rval );
+            CHECK_EQUAL( (size_t)1, sets.size() );
+            const void* data[2];
+            int len[2];
+            moab::EntityHandle set = sets.front();
+            rval = mb.tag_get_by_ptr( tags[0], &set, 1, &data[0], &len[0] );CHECK_ERR( rval );
+            rval = mb.tag_get_by_ptr( tags[1], &set, 1, &data[1], &len[1] );CHECK_ERR( rval );
+            CHECK_EQUAL( (int)cLon.size(), len[0] );
+            CHECK_EQUAL( len[0], len[1] );
+            std::vector< std::pair< double, double > > mapPairs( len[0] );
+            for( int i = 0; i < len[0]; i++ )
+                mapPairs[i] = std::make_pair( static_cast< const double* >( data[0] )[i],
+                                              static_cast< const double* >( data[1] )[i] );
+            std::sort( mapPairs.begin(), mapPairs.end() );
+            size_t ndiff = 0;
+            for( size_t i = 0; i < mapPairs.size(); i++ )
+                if( mapPairs[i] != filePairs[i] ) ndiff++;
+            std::cout << "  HDF5 map centres side " << side << ": " << ndiff << " of " << mapPairs.size()
+                      << " differ from the file\n";
+            CHECK_EQUAL( (size_t)0, ndiff );
+        }
+    }
+    remove( hname.str().c_str() );
     remove( h5m.str().c_str() );
 #endif
 }

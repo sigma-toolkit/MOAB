@@ -258,6 +258,37 @@ static bool grid_corners_match( const DataArray2D< double >& meshLon, const Data
 
 }  // namespace moab
 
+// A mesh read from a SCRIP grid carries the grid's cell centres as tags, also after conversion to
+// h5m and partitioning; use those for the FV sides rather than the corner means, so that the map's
+// xc/yc do not depend on whether the grid was read from the SCRIP file or from a converted mesh.
+// All ranks must have them, or the map would mix the two definitions. Collective.
+moab::ErrorCode moab::TempestOnlineMap::use_tagged_centres( DataArray1D< double >& dSourceCenterLon,
+                                                            DataArray1D< double >& dSourceCenterLat,
+                                                            DataArray1D< double >& dTargetCenterLon,
+                                                            DataArray1D< double >& dTargetCenterLat )
+{
+    for( int side = 0; side < 2; side++ )
+    {
+        if( ( side == 0 ? m_srcDiscType : m_destDiscType ) != DiscretizationType_FV ) continue;
+        DataArray1D< double >& cLon = ( side == 0 ? dSourceCenterLon : dTargetCenterLon );
+        DataArray1D< double >& cLat = ( side == 0 ? dSourceCenterLat : dTargetCenterLat );
+        std::vector< double > tLon, tLat;
+        MB_CHK_ERR( m_remapper->GetGridCenters( side == 0 ? Remapper::SourceMesh : Remapper::TargetMesh, tLon, tLat ) );
+        int have = ( cLon.GetRows() == 0 || tLon.size() == cLon.GetRows() ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        int localHave = have;
+        MPI_Allreduce( &localHave, &have, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+#endif
+        if( !have ) continue;
+        for( size_t i = 0; i < tLon.size(); i++ )
+        {
+            cLon[i] = tLon[i];
+            cLat[i] = tLat[i];
+        }
+    }
+    return moab::MB_SUCCESS;
+}
+
 int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,
                                                       DataArray1D< double >& vecFaceArea,
                                                       DataArray1D< double >& dCenterLon,
@@ -646,29 +677,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 #endif
     }
 
-    // A mesh read from a SCRIP grid carries the grid's cell centres as tags, also after conversion
-    // to h5m and partitioning; write those rather than the corner means, so that the map's xc/yc
-    // do not depend on whether the grid was read from the SCRIP file or from a converted mesh.
-    // All ranks must have them, or the map would mix the two definitions.
-    for( int side = 0; side < 2; side++ )
-    {
-        if( ( side == 0 ? m_srcDiscType : m_destDiscType ) != DiscretizationType_FV ) continue;
-        DataArray1D< double >& cLon = ( side == 0 ? dSourceCenterLon : dTargetCenterLon );
-        DataArray1D< double >& cLat = ( side == 0 ? dSourceCenterLat : dTargetCenterLat );
-        std::vector< double > tLon, tLat;
-        MB_CHK_ERR( m_remapper->GetGridCenters( side == 0 ? Remapper::SourceMesh : Remapper::TargetMesh, tLon, tLat ) );
-        int have = ( cLon.GetRows() == 0 || tLon.size() == cLon.GetRows() ) ? 1 : 0;
-#ifdef MOAB_HAVE_MPI
-        int localHave = have;
-        MPI_Allreduce( &localHave, &have, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
-#endif
-        if( !have ) continue;
-        for( size_t i = 0; i < tLon.size(); i++ )
-        {
-            cLon[i] = tLon[i];
-            cLat[i] = tLat[i];
-        }
-    }
+    MB_CHK_ERR( use_tagged_centres( dSourceCenterLon, dSourceCenterLat, dTargetCenterLon, dTargetCenterLat ) );
 
     // first move data if in parallel
 #if defined( MOAB_HAVE_MPI )
@@ -1235,6 +1244,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             GenerateDiscontinuousJacobian( dataGLLJacobianDest, vecTargetFaceArea );
         }
     }
+
+    MB_CHK_ERR( use_tagged_centres( dSourceCenterLon, dSourceCenterLat, dTargetCenterLon, dTargetCenterLat ) );
 
     moab::EntityHandle& m_meshOverlapSet = m_remapper->m_overlap_set;
     int tot_src_ents                     = m_remapper->m_source_entities.size();

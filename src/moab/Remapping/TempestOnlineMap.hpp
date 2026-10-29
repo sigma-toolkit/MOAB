@@ -686,6 +686,15 @@ class TempestOnlineMap : public OfflineMap
                                   std::vector< double >& tgtVals,
                                   bool transpose = false );
 
+    ///	<summary>
+    ///		Replace the centres of the FV sides by the SCRIP centres the meshes carry as
+    ///     GRID_CENTER_LON/LAT tags, if every rank has them. Collective.
+    ///	</summary>
+    moab::ErrorCode use_tagged_centres( DataArray1D< double >& dSourceCenterLon,
+                                        DataArray1D< double >& dSourceCenterLat,
+                                        DataArray1D< double >& dTargetCenterLon,
+                                        DataArray1D< double >& dTargetCenterLat );
+
 #ifdef MOAB_HAVE_MPI
     int rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,
                                   DataArray1D< double >& vecFaceArea,
