@@ -233,9 +233,9 @@ class TempestRemapper : public Remapper
     /**
      * @brief Robustness tolerances for the intersection mesh, forwarded to Intx2Mesh.
      *
-     * Intersection polygons smaller than @p sliver_area are discarded, and vertices closer
-     * together than @p vertex_collapse are merged, so that near-degenerate slivers never reach
-     * the weight kernels. Must be set before ConstructCoveringSet() to take effect.
+     * Intersection polygons smaller than @p sliver_area are discarded (0 = keep all; discarding
+     * loses their area), and vertices closer together than @p vertex_collapse are merged.
+     * Must be set before ConstructCoveringSet() to take effect.
      */
     void SetIntersectionTolerances( double sliver_area, double vertex_collapse )
     {

@@ -93,7 +93,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `--rrmgrids` | flag | off | The source and target domains need not coincide (e.g. a regionally-refined mesh, or meshes with holes). Cell areas are taken from the actual overlap where a cell is only partially covered, and the covered fraction is reported. |
 | `--ghost <N>` | int | auto | Number of ghost layers in the coverage mesh. Auto-selects `0` for FV order 1 and for a `cgll`/`dgll` source, `p+1` for FV order `p > 1`, `2` for `--fvmethod bilin`, and `3` for `--fvmethod delaunay`, `invdist`, `intbilin` or `intbilingb`, whose stencils read the coverage mesh. `-2` gives every rank the whole source mesh. Override only if you know you need more. |
 | `--boxeps <eps>` | double | `1e-7` | Tolerance used for bounding-box checks during the intersection. |
-| `--sliver_area <a>` | double | `1e-13` | Intersection polygons with a smaller area are dropped instead of being emitted as overlap cells. |
+| `--sliver_area <a>` | double | `0` (off) | Intersection polygons with a smaller area are dropped instead of being emitted as overlap cells. Their area is lost, so the overlap no longer recovers the mesh areas to roundoff. |
 | `--vertex_collapse <d>` | double | `1e-12` | Intersection vertices closer than this are collapsed into one. |
 
 ### Weights & filters

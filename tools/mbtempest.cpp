@@ -438,7 +438,7 @@ class ToolContext
                                &epsrel );
         opts.addOpt< double >( "sliver_area",
                                "Discard intersection cells whose area is below this value, instead of emitting "
-                               "them as slivers (default=1e-13)",
+                               "them as slivers; loses their area (default=0, off)",
                                &sliverArea );
         opts.addOpt< double >( "vertex_collapse",
                                "Collapse intersection vertices closer together than this distance (default=1e-12)",

@@ -51,8 +51,10 @@ class TupleList;
 class Intx2Mesh
 {
   public:
-    /// Default area below which an intersection polygon is treated as a sliver and dropped.
-    static constexpr double DEFAULT_SLIVER_AREA_TOL = 1.e-13;
+    /// Default area below which an intersection polygon is treated as a sliver and dropped: off.
+    /// A small overlap piece is still part of the tiling, and dropping it loses its area (about
+    /// 1e-12 relative on high-resolution grids), so slivers are only dropped on request.
+    static constexpr double DEFAULT_SLIVER_AREA_TOL = 0.0;
     /// Default distance below which two intersection vertices are collapsed into one.
     static constexpr double DEFAULT_VERTEX_COLLAPSE_TOL = 1.e-12;
 
@@ -280,10 +282,9 @@ class Intx2Mesh
     double epsilon_1;
     double epsilon_area;
     // Absolute area below which an intersection polygon is discarded as a sliver rather than
-    // emitted as a cell of the overlap mesh. Slivers carry no meaningful weight but do carry
-    // near-degenerate geometry, so they are the usual source of machine-precision trouble
-    // downstream. Discarding them keeps the overlap mesh robust instead of relying on every
-    // consumer to cope. Settable via set_sliver_area_tolerance().
+    // emitted as a cell of the overlap mesh. Off by default: discarding loses the polygon's
+    // area, so the overlap mesh no longer tiles the input meshes exactly. Settable via
+    // set_sliver_area_tolerance().
     double sliver_area_tol;
     // Distance below which two intersection vertices are treated as the same point and
     // collapsed. Independent of epsilon_1 (which is the general merge/match tolerance) so
