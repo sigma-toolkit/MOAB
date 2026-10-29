@@ -307,6 +307,11 @@ void test_map_corner_padding()
     fname << "corner_padding_map_" << wrank << ".nc";
     std::map< std::string, std::string > attrMap;
     rval = onlinemap->WriteParallelMap( fname.str(), attrMap );CHECK_ERR( rval );
+#ifdef MOAB_HAVE_HDF5
+    std::stringstream hname;
+    hname << "corner_padding_map_" << wrank << ".h5m";
+    rval = onlinemap->WriteParallelMap( hname.str(), attrMap );CHECK_ERR( rval );
+#endif
     delete onlinemap;
     delete remapper;
 #ifdef MOAB_HAVE_MPI
@@ -332,16 +337,42 @@ void test_map_corner_padding()
 
     // a pentagon has its fifth corner repeated in the sixth slot; the 12 pentagons of the
     // icosahedral dual are the only cells with a repeat, and no slot is (0, 0)
-    int npentagons = 0;
-    for( size_t i = 0; i < nb; i++ )
+    auto check_padding = [&]( const double* xv, const double* yv ) {
+        int npentagons = 0;
+        for( size_t i = 0; i < nb; i++ )
+        {
+            const double* x = &xv[i * nvb];
+            const double* y = &yv[i * nvb];
+            for( size_t k = 0; k < nvb; k++ )
+                CHECK( !( x[k] == 0.0 && y[k] == 0.0 ) );
+            if( x[5] == x[4] && y[5] == y[4] ) npentagons++;
+        }
+        CHECK_EQUAL( 12, npentagons );
+    };
+    check_padding( xv.data(), yv.data() );
+
+#ifdef MOAB_HAVE_HDF5
+    // the HDF5 map writer pads the same way
     {
-        const double* x = &xv[i * nvb];
-        const double* y = &yv[i * nvb];
-        for( size_t k = 0; k < nvb; k++ )
-            CHECK( !( x[k] == 0.0 && y[k] == 0.0 ) );
-        if( x[5] == x[4] && y[5] == y[4] ) npentagons++;
+        moab::Core mbh;
+        rval = mbh.load_file( hname.str().c_str() );CHECK_ERR( rval );
+        moab::Tag tags[2];
+        rval = mbh.tag_get_handle( "TargetCoordVertexLon", tags[0] );CHECK_ERR( rval );
+        rval = mbh.tag_get_handle( "TargetCoordVertexLat", tags[1] );CHECK_ERR( rval );
+        moab::Range sets;
+        rval = mbh.get_entities_by_type_and_tag( 0, moab::MBENTITYSET, tags, NULL, 1, sets );CHECK_ERR( rval );
+        CHECK_EQUAL( (size_t)1, sets.size() );
+        moab::EntityHandle set = sets.front();
+        const void* data[2];
+        int len[2];
+        rval = mbh.tag_get_by_ptr( tags[0], &set, 1, &data[0], &len[0] );CHECK_ERR( rval );
+        rval = mbh.tag_get_by_ptr( tags[1], &set, 1, &data[1], &len[1] );CHECK_ERR( rval );
+        CHECK_EQUAL( (int)( nb * nvb ), len[0] );
+        CHECK_EQUAL( len[0], len[1] );
+        check_padding( static_cast< const double* >( data[0] ), static_cast< const double* >( data[1] ) );
     }
-    CHECK_EQUAL( 12, npentagons );
+    remove( hname.str().c_str() );
+#endif
 }
 
 // FV order-1 map of a mesh file onto itself, written with WriteParallelMap.

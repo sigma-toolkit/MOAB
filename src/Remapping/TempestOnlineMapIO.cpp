@@ -1184,6 +1184,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             m_remapper->max_source_edges );
         accurate_latitudes( *m_meshInput, dSourceCenterLat, dSourceVertexLat,
                             this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
+        pad_vertex_coordinates( *m_meshInput, dSourceVertexLon, dSourceVertexLat,
+                                this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
 
         vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
@@ -1221,6 +1223,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             m_remapper->max_target_edges );
         accurate_latitudes( *m_meshOutput, dTargetCenterLat, dTargetVertexLat,
                             this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
+        pad_vertex_coordinates( *m_meshOutput, dTargetVertexLon, dTargetVertexLat,
+                                this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
 
         vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
