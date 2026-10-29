@@ -313,6 +313,18 @@ static void lonlat_deg_to_xyz( double lon, double lat, double p[3] )
     p[2]             = sin( lat * d2r );
 }
 
+// True if both maps have both variables; otherwise say so (h5mtoscrip writes no coordinates
+// without -c, for instance) and skip them.
+static bool in_both_maps( const std::string& xn, const std::string& yn )
+{
+    int id;
+    if( nc_inq_varid( ncFile1, xn.c_str(), &id ) == NC_NOERR && nc_inq_varid( ncFile1, yn.c_str(), &id ) == NC_NOERR &&
+        nc_inq_varid( ncFile2, xn.c_str(), &id ) == NC_NOERR && nc_inq_varid( ncFile2, yn.c_str(), &id ) == NC_NOERR )
+        return true;
+    std::cout << xn << "/" << yn << ": not in both maps, not compared\n";
+    return false;
+}
+
 static double chord( const double p[3], const double q[3] )
 {
     return sqrt( ( p[0] - q[0] ) * ( p[0] - q[0] ) + ( p[1] - q[1] ) * ( p[1] - q[1] ) +
@@ -323,6 +335,7 @@ static double chord( const double p[3], const double q[3] )
 void diff_centres( char side, int n )
 {
     const std::string xn = std::string( "xc_" ) + side, yn = std::string( "yc_" ) + side;
+    if( !in_both_maps( xn, yn ) ) return;
     std::vector< double > x1( n ), y1( n ), x2( n ), y2( n );
     int id;
     GET_1D_DBL_VAR1( xn.c_str(), id, x1 );
@@ -373,6 +386,7 @@ static void cell_polygon( const std::vector< double >& lon, const std::vector< d
 void diff_corners( char side, int n, int nv1, int nv2 )
 {
     const std::string xn = std::string( "xv_" ) + side, yn = std::string( "yv_" ) + side;
+    if( !in_both_maps( xn, yn ) ) return;
     std::vector< double > x1, y1, x2, y2;
     int id;
     GET_2D_DBL_VAR1( xn.c_str(), id, x1 );
