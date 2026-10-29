@@ -230,5 +230,6 @@ Comparison scripts for these dumps live with the `mbtempest` regression suite.
 
 - [`mbIntxCheck`](mbIntxCheck.md) — `mbintxchk`, verify a generated intersection mesh
 - [`compareMaps`](compareMaps.md) — `mbcmpmaps`, diff two weight maps in SCRIP format
+- [mbtempest versus TempestRemap maps](mbtempest_vs_tempestremap.md) — why the two differ, and why matching TempestRemap is not a goal
 - [`mbconvert`](mbconvert.md) — for converting outputs to other formats (e.g. emitting a generated CS mesh as SCRIP via `-o WRITE_FORMAT=SCRIP`)
 - TempestRemap upstream: <https://github.com/ClimateGlobalChange/tempestremap>
