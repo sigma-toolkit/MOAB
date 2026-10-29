@@ -118,6 +118,118 @@ static void pad_vertex_coordinates( const Mesh& mesh, DataArray2D< double >& dVe
     }
 }
 
+namespace moab
+{
+
+// Read rows [start, start + count) of the cell centres and corners of a SCRIP grid file, in
+// degrees, the way TempestRemap's OfflineMap::InitializeDimensionsFromMeshFile does. Collective;
+// returns false on every rank if the file is not a SCRIP grid of nGlobal cells.
+static bool read_scrip_grid_coordinates( const std::string& gridFile,
+#ifdef MOAB_HAVE_MPI
+                                         MPI_Comm comm,
+#endif
+                                         int rank, int size, size_t nGlobal, size_t start, size_t count,
+                                         DataArray1D< double >& dCenterLon, DataArray1D< double >& dCenterLat,
+                                         DataArray2D< double >& dVertexLon, DataArray2D< double >& dVertexLat,
+                                         int& nCorners )
+{
+    int fileFormat = NCFMT_UNKNOWN;
+#ifdef MOAB_HAVE_MPI
+    if( rank == 0 ) fileFormat = mbnc_detect_format( gridFile.c_str() );
+    MPI_Bcast( &fileFormat, 1, MPI_INT, 0, comm );
+#else
+    (void)rank;
+    fileFormat = mbnc_detect_format( gridFile.c_str() );
+#endif
+    NcBackend backend = mbnc_choose_backend_for_read( fileFormat, size );
+    if( backend == NCB_NONE ) return false;
+
+    int ncid = -1;
+#ifdef MOAB_HAVE_MPI
+    if( mbnc_open_par( backend, comm, MPI_INFO_NULL, gridFile.c_str(), 0, &ncid ) != NC_NOERR ) return false;
+#else
+    if( mbnc_open( gridFile.c_str(), 0, &ncid ) != NC_NOERR ) return false;
+#endif
+
+    int did;
+    size_t gridSize = 0, gridCorners = 0;
+    int vids[4] = { -1, -1, -1, -1 };
+    const char* names[4] = { "grid_center_lon", "grid_center_lat", "grid_corner_lon", "grid_corner_lat" };
+    bool isScrip = mbnc_inq_dimid( ncid, "grid_size", &did ) == NC_NOERR &&
+                   mbnc_inq_dimlen( ncid, did, &gridSize ) == NC_NOERR &&
+                   mbnc_inq_dimid( ncid, "grid_corners", &did ) == NC_NOERR &&
+                   mbnc_inq_dimlen( ncid, did, &gridCorners ) == NC_NOERR && gridSize == nGlobal && gridCorners > 0;
+    for( int k = 0; k < 4 && isScrip; k++ )
+        isScrip = mbnc_inq_varid( ncid, names[k], &vids[k] ) == NC_NOERR;
+    if( !isScrip )
+    {
+        mbnc_close( ncid );
+        return false;
+    }
+
+    nCorners = (int)gridCorners;
+    dCenterLon.Allocate( count );
+    dCenterLat.Allocate( count );
+    dVertexLon.Allocate( count, nCorners );
+    dVertexLat.Allocate( count, nCorners );
+    double dummy  = 0.;  // every rank takes part in the collective reads, even with no rows
+    double* dst[4] = { count ? &dCenterLon[0] : &dummy, count ? &dCenterLat[0] : &dummy,
+                       count ? &dVertexLon[0][0] : &dummy, count ? &dVertexLat[0][0] : &dummy };
+    const size_t start2[2] = { start, 0 }, count2[2] = { count, gridCorners };
+    for( int k = 0; k < 4; k++ )
+    {
+        const bool corner = ( k >= 2 );
+        ERR_MBNC( mbnc_get_vara_double( ncid, vids[k], corner ? start2 : &start, corner ? count2 : &count, dst[k] ),
+                  names[k] );
+
+        // degrees unless the units say radians, as in TempestRemap
+        nc_type type;
+        size_t len    = 0;
+        bool radians = false;
+        if( mbnc_inq_att( ncid, vids[k], "units", &type, &len ) == NC_NOERR && type == NC_CHAR && len > 0 )
+        {
+            std::string units( len, '\0' );
+            if( mbnc_get_att_text( ncid, vids[k], "units", &units[0] ) == NC_NOERR )
+                radians = units.compare( 0, 6, "radian" ) == 0;
+        }
+        if( radians )
+        {
+            const size_t n = corner ? count * gridCorners : count;
+            for( size_t i = 0; i < n; i++ )
+                dst[k][i] *= 180.0 / M_PI;
+        }
+    }
+    mbnc_close( ncid );
+    return true;
+}
+
+// True if every corner computed from the mesh lies within roundoff of one of the corners the
+// grid file gives for the same row, i.e. the file rows line up with the map rows.
+static bool grid_corners_match( const DataArray2D< double >& meshLon, const DataArray2D< double >& meshLat,
+                                const DataArray2D< double >& fileLon, const DataArray2D< double >& fileLat, size_t n )
+{
+    const double tol2 = 1.e-20;  // squared chord, ~6e-9 degrees
+    const size_t nm = meshLon.GetColumns(), nf = fileLon.GetColumns();
+    for( size_t i = 0; i < n; i++ )
+        for( size_t j = 0; j < nm; j++ )
+        {
+            double p[3], q[3];
+            RLLtoXYZ_Deg( meshLon[i][j], meshLat[i][j], p[0], p[1], p[2] );
+            bool found = false;
+            for( size_t k = 0; k < nf && !found; k++ )
+            {
+                RLLtoXYZ_Deg( fileLon[i][k], fileLat[i][k], q[0], q[1], q[2] );
+                found = ( p[0] - q[0] ) * ( p[0] - q[0] ) + ( p[1] - q[1] ) * ( p[1] - q[1] ) +
+                            ( p[2] - q[2] ) * ( p[2] - q[2] ) <
+                        tol2;
+            }
+            if( !found ) return false;
+        }
+    return true;
+}
+
+}  // namespace moab
+
 int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,
                                                       DataArray1D< double >& vecFaceArea,
                                                       DataArray1D< double >& dCenterLon,
@@ -547,6 +659,65 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     int offbuf[3] = { 0, 0, 0 };
     int globuf[5] = { (int)nA, (int)nB, nS, nSourceNodesPerFace, nTargetNodesPerFace };
 #endif
+
+    // The centres and corners above are rebuilt from the mesh: centres are corner averages, and
+    // corners have been through xyz and vertex merging (which also folds the two pole corners of
+    // a lat-lon cell into one). When a side of an FV map comes from a SCRIP grid file, named in
+    // domain_a / domain_b, copy that file's values instead, as TempestRemap does. The file row is
+    // GLOBAL_ID - 1, the FV DoF, which is also the map row written here at offbuf.
+    for( int side = 0; side < 2; side++ )
+    {
+        if( ( side == 0 ? m_srcDiscType : m_destDiscType ) != DiscretizationType_FV ) continue;
+        std::map< std::string, std::string >::const_iterator fit = attrMap.find( side == 0 ? "domain_a" : "domain_b" );
+        if( fit == attrMap.end() || fit->second.empty() ) continue;
+
+        const unsigned n           = ( side == 0 ? nA : nB );
+        DataArray1D< double >& cLon = ( side == 0 ? dSourceCenterLon : dTargetCenterLon );
+        DataArray1D< double >& cLat = ( side == 0 ? dSourceCenterLat : dTargetCenterLat );
+        DataArray2D< double >& vLon = ( side == 0 ? dSourceVertexLon : dTargetVertexLon );
+        DataArray2D< double >& vLat = ( side == 0 ? dSourceVertexLat : dTargetVertexLat );
+
+        DataArray1D< double > fLon, fLat;
+        DataArray2D< double > fvLon, fvLat;
+        int nCorners = 0;
+        if( !read_scrip_grid_coordinates( fit->second,
+#ifdef MOAB_HAVE_MPI
+                                          m_pcomm->comm(),
+#endif
+                                          (int)rank, (int)size, (size_t)globuf[side], (size_t)offbuf[side], n, fLon,
+                                          fLat, fvLon, fvLat, nCorners ) )
+            continue;
+
+        int aligned = grid_corners_match( vLon, vLat, fvLon, fvLat, n ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        int localAligned = aligned;
+        MPI_Allreduce( &localAligned, &aligned, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+#endif
+        if( !aligned )
+        {
+            if( rank == 0 )
+                std::cout << "  [WriteParallelMap]: cells of " << fit->second
+                          << " do not line up with the map rows; writing coordinates computed from the mesh\n";
+            continue;
+        }
+
+        cLon.Allocate( n );
+        cLat.Allocate( n );
+        vLon.Allocate( n, nCorners );
+        vLat.Allocate( n, nCorners );
+        for( unsigned i = 0; i < n; i++ )
+        {
+            cLon[i] = fLon[i];
+            cLat[i] = fLat[i];
+            for( int j = 0; j < nCorners; j++ )
+            {
+                vLon[i][j] = fvLon[i][j];
+                vLat[i][j] = fvLat[i][j];
+            }
+        }
+        ( side == 0 ? nSourceNodesPerFace : nTargetNodesPerFace ) = nCorners;
+        globuf[3 + side]                                           = nCorners;
+    }
 
     std::vector< std::string > srcdimNames, tgtdimNames;
     std::vector< int > srcdimSizes, tgtdimSizes;

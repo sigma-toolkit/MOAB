@@ -154,12 +154,11 @@ by `|N|`.
   by different formulas (MOAB: one great-circle intersection per point, with canonically ordered
   edge endpoints; TempestRemap: successive clipping). The resulting weights differ at the 1e-15 to
   1e-11 level.
-- **Cell centers** (`xc_a`, `yc_a`, `xc_b`, `yc_b`). TempestRemap copies `grid_center_lat/lon`
-  from the SCRIP file; MOAB computes centroids from the cell geometry. They differ by up to 0.03°,
-  and for cells straddling the prime meridian one reports a longitude near 0 and the other near
-  360.
-- **Cell corners** (`xv_*`, `yv_*`). Corner order, padding and longitude range differ; the weights
-  do not depend on them.
+- **Cell centers and corners** (`xc_*`, `yc_*`, `xv_*`, `yv_*`). For an FV side read from a SCRIP
+  grid, both codes copy `grid_center_*` and `grid_corner_*` from the file (radians converted to
+  degrees), so these arrays are identical in the two maps. For other inputs (generated meshes,
+  `.h5m`, Exodus) they are computed from the mesh: centres as normalised corner averages, corners
+  from the mesh vertices, padded by repeating the last one. The weights do not depend on them.
 
 ## See also
 
