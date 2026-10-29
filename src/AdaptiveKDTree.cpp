@@ -1410,14 +1410,9 @@ ErrorCode AdaptiveKDTree::distance_search( const double from_point[3],
     std::vector< EntityHandle > children;
 
     // Get distance from input position to bounding box of tree
-    // (zero if inside box)
+    // (zero if inside box); a point outside the box can still be within distance of it
     BoundBox box;
     rval = get_bounding_box( box );
-    if( MB_SUCCESS == rval && !box.contains_point( from_point, iter_tol ) )
-    {
-        treeStats.nodesVisited++;
-        return MB_SUCCESS;
-    }
 
     // if bounding box is not available (e.g. not starting from true root)
     // just start with zero.  Less efficient, but will work.

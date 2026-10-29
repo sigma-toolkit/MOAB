@@ -29,6 +29,7 @@ void test_tree_readwrite();
 void test_tree_delete();
 void test_iterator_back();
 void test_point_search();
+void test_distance_search_outside_box();
 
 int main( int argc, char** argv )
 {
@@ -50,6 +51,7 @@ int main( int argc, char** argv )
     err += RUN_TEST( test_tree_delete );
     err += RUN_TEST( test_iterator_back );
     err += RUN_TEST( test_point_search );
+    err += RUN_TEST( test_distance_search_outside_box );
 
 #ifdef MOAB_HAVE_MPI
     fail = MPI_Finalize();
@@ -381,4 +383,38 @@ void test_point_search()
         if( MB_ENTITY_NOT_FOUND == rval ) break;CHECK_ERR( rval );
         rval = iter.back();CHECK_ERR( rval );
     }
+}
+
+// A query point outside the tree's bounding box must still find the leaves within the
+// requested distance; e.g. a target vertex near a small source mesh in Intx2Mesh.
+void test_distance_search_outside_box()
+{
+    Core mb;
+    AdaptiveKDTree tool( &mb );
+
+    const double coords[] = { 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0 };
+    Range verts;
+    ErrorCode rval = mb.create_vertices( coords, 3, verts );CHECK_ERR( rval );
+    std::vector< EntityHandle > conn( verts.begin(), verts.end() );
+    EntityHandle tri;
+    rval = mb.create_element( MBTRI, &conn[0], 3, tri );CHECK_ERR( rval );
+    Range tris;
+    tris.insert( tri );
+    EntityHandle root = 0;
+    rval = tool.build_tree( tris, &root );CHECK_ERR( rval );
+
+    // 0.5 from the box, inside the search radius
+    const double near_pt[] = { -0.5, 0.25, 0.0 };
+    std::vector< EntityHandle > leaves;
+    rval = tool.distance_search( near_pt, 1.0, leaves );CHECK_ERR( rval );
+    CHECK_EQUAL( (size_t)1, leaves.size() );
+    Range found;
+    rval = mb.get_entities_by_dimension( leaves[0], 2, found );CHECK_ERR( rval );
+    CHECK( found.contains( tris ) );
+
+    // 2 from the box, outside the search radius
+    const double far_pt[] = { -2.0, 0.25, 0.0 };
+    leaves.clear();
+    rval = tool.distance_search( far_pt, 1.0, leaves );CHECK_ERR( rval );
+    CHECK( leaves.empty() );
 }
