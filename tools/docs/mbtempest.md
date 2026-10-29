@@ -186,7 +186,7 @@ should take its area from the overlap rather than from geometry.
 
 - Mesh generation (modes 0–2): TempestRemap's Exodus-style NetCDF file. With a `--file` name ending in `.h5m`, that file is written to `<base>.g` and the mesh is also written as MOAB `.h5m`. There is no SCRIP grid writer here; use [`mbconvert`](mbconvert.md) for that.
 - Overlap meshes: TempestRemap NetCDF in `--file` (mode 3); MOAB `.h5m` in `--intx` (mode 5).
-- Weight maps: `.nc` (SCRIP); a name with any other extension is written in MOAB's HDF5 map format. For an FV side read from a SCRIP grid, the map's `xc`/`yc`/`xv`/`yv` are copied from that file, as in TempestRemap; otherwise they are computed from the mesh. Reload with [`compareMaps`](compareMaps.md) for diffing, or via `iMOAB_LoadMapFile` in the E3SM coupler.
+- Weight maps: `.nc` (SCRIP); a name with any other extension is written in MOAB's HDF5 map format. For an FV side read from a SCRIP grid, the map's `xc`/`yc`/`xv`/`yv` are copied from that file, as in TempestRemap. A SCRIP grid converted to `.h5m` (`mbconvert`, then `mbpart`) keeps its centres as the `GRID_CENTER_LON`/`GRID_CENTER_LAT` cell tags, so its `xc`/`yc` are the file's too, and its corners come from the mesh vertices within an ulp or two of the file's. For other meshes, centres are the normalised means of the corners. Reload with [`compareMaps`](compareMaps.md) for diffing, or via `iMOAB_LoadMapFile` in the E3SM coupler.
 
 ## Diagnostic dumps (environment variables)
 

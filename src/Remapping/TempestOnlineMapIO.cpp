@@ -646,6 +646,30 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 #endif
     }
 
+    // A mesh read from a SCRIP grid carries the grid's cell centres as tags, also after conversion
+    // to h5m and partitioning; write those rather than the corner means, so that the map's xc/yc
+    // do not depend on whether the grid was read from the SCRIP file or from a converted mesh.
+    // All ranks must have them, or the map would mix the two definitions.
+    for( int side = 0; side < 2; side++ )
+    {
+        if( ( side == 0 ? m_srcDiscType : m_destDiscType ) != DiscretizationType_FV ) continue;
+        DataArray1D< double >& cLon = ( side == 0 ? dSourceCenterLon : dTargetCenterLon );
+        DataArray1D< double >& cLat = ( side == 0 ? dSourceCenterLat : dTargetCenterLat );
+        std::vector< double > tLon, tLat;
+        MB_CHK_ERR( m_remapper->GetGridCenters( side == 0 ? Remapper::SourceMesh : Remapper::TargetMesh, tLon, tLat ) );
+        int have = ( cLon.GetRows() == 0 || tLon.size() == cLon.GetRows() ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        int localHave = have;
+        MPI_Allreduce( &localHave, &have, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+#endif
+        if( !have ) continue;
+        for( size_t i = 0; i < tLon.size(); i++ )
+        {
+            cLon[i] = tLon[i];
+            cLat[i] = tLat[i];
+        }
+    }
+
     // first move data if in parallel
 #if defined( MOAB_HAVE_MPI )
     int max_row_dof, max_col_dof;  // output; arrays will be re-distributed in chunks [maxdof/size]

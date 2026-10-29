@@ -2784,4 +2784,36 @@ ErrorCode TempestRemapper::GetIMasks( Remapper::IntersectionContext ctx, std::ve
     }
 }
 
+ErrorCode TempestRemapper::GetGridCenters( Remapper::IntersectionContext ctx, std::vector< double >& lon,
+                                           std::vector< double >& lat )
+{
+    lon.clear();
+    lat.clear();
+    if( ctx != Remapper::SourceMesh && ctx != Remapper::TargetMesh ) return MB_SUCCESS;
+    if( ctx == Remapper::SourceMesh ? point_cloud_source : point_cloud_target ) return MB_SUCCESS;
+
+    Tag tags[2];
+    if( m_interface->tag_get_handle( "GRID_CENTER_LON", 1, MB_TYPE_DOUBLE, tags[0] ) != MB_SUCCESS ||
+        m_interface->tag_get_handle( "GRID_CENTER_LAT", 1, MB_TYPE_DOUBLE, tags[1] ) != MB_SUCCESS )
+        return MB_SUCCESS;
+
+    // the same cell order as GetIMasks
+    OrderedEntities& ordered  = ( ctx == Remapper::SourceMesh ? m_source_ordered : m_target_ordered );
+    const Range& entities     = ( ctx == Remapper::SourceMesh ? m_source_entities : m_target_entities );
+    if( ordered.handles.empty() && entities.size() ) set_ordered_from_range( entities, ordered );
+    const size_t n = ordered.handles.size();
+    if( n == 0 ) return MB_SUCCESS;
+
+    lon.resize( n );
+    lat.resize( n );
+    // a dense tag without a default reports MB_TAG_NOT_FOUND for any cell that never got a value
+    if( m_interface->tag_get_data( tags[0], ordered.handles.data(), n, lon.data() ) != MB_SUCCESS ||
+        m_interface->tag_get_data( tags[1], ordered.handles.data(), n, lat.data() ) != MB_SUCCESS )
+    {
+        lon.clear();
+        lat.clear();
+    }
+    return MB_SUCCESS;
+}
+
 }  // namespace moab

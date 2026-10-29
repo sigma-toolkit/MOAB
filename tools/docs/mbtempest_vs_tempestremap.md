@@ -156,9 +156,11 @@ by `|N|`.
   1e-11 level.
 - **Cell centers and corners** (`xc_*`, `yc_*`, `xv_*`, `yv_*`). For an FV side read from a SCRIP
   grid, both codes copy `grid_center_*` and `grid_corner_*` from the file (radians converted to
-  degrees), so these arrays are identical in the two maps. For other inputs (generated meshes,
-  `.h5m`, Exodus) they are computed from the mesh: centres as normalised corner averages, corners
-  from the mesh vertices, padded by repeating the last one. The weights do not depend on them.
+  degrees), so these arrays are identical in the two maps. A SCRIP grid converted to `.h5m` keeps
+  its centres as cell tags, so `xc`/`yc` are again the file's. Otherwise centres are normalised
+  corner averages; corners always come from the mesh vertices (latitude as `atan2(z, hypot(x, y))`,
+  within an ulp or two of the input, where `asin(z)` loses up to ~25 ulp near the poles), padded by
+  repeating the last one. The weights do not depend on them.
 
 ## See also
 

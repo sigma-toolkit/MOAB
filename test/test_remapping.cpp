@@ -21,6 +21,8 @@
 #endif
 #endif
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include "moab/Core.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
@@ -57,6 +59,7 @@ void test_tempest_overlap_combinations();
 void test_tempest_to_moab_convert();
 void test_map_corner_padding();
 void test_map_coordinates_from_scrip();
+void test_map_coordinates_from_converted_scrip();
 void test_map_normalize();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
@@ -80,6 +83,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_tempest_to_moab_convert );
     REGISTER_TEST( test_map_corner_padding );
     REGISTER_TEST( test_map_coordinates_from_scrip );
+    REGISTER_TEST( test_map_coordinates_from_converted_scrip );
     REGISTER_TEST( test_map_normalize );
 #endif
 
@@ -340,18 +344,10 @@ void test_map_corner_padding()
     CHECK_EQUAL( 12, npentagons );
 }
 
-// When a side of an FV map comes from a SCRIP grid named in domain_a / domain_b, the map's
-// centres and corners are that file's, bit for bit, as in TempestRemap. The mesh-derived values
-// differ: centres are corner averages, corners have been through xyz, and the two pole corners of
-// each polar cell of this lat-lon grid are merged into one vertex.
-void test_map_coordinates_from_scrip()
+// FV order-1 map of a mesh file onto itself, written with WriteParallelMap.
+static void write_self_map( const std::string& meshFile, const std::map< std::string, std::string >& attrMap,
+                            const std::string& mapFile )
 {
-    int wrank = 0;
-#ifdef MOAB_HAVE_MPI
-    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
-#endif
-    const std::string grid = STRINGIFY( MESHDIR ) "/SCRIPgrid_2x2_nomask_c210211.nc";
-
     moab::Interface* mb = new( std::nothrow ) moab::Core;
     CHECK( NULL != mb );
 #ifdef MOAB_HAVE_MPI
@@ -364,8 +360,8 @@ void test_map_coordinates_from_scrip()
     remapper->constructEdgeMap = false;
     moab::ErrorCode rval       = remapper->initialize();CHECK_ERR( rval );
     std::vector< int > metadata;
-    rval = remapper->LoadNativeMesh( grid, remapper->GetMeshSet( moab::Remapper::SourceMesh ), metadata );CHECK_ERR( rval );
-    rval = remapper->LoadNativeMesh( grid, remapper->GetMeshSet( moab::Remapper::TargetMesh ), metadata );CHECK_ERR( rval );
+    rval = remapper->LoadNativeMesh( meshFile, remapper->GetMeshSet( moab::Remapper::SourceMesh ), metadata );CHECK_ERR( rval );
+    rval = remapper->LoadNativeMesh( meshFile, remapper->GetMeshSet( moab::Remapper::TargetMesh ), metadata );CHECK_ERR( rval );
     moab::IntxAreaUtils areaAdaptor;
     for( int ctx = 0; ctx < 2; ctx++ )
     {
@@ -384,18 +380,50 @@ void test_map_coordinates_from_scrip()
     mapOptions.nPout    = 1;
     mapOptions.fNoCheck = true;
     rval                = onlinemap->GenerateRemappingWeights( "fv", "fv", mapOptions );CHECK_ERR( rval );
-    std::stringstream fname;
-    fname << "scrip_coords_map_" << wrank << ".nc";
-    std::map< std::string, std::string > attrMap;
-    attrMap["domain_a"] = grid;
-    attrMap["domain_b"] = grid;
-    rval                = onlinemap->WriteParallelMap( fname.str(), attrMap );CHECK_ERR( rval );
+    rval = onlinemap->WriteParallelMap( mapFile, attrMap );CHECK_ERR( rval );
     delete onlinemap;
     delete remapper;
 #ifdef MOAB_HAVE_MPI
     delete pcomm;
 #endif
     delete mb;
+}
+
+// Read a whole variable of an open NetCDF file.
+static std::vector< double > read_nc_var( int ncid, const char* name )
+{
+    int vid, nd, dims[2];
+    size_t n = 1, len;
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, name, &vid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varndims( ncid, vid, &nd ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_vardimid( ncid, vid, dims ) );
+    for( int d = 0; d < nd; d++ )
+    {
+        nc_inq_dimlen( ncid, dims[d], &len );
+        n *= len;
+    }
+    std::vector< double > v( n );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, vid, v.data() ) );
+    return v;
+}
+
+// When a side of an FV map comes from a SCRIP grid named in domain_a / domain_b, the map's
+// centres and corners are that file's, bit for bit, as in TempestRemap. The mesh-derived values
+// differ: centres are corner averages, corners have been through xyz, and the two pole corners of
+// each polar cell of this lat-lon grid are merged into one vertex.
+void test_map_coordinates_from_scrip()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    const std::string grid = STRINGIFY( MESHDIR ) "/SCRIPgrid_2x2_nomask_c210211.nc";
+    std::stringstream fname;
+    fname << "scrip_coords_map_" << wrank << ".nc";
+    std::map< std::string, std::string > attrMap;
+    attrMap["domain_a"] = grid;
+    attrMap["domain_b"] = grid;
+    write_self_map( grid, attrMap, fname.str() );
 
     int gid, mid;
     CHECK_EQUAL( NC_NOERR, nc_open( grid.c_str(), NC_NOWRITE, &gid ) );
@@ -436,6 +464,71 @@ void test_map_coordinates_from_scrip()
     nc_close( gid );
     nc_close( mid );
     remove( fname.str().c_str() );
+}
+
+// A SCRIP grid converted to h5m (as mbconvert does) carries the grid's centres as tags, so a map
+// computed from the h5m, with no grid file named, has the file's centres bit for bit. Its corners
+// come from the mesh vertices, within 2 ulp of the file's latitudes on this grid (latitude from
+// asin(z) was off by 4 here, and by up to 25 next to the poles of a 0.25 degree grid).
+void test_map_coordinates_from_converted_scrip()
+{
+#ifdef MOAB_HAVE_HDF5
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    const std::string grid = STRINGIFY( MESHDIR ) "/SCRIPgrid_2x2_nomask_c210211.nc";
+    std::stringstream h5m, fname;
+    h5m << "scrip_converted_" << wrank << ".h5m";
+    fname << "scrip_converted_map_" << wrank << ".nc";
+    {
+        moab::Core mb;
+        moab::ErrorCode rval = mb.load_file( grid.c_str() );CHECK_ERR( rval );
+        rval = mb.write_file( h5m.str().c_str() );CHECK_ERR( rval );
+    }
+    write_self_map( h5m.str(), std::map< std::string, std::string >(), fname.str() );
+
+    int gid, mid;
+    CHECK_EQUAL( NC_NOERR, nc_open( grid.c_str(), NC_NOWRITE, &gid ) );
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &mid ) );
+    const std::vector< double > cLon = read_nc_var( gid, "grid_center_lon" ), cLat = read_nc_var( gid, "grid_center_lat" );
+    const std::vector< double > vLat = read_nc_var( gid, "grid_corner_lat" );
+    for( int side = 0; side < 2; side++ )
+    {
+        const std::vector< double > xc = read_nc_var( mid, side ? "xc_b" : "xc_a" );
+        const std::vector< double > yc = read_nc_var( mid, side ? "yc_b" : "yc_a" );
+        const std::vector< double > yv = read_nc_var( mid, side ? "yv_b" : "yv_a" );
+        CHECK_EQUAL( cLon.size(), xc.size() );
+        CHECK_EQUAL( vLat.size(), yv.size() );
+        size_t ndiff = 0;
+        for( size_t i = 0; i < xc.size(); i++ )
+            if( xc[i] != cLon[i] || yc[i] != cLat[i] ) ndiff++;
+        std::cout << "  centres side " << side << ": " << ndiff << " of " << xc.size() << " differ from the file\n";
+        CHECK_EQUAL( (size_t)0, ndiff );
+
+        // corner latitudes, in cells away from the poles (the polar cells are triangles in the mesh,
+        // so their corner lists are not comparable entry by entry)
+        const size_t nc = vLat.size() / cLat.size();
+        double worst    = 0.0;
+        for( size_t i = 0; i < cLat.size(); i++ )
+        {
+            bool polar = false;
+            for( size_t j = 0; j < nc; j++ )
+                polar = polar || fabs( vLat[i * nc + j] ) == 90.0;
+            for( size_t j = 0; j < nc && !polar; j++ )
+            {
+                const double f = vLat[i * nc + j], ulp = std::nextafter( fabs( f ), HUGE_VAL ) - fabs( f );
+                worst = std::max( worst, fabs( yv[i * nc + j] - f ) / ulp );
+            }
+        }
+        std::cout << "  corner latitudes side " << side << ": within " << worst << " ulp of the file\n";
+        CHECK( worst <= 3.0 );
+    }
+    nc_close( gid );
+    nc_close( mid );
+    remove( fname.str().c_str() );
+    remove( h5m.str().c_str() );
+#endif
 }
 
 // The "normalize" method scales every row of the finished map to sum to one, as TempestRemap's

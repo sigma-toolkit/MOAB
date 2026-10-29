@@ -553,6 +553,20 @@ class TempestRemapper : public Remapper
      */
     ErrorCode GetIMasks( Remapper::IntersectionContext ctx, std::vector< int >& masks );
 
+    /**
+     * @brief Get the cell centres a SCRIP grid gave for the cells of a mesh, if it carries them
+     *
+     * The SCRIP reader keeps grid_center_lon/lat as the GRID_CENTER_LON / GRID_CENTER_LAT cell
+     * tags (degrees), and they survive conversion to h5m and partitioning.
+     *
+     * @param ctx Intersection context (source or target)
+     * @param lon,lat Centres in degrees, one per cell in the order of the masks; left empty if
+     *        the mesh is a point cloud or any of its cells has no centre tag
+     * @return ErrorCode indicating the status of the get operation
+     */
+    ErrorCode GetGridCenters( Remapper::IntersectionContext ctx, std::vector< double >& lon,
+                              std::vector< double >& lat );
+
   public:  // public members
     /**
      * @brief Flag indicating whether the workflow is in offline mode.
