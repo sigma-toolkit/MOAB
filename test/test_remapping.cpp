@@ -37,6 +37,10 @@
 #include "Internals.hpp"
 #include "TestRunner.hpp"
 
+#ifdef MOAB_HAVE_NETCDF
+#include <netcdf.h>
+#endif
+
 using namespace moab;
 
 static const double radius               = 1.0;
@@ -51,6 +55,7 @@ void test_tempest_ico_create();
 void test_tempest_mpas_create();
 void test_tempest_overlap_combinations();
 void test_tempest_to_moab_convert();
+void test_map_corner_padding();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
 void test_pnetcdf_parallel_read();
@@ -71,6 +76,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_tempest_mpas_create );
     REGISTER_TEST( test_tempest_overlap_combinations );
     REGISTER_TEST( test_tempest_to_moab_convert );
+    REGISTER_TEST( test_map_corner_padding );
 #endif
 
     // Full SCRIP map I/O round-trip via PnetCDF (no NetCDF required): generate meshes
@@ -250,6 +256,84 @@ void test_tempest_to_moab_convert()
     delete pcomm;
 #endif
     delete mbCore;
+}
+
+// Corner slots past a cell's own vertices must repeat its last vertex (SCRIP convention), not
+// hold 0, which is the real point (lon 0, lat 0). The ICOD5 target mixes pentagons and hexagons.
+void test_map_corner_padding()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    Mesh* srcMesh = new Mesh();
+    Mesh* tgtMesh = new Mesh();
+    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "NetCDF4" ) );
+    CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "NetCDF4" ) );
+
+    moab::Interface* mb = new( std::nothrow ) moab::Core;
+    CHECK( NULL != mb );
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->meshValidate     = true;
+    remapper->constructEdgeMap = false;
+    moab::ErrorCode rval       = remapper->initialize();CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::SourceMesh, srcMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::SourceMesh );CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::TargetMesh, tgtMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::TargetMesh );CHECK_ERR( rval );
+    rval = remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 );CHECK_ERR( rval );
+    rval = remapper->ComputeOverlapMesh( true, false );CHECK_ERR( rval );
+
+    moab::TempestOnlineMap* onlinemap = new moab::TempestOnlineMap( remapper );
+    GenerateOfflineMapAlgorithmOptions mapOptions;
+    mapOptions.nPin     = 1;
+    mapOptions.nPout    = 1;
+    mapOptions.fNoCheck = true;
+    rval                = onlinemap->GenerateRemappingWeights( "fv", "fv", mapOptions );CHECK_ERR( rval );
+    std::stringstream fname;
+    fname << "corner_padding_map_" << wrank << ".nc";
+    std::map< std::string, std::string > attrMap;
+    rval = onlinemap->WriteParallelMap( fname.str(), attrMap );CHECK_ERR( rval );
+    delete onlinemap;
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+
+    int ncid, dimid, varx, vary;
+    size_t nb, nvb;
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &ncid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "n_b", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &nb ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "nv_b", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &nvb ) );
+    CHECK_EQUAL( (size_t)6, nvb );
+    std::vector< double > xv( nb * nvb ), yv( nb * nvb );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "xv_b", &varx ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "yv_b", &vary ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, varx, xv.data() ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, vary, yv.data() ) );
+    nc_close( ncid );
+    remove( fname.str().c_str() );
+
+    // a pentagon has its fifth corner repeated in the sixth slot; the 12 pentagons of the
+    // icosahedral dual are the only cells with a repeat, and no slot is (0, 0)
+    int npentagons = 0;
+    for( size_t i = 0; i < nb; i++ )
+    {
+        const double* x = &xv[i * nvb];
+        const double* y = &yv[i * nvb];
+        for( size_t k = 0; k < nvb; k++ )
+            CHECK( !( x[k] == 0.0 && y[k] == 0.0 ) );
+        if( x[5] == x[4] && y[5] == y[4] ) npentagons++;
+    }
+    CHECK_EQUAL( 12, npentagons );
 }
 
 #endif  // MOAB_HAVE_NETCDF

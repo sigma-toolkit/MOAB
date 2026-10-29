@@ -98,6 +98,26 @@ void moab::TempestOnlineMap::serializeSparseMatrix( const SparseMatrixType& mat,
 
 #endif
 
+// InitializeCoordinatesFromMeshFV leaves the corner slots past a face's own vertices at 0, which
+// is a real point (lon 0, lat 0). Pad them by repeating the last vertex, as SCRIP files do. On
+// lat-lon grids TempestRemap already sets the fourth corner of a polar triangle; leave it.
+static void pad_vertex_coordinates( const Mesh& mesh, DataArray2D< double >& dVertexLon,
+                                    DataArray2D< double >& dVertexLat, bool fLatLon )
+{
+    const size_t nCols = dVertexLon.GetColumns();
+    for( size_t i = 0; i < mesh.faces.size(); i++ )
+    {
+        const size_t nNodes = mesh.faces[i].edges.size();
+        if( nNodes == 0 || nNodes >= nCols ) continue;
+        const size_t first = ( fLatLon && nNodes == 3 ) ? 4 : nNodes;
+        for( size_t j = first; j < nCols; j++ )
+        {
+            dVertexLon[i][j] = dVertexLon[i][nNodes - 1];
+            dVertexLat[i][j] = dVertexLat[i][nNodes - 1];
+        }
+    }
+}
+
 int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,
                                                       DataArray1D< double >& vecFaceArea,
                                                       DataArray1D< double >& dCenterLon,
@@ -361,6 +381,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             *m_meshInput, dSourceCenterLon, dSourceCenterLat, dSourceVertexLon, dSourceVertexLat,
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_source_edges );
+        pad_vertex_coordinates( *m_meshInput, dSourceVertexLon, dSourceVertexLat,
+                                this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
 
         vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
@@ -396,6 +418,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             *m_meshOutput, dTargetCenterLon, dTargetCenterLat, dTargetVertexLon, dTargetVertexLat,
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_target_edges );
+        pad_vertex_coordinates( *m_meshOutput, dTargetVertexLon, dTargetVertexLat,
+                                this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
 
         vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
