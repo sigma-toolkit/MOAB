@@ -118,6 +118,34 @@ static void pad_vertex_coordinates( const Mesh& mesh, DataArray2D< double >& dVe
     }
 }
 
+// InitializeCoordinatesFromMeshFV converts with XYZtoRLL, which takes the latitude as asin(z).
+// Near a pole that loses up to ~30 ulp (the error is ulp(z) / cos(lat)), although x and y still
+// hold the digits. Recompute the latitudes of the corners, and of the centres (normalised corner
+// means, unless the grid is lat-lon), as atan2(z, hypot(x, y)), which is accurate to an ulp or two
+// everywhere and needs no normalisation. Points TempestRemap put exactly at a pole are kept.
+static void accurate_latitudes( const Mesh& mesh, DataArray1D< double >& dCenterLat, DataArray2D< double >& dVertexLat,
+                                bool fLatLon )
+{
+    const size_t nCols = dVertexLat.GetColumns();
+    for( size_t i = 0; i < mesh.faces.size(); i++ )
+    {
+        const Face& face    = mesh.faces[i];
+        const size_t nNodes = face.edges.size();
+        double sum[3]       = { 0.0, 0.0, 0.0 };
+        for( size_t j = 0; j < nNodes; j++ )
+        {
+            const Node& node = mesh.nodes[face[j]];
+            sum[0] += node.x;
+            sum[1] += node.y;
+            sum[2] += node.z;
+            if( j < nCols && fabs( dVertexLat[i][j] ) < 90.0 )
+                dVertexLat[i][j] = atan2( node.z, hypot( node.x, node.y ) ) * 180.0 / M_PI;
+        }
+        if( !fLatLon && nNodes > 0 && fabs( dCenterLat[i] ) < 90.0 )
+            dCenterLat[i] = atan2( sum[2], hypot( sum[0], sum[1] ) ) * 180.0 / M_PI;
+    }
+}
+
 namespace moab
 {
 
@@ -493,6 +521,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             *m_meshInput, dSourceCenterLon, dSourceCenterLat, dSourceVertexLon, dSourceVertexLat,
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_source_edges );
+        accurate_latitudes( *m_meshInput, dSourceCenterLat, dSourceVertexLat,
+                            this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
         pad_vertex_coordinates( *m_meshInput, dSourceVertexLon, dSourceVertexLat,
                                 this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
 
@@ -530,6 +560,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             *m_meshOutput, dTargetCenterLon, dTargetCenterLat, dTargetVertexLon, dTargetVertexLat,
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_target_edges );
+        accurate_latitudes( *m_meshOutput, dTargetCenterLat, dTargetVertexLat,
+                            this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
         pad_vertex_coordinates( *m_meshOutput, dTargetVertexLon, dTargetVertexLat,
                                 this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
 
@@ -1117,6 +1149,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             *m_meshInput, dSourceCenterLon, dSourceCenterLat, dSourceVertexLon, dSourceVertexLat,
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ) /* fLatLon = false */,
             m_remapper->max_source_edges );
+        accurate_latitudes( *m_meshInput, dSourceCenterLat, dSourceVertexLat,
+                            this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
 
         vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
@@ -1152,6 +1186,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             *m_meshOutput, dTargetCenterLon, dTargetCenterLat, dTargetVertexLon, dTargetVertexLat,
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ) /* fLatLon = false */,
             m_remapper->max_target_edges );
+        accurate_latitudes( *m_meshOutput, dTargetCenterLat, dTargetVertexLat,
+                            this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
 
         vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
