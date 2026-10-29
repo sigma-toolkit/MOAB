@@ -136,6 +136,12 @@ class TempestOnlineMap : public OfflineMap
                                       const std::map< std::string, std::string >& attrMap );
 
     ///	<summary>
+    ///		Scale every row of the map to sum to one (the "normalize" method), summing each row
+    ///		in ascending global column order so the result does not depend on the decomposition.
+    ///	</summary>
+    void NormalizeRows();
+
+    ///	<summary>
     ///		Determine if the map is first-order accurate.
     ///	</summary>
     virtual int IsConsistent( double dTolerance );

@@ -72,6 +72,8 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <algorithm>
+#include <set>
 #include <sstream>
 #include <cassert>
 
@@ -961,12 +963,32 @@ class ToolContext
         this->mapOptions.fTargetConcave = false;
         this->mapOptions.strMethod.clear();
 
-        // Configure finite volume method if specified
-        if( this->fvMethod != "none" )
+        // --fvmethod takes ';'-separated tokens: at most one FV->FV algorithm, all of them
+        // non-conservative, and "normalize", which scales the rows of any map to sum to one.
+        std::string fvAlgorithm = "none";
         {
-            this->mapOptions.strMethod       = this->fvMethod + ";";
-            this->mapOptions.fNoConservation = true;
+            const std::set< std::string > algorithms = { "invdist", "delaunay", "bilin", "intbilin", "intbilingb" };
+            std::stringstream tokens( this->fvMethod );
+            std::string token;
+            while( std::getline( tokens, token, ';' ) )
+            {
+                token.erase( std::remove_if( token.begin(), token.end(), ::isspace ), token.end() );
+                if( token.empty() || token == "none" ) continue;
+                if( algorithms.count( token ) )
+                {
+                    if( fvAlgorithm != "none" && fvAlgorithm != token )
+                        throw std::runtime_error( "--fvmethod: give at most one of invdist, delaunay, bilin, "
+                                                  "intbilin, intbilingb" );
+                    fvAlgorithm = token;
+                }
+                else if( token != "normalize" )
+                    throw std::runtime_error( "--fvmethod: unknown method '" + token +
+                                              "' (invdist, delaunay, bilin, intbilin, intbilingb, normalize)" );
+                this->mapOptions.strMethod += token + ";";
+            }
+            if( fvAlgorithm != "none" ) this->mapOptions.fNoConservation = true;
         }
+
 
         // Configure monotonicity with validation
         this->ensureMonotonicity = std::max( 0, std::min( 3, this->ensureMonotonicity ) );  // Clamp to 0-3
@@ -1024,9 +1046,9 @@ class ToolContext
         // inverse-distance weights are normalised over a short stencil -- visible as entries
         // going missing as the rank count rises (88528 serial, 88464 at np2, 88364 at np4).
         // Ghost layers are what the kernel needs; the intersection mesh it still uses.
-        const bool needsDualMesh = ( this->fvMethod == "delaunay" || this->fvMethod == "bilin" ||
-                                     this->fvMethod == "intbilin" || this->fvMethod == "intbilingb" );
-        const bool needsGhostLayers = ( needsDualMesh || this->fvMethod == "invdist" );
+        const bool needsDualMesh = ( fvAlgorithm == "delaunay" || fvAlgorithm == "bilin" ||
+                                     fvAlgorithm == "intbilin" || fvAlgorithm == "intbilingb" );
+        const bool needsGhostLayers = ( needsDualMesh || fvAlgorithm == "invdist" );
 
         if( needsGhostLayers )
         {
@@ -1034,7 +1056,7 @@ class ToolContext
             // Only "bilin" and "delaunay" work purely off the coverage mesh.
             // The integrated variants quadrature over the overlap polygons
             // (they take meshOverlap), so the intersection is still required.
-            if( this->fvMethod == "delaunay" || this->fvMethod == "bilin" )
+            if( fvAlgorithm == "delaunay" || fvAlgorithm == "bilin" )
             {
                 this->skip_intersection = true;
                 // Both run native kernels that compute the global answer from the local
@@ -1045,7 +1067,7 @@ class ToolContext
                 // and two is margin; a Delaunay circumcircle can reach about two cells out, so
                 // delaunay takes three. An insufficient halo is an error, never a wrong weight.
                 // --ghost -2 still gives every rank the whole source mesh.
-                this->nlayers = ( this->fvMethod == "bilin" ) ? 2 : 3;
+                this->nlayers = ( fvAlgorithm == "bilin" ) ? 2 : 3;
             }
         }
         else if( this->disc_methods[0] == "cgll" || this->disc_methods[0] == "dgll" )

@@ -57,6 +57,7 @@ void test_tempest_overlap_combinations();
 void test_tempest_to_moab_convert();
 void test_map_corner_padding();
 void test_map_coordinates_from_scrip();
+void test_map_normalize();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
 void test_pnetcdf_parallel_read();
@@ -79,6 +80,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_tempest_to_moab_convert );
     REGISTER_TEST( test_map_corner_padding );
     REGISTER_TEST( test_map_coordinates_from_scrip );
+    REGISTER_TEST( test_map_normalize );
 #endif
 
     // Full SCRIP map I/O round-trip via PnetCDF (no NetCDF required): generate meshes
@@ -434,6 +436,77 @@ void test_map_coordinates_from_scrip()
     nc_close( gid );
     nc_close( mid );
     remove( fname.str().c_str() );
+}
+
+// The "normalize" method scales every row of the finished map to sum to one, as TempestRemap's
+// GenerateOfflineMap does; it used to be rejected as an invalid method.
+void test_map_normalize()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    Mesh* srcMesh = new Mesh();
+    Mesh* tgtMesh = new Mesh();
+    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "NetCDF4" ) );
+    CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "NetCDF4" ) );
+
+    moab::Interface* mb = new( std::nothrow ) moab::Core;
+    CHECK( NULL != mb );
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->meshValidate     = true;
+    remapper->constructEdgeMap = false;
+    moab::ErrorCode rval       = remapper->initialize();CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::SourceMesh, srcMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::SourceMesh );CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::TargetMesh, tgtMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::TargetMesh );CHECK_ERR( rval );
+    rval = remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 );CHECK_ERR( rval );
+    rval = remapper->ComputeOverlapMesh( true, false );CHECK_ERR( rval );
+
+    moab::TempestOnlineMap* onlinemap = new moab::TempestOnlineMap( remapper );
+    GenerateOfflineMapAlgorithmOptions mapOptions;
+    mapOptions.nPin      = 1;
+    mapOptions.nPout     = 1;
+    mapOptions.fNoCheck  = true;
+    mapOptions.strMethod = "normalize;";
+    rval                 = onlinemap->GenerateRemappingWeights( "fv", "fv", mapOptions );CHECK_ERR( rval );
+    std::stringstream fname;
+    fname << "normalize_map_" << wrank << ".nc";
+    std::map< std::string, std::string > attrMap;
+    rval = onlinemap->WriteParallelMap( fname.str(), attrMap );CHECK_ERR( rval );
+    delete onlinemap;
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+
+    int ncid, dimid, vrow, vs;
+    size_t ns, nb;
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &ncid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "n_s", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &ns ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "n_b", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &nb ) );
+    std::vector< int > row( ns );
+    std::vector< double > S( ns ), rowSum( nb, 0.0 );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "row", &vrow ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "S", &vs ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_int( ncid, vrow, row.data() ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, vs, S.data() ) );
+    nc_close( ncid );
+    remove( fname.str().c_str() );
+
+    for( size_t i = 0; i < ns; i++ )
+        rowSum[row[i] - 1] += S[i];
+    for( size_t i = 0; i < nb; i++ )
+        CHECK_REAL_EQUAL( 1.0, rowSum[i], 4.0e-16 );
 }
 
 #endif  // MOAB_HAVE_NETCDF
