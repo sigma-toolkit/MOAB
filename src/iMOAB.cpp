@@ -330,6 +330,20 @@ ErrCode iMOAB_Finalize()
     // Delete MOAB instance only when last user finalizes
     if( 0 == context.refCountMB )
     {
+        // Defensive sweep: if the caller forgot to deregister some apps, do it here so
+        // their pgraph/tempestData/pcomm/ParCommGraph allocations get freed instead of
+        // leaking. Collect pids first because iMOAB_DeregisterApplication erases entries
+        // from context.appDatas mid-iteration.
+        std::vector< int > leftover_pids;
+        leftover_pids.reserve( context.appDatas.size() );
+        for( auto it = context.appDatas.begin(); it != context.appDatas.end(); ++it )
+            leftover_pids.push_back( it->first );
+        for( size_t k = 0; k < leftover_pids.size(); ++k )
+        {
+            int pid = leftover_pids[k];
+            iMOAB_DeregisterApplication( &pid );
+        }
+
         delete context.MBI;
     }
 
@@ -603,7 +617,14 @@ ErrCode iMOAB_DeregisterApplication( iMOAB_AppID pid )
 
 #ifdef MOAB_HAVE_TEMPESTREMAP
     if( data.tempestData.remapper ) delete data.tempestData.remapper;
-    if( data.tempestData.weightMaps.size() ) data.tempestData.weightMaps.clear();
+    // Delete each TempestOnlineMap object before clearing the map (clear only erases
+    // the pointer slots, not the pointed-to objects). Without this, every map's
+    // rowMap/colMap/m_weightMatrix/SparseMatrix internals leak.
+    for( auto& kv : data.tempestData.weightMaps )
+    {
+        delete kv.second;
+    }
+    data.tempestData.weightMaps.clear();
 #endif
 
 #ifdef MOAB_HAVE_MPI
@@ -3857,7 +3878,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Create communication graph for component 1 -> component 2
         appData& data = context.appDatas[*pid1];
         auto mt       = data.pgraph.find( *comp2 );
-        if( mt != data.pgraph.end() )  // Remove (and free) the existing graph if present
+        if( mt != data.pgraph.end() )  // free the prior ParCommGraph before dropping the map entry
         {
             delete mt->second;
             data.pgraph.erase( mt );
@@ -3871,7 +3892,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Create reverse communication graph for component 2 -> component 1
         appData& data = context.appDatas[*pid2];
         auto mt       = data.pgraph.find( *comp1 );
-        if( mt != data.pgraph.end() )  // Remove (and free) the existing graph if present
+        if( mt != data.pgraph.end() )  // free the prior ParCommGraph before dropping the map entry
         {
             delete mt->second;
             data.pgraph.erase( mt );
