@@ -91,15 +91,6 @@ int edge_column_index( const EdgeDofTopology& topology, int edge_global_id )
     return -1;
 }
 
-#ifdef MOAB_HAVE_EIGEN3
-struct SphericalQuad
-{
-    EntityHandle set;
-    EntityHandle cell;
-    EntityHandle vertices[4];
-    Range edges;
-};
-
 CartVect sphere_point( double x, double y )
 {
     CartVect point( 1.0, -y, x );
@@ -116,6 +107,15 @@ CartVect arc_point( const CartVect& a, const CartVect& b, double t )
     p.normalize();
     return p;
 }
+
+#ifdef MOAB_HAVE_EIGEN3
+struct SphericalQuad
+{
+    EntityHandle set;
+    EntityHandle cell;
+    EntityHandle vertices[4];
+    Range edges;
+};
 
 ErrorCode make_spherical_quad( Interface* mb,
                                const double xy[8],
