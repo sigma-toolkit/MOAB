@@ -26,6 +26,15 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONFIG_DIR="$HERE/configs"
 
+# Portable defaults for direct (non-ctest) invocation. The CMake and autotools
+# drivers export both variables; when run by hand from a source checkout, the
+# mesh files are three levels up and an in-source build is assumed unless
+# MOAB_BUILD is set.
+MOAB_TOP=$(cd "$HERE/../../.." && pwd)
+: "${MOAB_MESH_DIR:=$MOAB_TOP/MeshFiles}"
+: "${MOAB_BUILD:=$MOAB_TOP}"
+export MOAB_MESH_DIR MOAB_BUILD
+
 usage() { sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//' >&2; }
 list_configs() {
     log_dir=$(ls "$CONFIG_DIR"/*.cfg 2>/dev/null)

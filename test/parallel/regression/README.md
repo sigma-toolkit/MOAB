@@ -32,7 +32,7 @@ regression/
 ## Quick start
 
 ```bash
-cd /nfs/gce/projects/sigma/vijaysm/moab/test/parallel/regression
+cd /path/to/moab/test/parallel/regression
 
 # List available configs
 ./imoab_test_runner.sh --list
@@ -47,7 +47,7 @@ cd /nfs/gce/projects/sigma/vijaysm/moab/test/parallel/regression
     --ranks "1 2 4 8 16"
 
 # Coupler tolerance regression (requires mbcmpfiles)
-export MBCMPFILES=/nfs/gce/projects/sigma/vijaysm/moab/build/e3sm-gnu/tools/mbcmpfiles
+export MBCMPFILES=/path/to/moab-build/tools/mbcmpfiles
 ./imoab_test_runner.sh coupler --tol 1e-10
 ```
 
@@ -160,8 +160,8 @@ ordering), so the harness only enforces tolerance, not byte equality.
 
 | Var | Default | Purpose |
 |---|---|---|
-| `MOAB_BUILD` | `/nfs/gce/projects/sigma/vijaysm/moab/build/e3sm-gnu` | Configs use this to locate `EXE` |
-| `MOAB_MESH_DIR` | `/nfs/gce/projects/sigma/vijaysm/moab/MeshFiles` | Configs use this for `DEFAULT_SRC`/`DEFAULT_TGT` |
+| `MOAB_BUILD` | the source tree (in-source build assumed) | Build directory; configs use this to locate `EXE`. Set by the CMake and autotools drivers |
+| `MOAB_MESH_DIR` | `<source tree>/MeshFiles` | Configs use this for `DEFAULT_SRC`/`DEFAULT_TGT` |
 | `MPIRUN` | `mpirun` | Launcher to use |
 | `MBCMPFILES` | (unset) | Path to `mbcmpfiles` (`tol` mode and BfB Phase E require this) |
 | `TOLERANCE` | `1e-9` | Default L2-norm tolerance for `tol` mode |

@@ -299,9 +299,9 @@ curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-boot
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
-# Pin to a release branch
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/release-v5.6.0/install/install-bootstrap.sh \
-    | bash -s -- --bootstrap-branch=release-v5.6.0 \
+# Pin to a release tag (the install/ scripts first shipped in 5.7.0)
+curl -fsSL https://bitbucket.org/fathomteam/moab/raw/5.7.0/install/install-bootstrap.sh \
+    | bash -s -- --bootstrap-branch=5.7.0 \
                  --machine=auto
 
 # Use a fork (note: --bootstrap-repo AND --bootstrap-branch must agree

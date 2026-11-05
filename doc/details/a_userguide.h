@@ -405,7 +405,7 @@ This section describes how to build applications that use MOAB, including compil
 
 MOAB applications require the following for compilation:
 
-- **C++ Compiler**: MOAB requires a C++11 (or later) compatible compiler
+- **C++ Compiler**: MOAB requires a C++14 (or later) compatible compiler
 - **CMake**: MOAB uses CMake as its build system
 - **Dependencies**: Various optional dependencies depending on features used
 - **Platform Support**: Linux, macOS, and various HPC platforms
@@ -415,7 +415,7 @@ MOAB applications require the following for compilation:
 The recommended way to build MOAB applications is using CMake:
 
 \code
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.20)
 project(my_moab_app)
 
 # Find MOAB

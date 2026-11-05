@@ -29,7 +29,7 @@ def test_cmake_build(tmp_path):
 
     # Create a minimal CMakeLists.txt file in the temporary directory.
     cmake_content = """
-    cmake_minimum_required(VERSION 3.15)
+    cmake_minimum_required(VERSION 3.20)
     project(TestMOAB)
     find_package(MOAB REQUIRED)
     include_directories(${MOAB_INCLUDE_DIRS})
