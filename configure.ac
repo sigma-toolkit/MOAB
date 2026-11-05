@@ -1,7 +1,7 @@
 ################################################################################
 #                           Standard Stuff
 ################################################################################
-AC_INIT([MOAB],[5.6.0],[moab-dev@mcs.anl.gov],[moab],[http://sigma.mcs.anl.gov])
+AC_INIT([MOAB],[5.7.0],[moab-dev@mcs.anl.gov],[moab],[http://sigma.mcs.anl.gov])
 AC_CONFIG_SRCDIR([moab.make.in])
 AC_CONFIG_SRCDIR([config/MOABConfig.cmake.in])
 AC_CONFIG_SRCDIR([examples/makefile.config.in])
@@ -118,7 +118,7 @@ AM_CONDITIONAL([HAVE_ZCAT],[test "x" = "x$ZCAT"])
 AX_PTHREAD
 
 # Check how to add std=c++14 flag enabled
-# VSM: This is a hard requirement from 5.6.1+
+# VSM: C++14 is a hard requirement from 5.7.0+ (C++11 was required from 5.2.1 to 5.6.0)
 AX_CXX_COMPILE_STDCXX([14],noext,[mandatory])
 
 FATHOM_TEMPLATE_SPECIALIZATION
