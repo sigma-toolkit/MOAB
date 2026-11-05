@@ -222,9 +222,10 @@ spack install moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +par
 
 ## Configuration and Build from Source
 
-- Currently, both CMake and Autotools are maintained simultaneously in order to support all platforms (including Windows). Please choose your build system according to your needs and follow instructions below. Both of these workflows follow the same pattern of commands to build and install in your platform.
+- MOAB requires a C++14-capable compiler. CMake (version 3.20 or newer) is the recommended and primary build system and supports all platforms (including Windows). Both workflows below follow the same pattern of commands to build and install on your platform.
+- **Deprecation notice**: the Autotools workflow is deprecated as of MOAB 5.7.0 and will be removed in the next release. Please migrate any Autotools-based build scripts to CMake.
 
-### **Autotools based configuration workflow**
+### **Autotools based configuration workflow (deprecated)**
 
 - Please ensure that the autotools toolchain is pre-installed locally. We recommend a minimum autoconf version of _v2.69_.
 - Run `autoreconf -fi` to generate the configure script
@@ -317,7 +318,7 @@ if desired, use the command:
 
 ## Language Bindings
 
-Even though the MOAB library is written in C++ language (conforming to C++11 standard), several partial bindings and interfaces are available for other languages.
+Even though the MOAB library is written in C++ language (conforming to the C++14 standard), several partial bindings and interfaces are available for other languages.
 
 - **C/Fortran**: You can use the iMOAB interface to load, manipulate and query unstructured meshes in memory
 

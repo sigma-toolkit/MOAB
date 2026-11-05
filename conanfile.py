@@ -3,7 +3,7 @@ from conan import ConanFile
 from conan.tools.cmake import CMakeToolchain, CMakeDeps, CMake
 
 class Moab(ConanFile):
-    version = "5.6.0"
+    version = "5.7.0"
 
     name = "moab"
     license = "LGPL-3.0/BSD"
@@ -53,7 +53,7 @@ class Moab(ConanFile):
         if self.options.parallel:
             tc.variables["ENABLE_MPI"] = True
         tc.variables["ENABLE_ZLIB"] = True
-        tc.variables["ENABLE_EIGEN3"] = True
+        tc.variables["ENABLE_EIGEN"] = True
         tc.variables["ENABLE_BLASLAPACK"] = False
         tc.generate()
         tc2 = CMakeDeps(self)
