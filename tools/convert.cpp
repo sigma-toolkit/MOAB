@@ -69,7 +69,7 @@ static void print_usage( const char* name, std::ostream& stream )
            << "\t-a <acis_file> - ACIS SAT file dumped by .cub reader (same as \"-O "
               "SAT_FILE=acis_file\")"
            << std::endl
-           << "\t-A             - .cub file reader should not dump a SAT file (depricated default)" << std::endl
+           << "\t-A             - .cub file reader should not dump a SAT file (deprecated default)" << std::endl
            << "\t-o option      - Specify write option. Repeat for multiple options." << std::endl
            << "\t                 Common write options:" << std::endl
            << "\t                   WRITE_FORMAT={SCRIP|ESMF|DOMAIN}" << std::endl
