@@ -748,11 +748,11 @@ ErrCode iMOAB_GetIntTagStorage( iMOAB_AppID pid,
  * \note <B>Operations:</B> Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
- * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated, to store the data.
+ * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated by ":", to store the data.
  * \param[in]  num_tag_storage_length (int*)           The size of total tag storage data (e.g., num_visible_vertices*components_per_entity
  *                                                     or num_visible_elements*components_per_entity*num_tags).
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
- * \param[out] tag_storage_data (double*)              The array data of type <I>double</I> to replace the internal tag memory;
+ * \param[in]  tag_storage_data (double*)              The array data of type <I>double</I> to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
  * \return ErrCode                                     The error code indicating success or failure.
@@ -769,7 +769,7 @@ ErrCode iMOAB_SetDoubleTagStorage( iMOAB_AppID pid,
  * \note <B>Operations:</B> Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
- * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated, to store the data.
+ * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated by ":", to store the data.
  * \param[in]  num_tag_storage_length (int*)           The size of total tag storage data (e.g., num_visible_vertices*components_per_entity
  *                                                     or num_visible_elements*components_per_entity*num_tags).
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
@@ -777,12 +777,12 @@ ErrCode iMOAB_SetDoubleTagStorage( iMOAB_AppID pid,
  *                                                     The data is assumed to be permuted over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
  *                                                     in parallel, might be different order, or different entities on the task
- * \param[in]  globalIds                               global ids of the cells to be set;
+ * \param[in]  globalIds (int*)                        global ids of the cells to be set;
  * \return ErrCode                                     The error code indicating success or failure.
  */
 
 ErrCode iMOAB_SetDoubleTagStorageWithGid( iMOAB_AppID pid,
-                                          const iMOAB_String tag_storage_names,
+                                          const iMOAB_String tag_storage_name,
                                           int* num_tag_storage_length,
                                           int* entity_type,
                                           double* tag_storage_data,
@@ -859,7 +859,7 @@ ErrCode iMOAB_GetDoubleTagStorage( iMOAB_AppID pid,
  * \param[in]  ent_type (int*)                  The type of entity for tag exchange.
  * \return ErrCode                              The error code indicating success or failure.
  */
-ErrCode iMOAB_SynchronizeTags( iMOAB_AppID pid, int* num_tag, int* tag_indices, int* ent_type );
+ErrCode iMOAB_SynchronizeTags( iMOAB_AppID pid, int* num_tags, int* tag_indices, int* ent_type );
 
 /**
  * \brief Perform global reductions with the processes in the current applications communicator.
@@ -964,7 +964,7 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
  * \param[in]  context_id  (int*)                     The context used for sending, to identify the communication graph.
  * \return ErrCode                                    The error code indicating success of failure.
  */
-ErrCode iMOAB_FreeSenderBuffers( iMOAB_AppID pid, int* context_d );
+ErrCode iMOAB_FreeSenderBuffers( iMOAB_AppID pid, int* context_id );
 
 /**
  * \brief Migrate (receive) a set of elements from a sender group of tasks
@@ -989,7 +989,7 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid,
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID of sender mesh.
  * \param[in]  tag_storage_name (const iMOAB_String)  The name of the tags to be sent between the processes.
- *                                                    Generally multiple tag names are concatenated, separated by ";".
+ *                                                    Generally multiple tag names are concatenated, separated by ":".
  * \param[in]  joint_communicator (MPI_Comm)          The joint communicator that overlaps both groups.
  * \param[in]  context_id (int*)                      The identifier for the other participating component in the
  *                                                    intersection context (typically target); -1 if this refers to
@@ -1008,7 +1008,7 @@ ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID of receiver mesh.
  * \param[in]  tag_storage_name (const iMOAB_String)  The name of the tags to be sent between the processes.
- *                                                    Generally multiple tag names are concatenated, separated by ";".
+ *                                                    Generally multiple tag names are concatenated, separated by ":".
  * \param[in]  joint_communicator (MPI_Comm)          The joint communicator that overlaps both groups.
  * \param[in]  context_id (int*)                      The identifier for the other participating component in the
  *                                                    intersection context (typically target); -1 if this refers to
@@ -1084,8 +1084,8 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
  * \note <B>Operations:</B> Collective per sender or receiver group
  *
  * \param[in] pid  (iMOAB_AppID)          The unique pointer to the application ID.
- * \param[in] context_id  (int*)          The context_id names are separated by a semi-colon (";");
- *                                        This is similar to the specifications in tag migration.
+ * \param[in] context_id  (int*)          The context used to identify the communication graph,
+ *                                        as in the tag migration calls.
  * \param[in] is_sender (int*)            Specify whether it is called from sender or receiver side.
  * \param[in] prefix  (iMOAB_String)      The prefix for file names in order to differentiate different stages.
  * \return ErrCode                        The error code indicating success or failure.
@@ -1237,9 +1237,9 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
                               MPI_Comm* join,
                               MPI_Group* group1,
                               MPI_Group* group2,
-                              int* type,
+                              int* type1,
                               int* comp1,
-                              int* comp2);
+                              int* comp2 );
 
 #endif /* #ifdef MOAB_HAVE_MPI */
 
@@ -1322,8 +1322,10 @@ ErrCode iMOAB_WriteMapFile(
  *                                                          values could be identifiers such as "scalar", "flux" or "custom".
  * \param[in] disc_method_source  (iMOAB_String)            The discretization type ("fv", "cgll", "dgll") for the solution field on the source grid.
  * \param[in] disc_order_source   (int *)                   The discretization order for the solution field on the source grid.
- * \param[in] disc_method_target  (iMOAB_String)            The discretization type ("fv", "cgll", "dgll") for the solution field on the source grid.
- * \param[in] disc_order_target   (int *)                   The discretization order for the solution field on the source grid.
+ * \param[in] disc_method_target  (iMOAB_String)            The discretization type ("fv", "cgll", "dgll") for the solution field on the target grid.
+ * \param[in] disc_order_target   (int *)                   The discretization order for the solution field on the target grid.
+ * \param[in] fv_method           (iMOAB_String)            Optional. The name of an alternate map algorithm (e.g., "bilin", "intbilin", "delaunay")
+ *                                                          that is added to the TempestRemap method string. A null pointer selects the default.
  * \param[in] fNoBubble           (int *)                   Set to 0 (bubble on; the value every MOAB driver uses) so the GLL nodal areas of a
  *                                                          spectral-element mesh sum to its face areas and an FV->SE or SE->SE map can be
  *                                                          consistent and conservative at once; 1 drops the bubble and leaves the map
@@ -1331,6 +1333,7 @@ ErrCode iMOAB_WriteMapFile(
  *                                                          also means bubble on.
  * \param[in] fMonotoneTypeID     (int *)                   The flag to indicate whether solution monotonicity is to be preserved. 0: none, 1: mono.
  * \param[in] fVolumetric         (int *)                   The flag to indicate whether we need to compute volumetric projection weights.
+ * \param[in] fInverseDistanceMap (int *)                   The flag to indicate whether to compute an inverse-distance weighted map.
  * \param[in] fNoConservation     (int *)                   The flag to indicate whether to ignore conservation of solution field during projection.
  * \param[in] fValidate           (int *)                   The flag to indicate whether to validate the consistency and conservation of solution field during projection;
  *                                                          Production runs should not have this flag enabled to minimize collective operations.
@@ -1360,21 +1363,23 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  * represented on the target grid. This operation can be understood as the application of a matrix vector product
  * (Y=P*X).
  *
+ * \note
+ * When a filter is requested and a weight map is stored under the name obtained by dropping the first three
+ * characters of \p solution_weights_identifier, that map is used as the low-order map of the dual-map nonlinear
+ * remapping algorithm (Clip-And-Assured-Sum): its stencil gives the per-target-row bounds that the filter preserves
+ * on the high-order projection result.
+ *
  * \note <B>Operations:</B> Collective
  *
  * \param[in] pid_intersection (iMOAB_AppID)                The unique pointer to the intersection application ID.
  * \param[in] filter_type (int)                             Value specifying whether to use a nonlinear filter for property preservation.
-                                                            default (none) = 0, global = 1, local = 2, patch = 3
+ *                                                          default (none) = 0, global = 1, local = 2, patch = 3
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,
  *                                                          values could be identifiers such as "scalar", "flux" or "custom".
  * \param[in] source_solution_tag_name   (iMOAB_String)     list of tag names corresponding to participating degrees-of-freedom for the source discretization;
- *                                                          names are separated by ";", the same way as for tag migration.
+ *                                                          names are separated by ":", the same way as for tag migration.
  * \param[in] target_solution_tag_name   (iMOAB_String)     list of tag names corresponding to participating degrees-of-freedom for the target discretization;
- *                                                          names are separated by ";", the same way as for tag migration.
- * \param[in] lo_weights_identifier (iMOAB_String)          Optional. When non-NULL, identifies a low-order weight map whose stencil is used to
- *                                                          compute per-target-row bounds from the source data. The CAAS filter then preserves
- *                                                          these bounds on the high-order projection result. This implements the dual-map
- *                                                          nonlinear remapping algorithm (Clip-And-Assert-Sum).
+ *                                                          names are separated by ":", the same way as for tag migration.
  * \return ErrCode                                          The error code indicating success or failure.
 */
 ErrCode iMOAB_ApplyScalarProjectionWeights(

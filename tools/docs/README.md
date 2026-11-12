@@ -16,7 +16,7 @@ Each row links to the tool's dedicated page. In the Doxygen-rendered output thes
 | [measure](measure.md)             | Library: length/area/volume of MOAB entities | API reference |
 | [mbsize](mbsize.md)               | List entity counts and per-set size statistics | full options |
 | [mbpart](mbpart.md)               | Partition a mesh with Zoltan or Metis for parallel runs | full options & examples |
-| [mbskin](mbskin.md)               | Generate the skin of a mesh; tag boundary vertices for Mesquite | usage |
+| [mbskin](mbskin.md)               | Compute the skin of a mesh; optionally tag the skin vertices | full options |
 | [mbsurfplot](mbsurfplot.md)       | Plot a single geometric surface to GNUPlot / EPS / SVG | usage |
 | [mbtagprop](mbtagprop.md)         | Propagate tags from sets to their contained entities | full options |
 | [hexmodops](hexmodops.md)         | Build sample meshes for local hex modification operations | usage |

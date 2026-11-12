@@ -12,7 +12,7 @@ This directory contains miscellaneous tools built on MOAB. Some, like `mbconvert
 | `compareMaps`, `compareFiles` | Diff weight maps / per-tag mesh files |
 | `measure` | Library: length / area / volume of MOAB entities |
 | `mbsize` | Reads mesh and prints size by geometric owner or block/boundary |
-| `mbskin` | Computes and outputs the mesh skin (Mesquite test input) |
+| `mbskin` | Computes and outputs the mesh skin; can tag the skin vertices |
 | `mbsurfplot` | Plots the mesh of a geometric surface projected to a plane |
 | `mbtagprop` | Propagate tags from entity sets to their contained entities |
 | `hexmodops` | Dual-based hex meshing research support |
