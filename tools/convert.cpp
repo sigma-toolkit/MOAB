@@ -77,9 +77,11 @@ static void print_usage( const char* name, std::ostream& stream )
            << "\t                     (overrides the source mesh's __MESH_TYPE tag)." << std::endl
            << "\t                     Example: -o WRITE_FORMAT=SCRIP in.nc out_scrip.nc" << std::endl
            << "\t                   PARALLEL=WRITE_PART      (auto-set under -M)" << std::endl
-           << "\t                 See the MOAB User's Guide for the full list of writer-specific options." << std::endl
+           << "\t                 See \"Reader/Writer Options\" in the MOAB docs for writer-specific options."
+           << std::endl
            << "\t-O option      - Specify read option. Repeat for multiple options." << std::endl
-           << "\t                 See the MOAB User's Guide for the full list of reader-specific options." << std::endl
+           << "\t                 See \"Reader/Writer Options\" in the MOAB docs for reader-specific options."
+           << std::endl
            << "\t-t             - Time read and write of files." << std::endl
            << "\t-g             - Enable verbose/debug output." << std::endl
            << "\t-h             - Print this help text and exit." << std::endl

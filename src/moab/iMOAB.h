@@ -139,7 +139,7 @@ extern "C" {
  *
  * \note Will create the MOAB instance, if not created already (reference counted).
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in] argc (int)           Number of command line arguments
  * \param[in] argv (iMOAB_String*) Command line arguments
@@ -152,7 +152,7 @@ ErrCode iMOAB_Initialize( int argc, iMOAB_String* argv );
  *
  * It will create the MOAB instance, if not created already (reference counted).
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \return ErrCode    The error code indicating success or failure.
  */
@@ -163,7 +163,7 @@ ErrCode iMOAB_InitializeFortran( void );
  *
  * It will delete the internally reference counted MOAB instance, if the reference count reaches 0.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \return ErrCode    The error code indicating success or failure.
  */
@@ -176,7 +176,7 @@ ErrCode iMOAB_Finalize( void );
  * Internally, a mesh set will be associated with the application ID and all subsequent queries on the MOAB
  * instance will be directed to this mesh/file set.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in]  app_name (iMOAB_String) Application name (PROTEUS, NEK5000, etc)
  * \param[in]  comm (MPI_Comm*)        MPI communicator to be used for all mesh-related queries originating
@@ -198,7 +198,7 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
  * \note The associated communicator will be released, and all associated mesh entities and sets will be deleted from the
  * mesh data structure. Associated tag storage data will be freed too.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in] pid (iMOAB_AppID) The unique pointer to the application ID
  * \return ErrCode                     The error code indicating success or failure.
@@ -214,7 +214,7 @@ ErrCode iMOAB_DeregisterApplication( iMOAB_AppID pid );
  * MPI_Comm. A mesh set will be associated with the application ID and all subsequent queries on the MOAB instance will
  * be directed to this mesh/file set.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in]  app_name (iMOAB_String) Application name ("MySolver", "E3SM", "DMMoab", "PROTEUS", "NEK5000", etc)
  * \param[in]  communicator (int*)     Fortran MPI communicator to be used for all mesh-related queries originating from this application.
@@ -235,7 +235,7 @@ ErrCode iMOAB_RegisterApplicationFortran( const iMOAB_String app_name,
  * \note The associated communicator will be released, and all associated mesh entities and sets will be
  * deleted from the mesh data structure. Associated tag storage data will be freed too.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in] pid (iMOAB_AppID)   The unique pointer to the application ID
  * \return ErrCode                The error code indicating success or failure.
@@ -247,7 +247,7 @@ ErrCode iMOAB_DeregisterApplicationFortran( iMOAB_AppID pid );
  * It is a fast lookup in the header of the file.
  *
  * \note
- * <B>Operations:</B> Not collective
+ * **Operations:** Not collective
  *
  * \param[in]  filename (iMOAB_String)    The MOAB mesh file (H5M) to probe for header information.
  * \param[out] num_global_vertices (int*) The total number of vertices in the mesh file.
@@ -277,7 +277,7 @@ ErrCode iMOAB_ReadHeaderInfo( const iMOAB_String filename,
  * exchanged. Global ID tag is exchanged for all cells and vertices. Material sets, Neumann sets and Dirichlet sets
  * are all augmented with the ghost entities.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in] pid (iMOAB_AppID)            The unique pointer to the application ID.
  * \param[in] filename (iMOAB_String)      The MOAB mesh file (H5M) to load onto the internal application mesh set.
@@ -293,7 +293,7 @@ ErrCode iMOAB_LoadMesh( iMOAB_AppID pid,
 /**
  * \brief Create vertices for an app; it assumes no other vertices
  *
- * \note <B>Operations:</B> Not collective
+ * \note **Operations:** Not collective
  *
  * \param[in]  pid (iMOAB_AppID)           The unique pointer to the application ID.
  * \param[in]  coords_len (int*)           Size of the \p coordinates array (nverts * dim).
@@ -306,7 +306,7 @@ ErrCode iMOAB_CreateVertices( iMOAB_AppID pid, int* coords_len, int* dim, double
 /**
  * \brief Create elements for an app; it assumes connectivity from local vertices, in order
  *
- * \note <B>Operations:</B> Not collective
+ * \note **Operations:** Not collective
  *
  * \param[in]  pid (iMOAB_AppID)               The unique pointer to the application ID.
  * \param[in]  num_elem (int*)                 Number of elements.
@@ -330,7 +330,7 @@ ErrCode iMOAB_CreateElements( iMOAB_AppID pid,
  *
  * \note  Global markers can be a global node id, for example, or a global DoF number (as for HOMME)
  *
- * <B>Operations:</B> Collective .
+ * **Operations:** Collective .
  *
  * \param[in] pid (iMOAB_AppID)            The unique pointer to the application ID.
  * \param[in] num_verts (int*)             Number of vertices.
@@ -345,7 +345,7 @@ ErrCode iMOAB_ResolveSharedEntities( iMOAB_AppID pid, int* num_verts, int* marke
  * \note The routine assumes that the shared entities were resolved successfully, and that
  * the mesh is properly distributed on separate tasks.
  *
- * <B>Operations:</B> Collective.
+ * **Operations:** Collective.
  *
  * \param[in] pid (iMOAB_AppID)            The unique pointer to the application ID.
  * \param[in] ghost_dim (int*)             Desired ghost dimension (2 or 3, most of the time).
@@ -364,7 +364,7 @@ ErrCode iMOAB_DetermineGhostEntities( iMOAB_AppID pid, int* ghost_dim, int* num_
  * file per task. Write options include parallel write options, if needed. Only the mesh set and solution data
  * associated to the application will be written to the file.
  *
- * <B>Operations:</B> Collective for parallel write, non collective for serial write.
+ * **Operations:** Collective for parallel write, non collective for serial write.
  *
  * \param[in] pid (iMOAB_AppID)            The unique pointer to the application ID.
  * \param[in] filename (iMOAB_String)      The MOAB mesh file (H5M) to write all the entities contained in the
@@ -380,7 +380,7 @@ ErrCode iMOAB_WriteMesh( iMOAB_AppID pid, const iMOAB_String filename, const iMO
  * \note The interface will write one file per task. Only the local mesh set and solution data associated
  * to the application will be written to the file. Very convenient method used for debugging.
  *
- * <B>Operations:</B> Not Collective (independent operation).
+ * **Operations:** Not Collective (independent operation).
  *
  * \param[in] pid (iMOAB_AppID)       The unique pointer to the application ID.
  * \param[in] prefix (iMOAB_String)   The MOAB file prefix that will be used with task ID in parallel.
@@ -393,7 +393,7 @@ ErrCode iMOAB_WriteLocalMesh( iMOAB_AppID pid, iMOAB_String prefix );
  *
  * \note The method should be called after mesh modifications, for example reading a file or creating mesh in memory
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)       The unique pointer to the application ID.
  * \return ErrCode                     The error code indicating success or failure.
@@ -407,23 +407,23 @@ ErrCode iMOAB_UpdateMeshInfo( iMOAB_AppID pid );
  * Local entities are first, then ghost entities are next. Shared vertices can be owned in MOAB sense by
  * different tasks. Ghost vertices and cells are always owned by other tasks.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)            The unique pointer to the application ID.
  * \param[out] num_visible_vertices (int*)  The number of vertices in the current partition/process arranged.
  *                                          as: owned/shared only, ghosted, total_visible (array allocated by
- *                                          user, <TT>size := 3</TT>).
+ *                                          user, `size := 3`).
  * \param[out] num_visible_elements (int*)  The number of elements in current partition/process arranged as: owned only,
- *                                          ghosted/shared, total_visible (array allocated by user, <TT>size := 3</TT>).
+ *                                          ghosted/shared, total_visible (array allocated by user, `size := 3`).
  * \param[out] num_visible_blocks (int*)    The number of material sets in local mesh in current partition/process
  *                                          arranged as: owned only, ghosted/shared, total_visible (array allocated by
- *                                          user, <TT>size := 3</TT>).
+ *                                          user, `size := 3`).
  * \param[out] num_visible_surfaceBC (int*) The number of mesh surfaces that have a NEUMANN_SET BC defined in local mesh
  *                                          in current partition/process arranged as: owned only, ghosted/shared,
- *                                          total_visible (array allocated by user, <TT>size := 3</TT>).
+ *                                          total_visible (array allocated by user, `size := 3`).
  * \param[out] num_visible_vertexBC (int*)  The number of vertices that have a DIRICHLET_SET BC defined in local mesh in
  *                                          current partition/process arranged as: owned only, ghosted/shared,
- *                                          total_visible (array allocated by user, <TT>size := 3</TT>).
+ *                                          total_visible (array allocated by user, `size := 3`).
  * \return ErrCode                          The error code indicating success or failure.
  */
 ErrCode iMOAB_GetMeshInfo( iMOAB_AppID pid,
@@ -439,11 +439,11 @@ ErrCode iMOAB_GetMeshInfo( iMOAB_AppID pid,
  * \note The array should be allocated by the user, sized with the total number of visible vertices
  * from iMOAB_GetMeshInfo method.
  *
- * <B>Operations:</B> Not collective
+ * **Operations:** Not collective
  *
  * \param[in]  pid (iMOAB_AppID)                   The unique pointer to the application ID.
  * \param[in]  vertices_length (int*)              The allocated size of array
- *                                                 (typical <TT>size := num_visible_vertices</TT>).
+ *                                                 (typical `size := num_visible_vertices`).
  * \param[out] global_vertex_ID (iMOAB_GlobalID*)  The global IDs for all locally visible
  *                                                 vertices (array allocated by user).
  * \return ErrCode                                 The error code indicating success or failure.
@@ -459,11 +459,11 @@ ErrCode iMOAB_GetVertexID( iMOAB_AppID pid, int* vertices_length, iMOAB_GlobalID
  * vertices are next in the array. Ghost vertices are always owned by a different process ID. Array allocated
  * by the user with total size of visible vertices.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)             The unique pointer to the application ID.
  * \param[in]  vertices_length (int*)        The allocated size of array
- *                                           (typically <TT>size := num_visible_vertices</TT>).
+ *                                           (typically `size := num_visible_vertices`).
  * \param[out] visible_global_rank_ID (int*) The processor rank owning each of the local vertices.
  * \return ErrCode                           The error code indicating success or failure.
  */
@@ -476,11 +476,11 @@ ErrCode iMOAB_GetVertexOwnership( iMOAB_AppID pid, int* vertices_length, int* vi
  * coordinates ?) size of the array is dimension times number of visible vertices. The local ordering is implicit,
  * owned/shared vertices are first, then ghosts.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)     The unique pointer to the application ID.
  * \param[in]  coords_length (int*)  The size of the allocated coordinate array (array allocated by
- *                                   user, <TT>size := 3*num_visible_vertices</TT>).
+ *                                   user, `size := 3*num_visible_vertices`).
  * \param[out] coordinates (double*) The pointer to user allocated memory that will be filled with
  *                                   interleaved coordinates.
  * \return ErrCode                   The error code indicating success or failure.
@@ -495,11 +495,11 @@ ErrCode iMOAB_GetVisibleVerticesCoordinates( iMOAB_AppID pid, int* coords_length
  * have at least one owned cell/element, ghost blocks have only ghost cells. Internally, a block corresponds to a
  * mesh set with a MATERIAL_SET tag value equal to the block ID.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                  The unique pointer to the application ID.
  * \param[in]  block_length (int*)                The allocated size of array
- *                                                (typical <TT>size := num_visible_blocks</TT>).
+ *                                                (typical `size := num_visible_blocks`).
  * \param[out] global_block_IDs (iMOAB_GlobalID*) The global IDs for all locally visible blocks
  *                                                (array allocated by user).
  * \return ErrCode                                The error code indicating success or failure.
@@ -512,7 +512,7 @@ ErrCode iMOAB_GetBlockID( iMOAB_AppID pid, int* block_length, iMOAB_GlobalID* gl
  *
  * \note A block has to be homogeneous, it can contain elements of a single type.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                 The unique pointer to the application ID.
  * \param[in]  global_block_ID (iMOAB_GlobalID)  The global block ID of the set to be queried.
@@ -532,7 +532,7 @@ ErrCode iMOAB_GetBlockInfo( iMOAB_AppID pid,
  *
  * \todo : Can we also return the index for each block ID?
  *
- * \note <B>Operations:</B> Not Collective
+ * \note **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                     The unique pointer to the application ID.
  * \param[in]  num_visible_elements (int*)           The number of visible elements (returned by \c GetMeshInfo).
@@ -552,12 +552,12 @@ ErrCode iMOAB_GetVisibleElementsInfo( iMOAB_AppID pid,
  *
  * \note input is the block ID. Should we change to visible block local index?
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                 The unique pointer to the application ID.
  * \param[in]  global_block_ID (iMOAB_GlobalID*) The global block ID of the set being queried.
  * \param[in]  connectivity_length (int*)        The allocated size of array.
- *                                               (typical <TT>size := vertices_per_element*num_elements_in_block</TT>)
+ *                                               (typical `size := vertices_per_element*num_elements_in_block`)
  * \param[out] element_connectivity (int*)       The connectivity array to store element ordering in MOAB canonical
  *                                               numbering scheme (array allocated by user); array contains vertex
  *                                               indices in the local numbering order for vertices elements are in
@@ -575,7 +575,7 @@ ErrCode iMOAB_GetBlockElementConnectivities( iMOAB_AppID pid,
  * \note This is a convenience method and in general should not be used unless necessary.
  * You should use colaesced calls for multiple elements for efficiency.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                 The unique pointer to the application ID.
  * \param[in]  elem_index (iMOAB_LocalID *)      Local element index.
@@ -595,12 +595,12 @@ ErrCode iMOAB_GetElementConnectivity( iMOAB_AppID pid,
  *
  * \note : Should we use local block index for input, instead of the global block ID ?
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                 The unique pointer to the application ID.
  * \param[in]  global_block_ID (iMOAB_GlobalID)  The global block ID of the set being queried.
  * \param[in]  num_elements_in_block (int*)      The allocated size of ownership array, same as
- *                                               <TT>num_elements_in_block</TT> returned from GetBlockInfo().
+ *                                               `num_elements_in_block` returned from GetBlockInfo().
  * \param[out] element_ownership (int*)          The ownership array to store processor ID for all elements
  *                                               (array allocated by user).
  * \return ErrCode                               The error code indicating success or failure.
@@ -616,15 +616,15 @@ ErrCode iMOAB_GetElementOwnership( iMOAB_AppID pid,
  * \note The method will return also the local index of each element, in the local range that contains
  * all visible elements.
  *
- * <B>Operations:</B> Not Collective
+ * **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                   The unique pointer to the application ID.
  * \param[in]  global_block_ID (iMOAB_GlobalID*)   The global block ID of the set being queried.
  * \param[in]  num_elements_in_block (int*)        The allocated size of global element ID array, same as
- *                                                 <TT>num_elements_in_block</TT> returned from GetBlockInfo().
+ *                                                 `num_elements_in_block` returned from GetBlockInfo().
  * \param[out] global_element_ID (iMOAB_GlobalID*) The global IDs for all locally visible elements
  *                                                 (array allocated by user).
- * \param[out] local_element_ID (iMOAB_LocalID*)   (<I><TT>Optional</TT></I>) The local IDs for all locally visible
+ * \param[out] local_element_ID (iMOAB_LocalID*)   (*Optional*) The local IDs for all locally visible
  *                                                 elements (index in the range of all primary elements in the rank)
  * \return ErrCode                                 The error code indicating success or failure.
  */
@@ -637,11 +637,11 @@ ErrCode iMOAB_GetElementID( iMOAB_AppID pid,
 /**
  * \brief Get the surface boundary condition information.
  *
- * \note <B>Operations:</B> Not Collective
+ * \note **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                  The unique pointer to the application ID.
  * \param[in]  surface_BC_length (int*)           The allocated size of surface boundary condition array, same
- *                                                as <TT>num_visible_surfaceBC</TT> returned by GetMeshInfo().
+ *                                                as `num_visible_surfaceBC` returned by GetMeshInfo().
  * \param[out] local_element_ID (iMOAB_LocalID*)  The local element IDs that contains the side with the surface BC.
  * \param[out] reference_surface_ID (int*)        The surface number with the BC in the canonical reference
  *                                                element (e.g., 1 to 6 for HEX, 1-4 for TET).
@@ -658,11 +658,11 @@ ErrCode iMOAB_GetPointerToSurfaceBC( iMOAB_AppID pid,
 /**
  * \brief Get the vertex boundary condition information.
  *
- * \note <B>Operations:</B> Not Collective
+ * \note **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                   The unique pointer to the application ID.
  * \param[in]  vertex_BC_length (int)              The allocated size of vertex boundary condition array, same as
- *                                                 <TT>num_visible_vertexBC</TT> returned by GetMeshInfo().
+ *                                                 `num_visible_vertexBC` returned by GetMeshInfo().
  * \param[out] local_vertex_ID (iMOAB_LocalID*)    The local vertex ID that has Dirichlet BC defined.
  * \param[out] boundary_condition_value (int*)     The boundary condition type as obtained from the mesh description
  *                                                 (value of the Dirichlet_Set tag defined on the vertex).
@@ -681,7 +681,7 @@ ErrCode iMOAB_GetPointerToVertexBC( iMOAB_AppID pid,
  * memory will be allocated when setting the values. Default values are 0 for for integer tags, 0.0 for double tags,
  * 0 for entity handle tags.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in] pid (iMOAB_AppID)               The unique pointer to the application ID.
  * \param[in] tag_storage_name (iMOAB_String) The tag name to store/retrieve the data in MOAB.
@@ -703,14 +703,14 @@ ErrCode iMOAB_DefineTagStorage( iMOAB_AppID pid,
  *
  * \note we could change the api to accept as input the tag index, as returned by iMOAB_DefineTagStorage.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
  * \param[in]  tag_storage_name (iMOAB_String)         The tag name to store/retreive the data in MOAB.
  * \param[in]  num_tag_storage_length (int*)           The size of tag storage data (e.g., num_visible_vertices*components_per_entity or
  *                                                     num_visible_elements*components_per_entity).
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
- * \param[out] tag_storage_data (int*)                 The array data of type <I>int</I> to replace the internal tag memory;
+ * \param[out] tag_storage_data (int*)                 The array data of type *int* to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible entities
  *                                                     (either vertices or elements).
  * \return ErrCode                                     The error code indicating success or failure.
@@ -724,14 +724,14 @@ ErrCode iMOAB_SetIntTagStorage( iMOAB_AppID pid,
 /**
  * \brief Get the specified values in a MOAB integer Tag.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
  * \param[in]  tag_storage_name (iMOAB_String)         The tag name to store/retreive the data in MOAB.
  * \param[in]  num_tag_storage_length (int*)           The size of tag storage data (e.g., num_visible_vertices*components_per_entity or
  *                                                     num_visible_elements*components_per_entity).
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
- * \param[out] tag_storage_data (int*)                 The array data of type <I>int</I> to be copied from the internal tag memory;
+ * \param[out] tag_storage_data (int*)                 The array data of type *int* to be copied from the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements).
  * \return ErrCode                                     The error code indicating success or failure.
@@ -745,14 +745,14 @@ ErrCode iMOAB_GetIntTagStorage( iMOAB_AppID pid,
 /**
  * \brief Store the specified values in a MOAB double Tag.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
  * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated by ":", to store the data.
  * \param[in]  num_tag_storage_length (int*)           The size of total tag storage data (e.g., num_visible_vertices*components_per_entity
  *                                                     or num_visible_elements*components_per_entity*num_tags).
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
- * \param[in]  tag_storage_data (double*)              The array data of type <I>double</I> to replace the internal tag memory;
+ * \param[in]  tag_storage_data (double*)              The array data of type *double* to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
  * \return ErrCode                                     The error code indicating success or failure.
@@ -766,14 +766,14 @@ ErrCode iMOAB_SetDoubleTagStorage( iMOAB_AppID pid,
 /**
  * \brief Store the specified values in a MOAB double Tag, for given ids.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
  * \param[in]  tag_storage_name (iMOAB_String)         The tag names, separated by ":", to store the data.
  * \param[in]  num_tag_storage_length (int*)           The size of total tag storage data (e.g., num_visible_vertices*components_per_entity
  *                                                     or num_visible_elements*components_per_entity*num_tags).
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
- * \param[in]  tag_storage_data (double*)              The array data of type <I>double</I> to replace the internal tag memory;
+ * \param[in]  tag_storage_data (double*)              The array data of type *double* to replace the internal tag memory;
  *                                                     The data is assumed to be permuted over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
  *                                                     in parallel, might be different order, or different entities on the task
@@ -830,14 +830,14 @@ ErrCode iMOAB_SetDoubleTagStorageOnCoverage( iMOAB_AppID pid,
 /**
  * \brief Retrieve the specified values in a MOAB double Tag.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                       The unique pointer to the application ID.
  * \param[in]  tag_storage_name (iMOAB_String)         The tag names to retrieve the data in MOAB.
  * \param[in]  num_tag_storage_length (int)            The size of total tag storage data (e.g., num_visible_vertices*components_per_entity*num_tags
  *                                                     or num_visible_elements*components_per_entity*num_tags)
  * \param[in]  entity_type (int*)                      Type=0 for vertices, and Type=1 for primary elements.
- * \param[out] tag_storage_data (double*)              The array data of type <I>double</I> to replace the internal tag memory;
+ * \param[out] tag_storage_data (double*)              The array data of type *double* to replace the internal tag memory;
  *                                                     The data is assumed to be contiguous over the local set of visible
  *                                                     entities (either vertices or elements). unrolled by tags
  * \return ErrCode                                     The error code indicating success or failure.
@@ -851,7 +851,7 @@ ErrCode iMOAB_GetDoubleTagStorage( iMOAB_AppID pid,
 /**
  * \brief Exchange tag values for the given tags across process boundaries.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                The unique pointer to the application ID.
  * \param[in]  num_tags (int*)                  Number of tags to exchange.
@@ -865,7 +865,7 @@ ErrCode iMOAB_SynchronizeTags( iMOAB_AppID pid, int* num_tags, int* tag_indices,
  * \brief Perform global reductions with the processes in the current applications communicator.
  * Specifically this routine performs reductions on the maximum value of the tag indicated by \ref tag_index.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)                The unique pointer to the application ID.
  * \param[in]  tag_index   (int*)               The tag index of interest.
@@ -878,7 +878,7 @@ ErrCode iMOAB_ReduceTagsMax( iMOAB_AppID pid, int* tag_index, int* ent_type );
 /**
  * \brief Retrieve the adjacencies for the element entities.
  *
- * \note <B>Operations:</B> Not Collective
+ * \note **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID.
  * \param[in]  local_index (iMOAB_LocalID*)           The local element ID for which adjacency information is needed.
@@ -898,7 +898,7 @@ ErrCode iMOAB_GetNeighborElements( iMOAB_AppID pid,
  *
  * \todo The implementation may not be fully complete
  *
- * \note <B>Operations:</B> Not Collective
+ * \note **Operations:** Not Collective
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID.
  * \param[in]  local_vertex_ID (iMOAB_LocalID*)       The local vertex ID for which adjacency information is needed.
@@ -939,7 +939,7 @@ ErrCode iMOAB_GetGlobalInfo( iMOAB_AppID pid, int* num_global_verts, int* num_gl
 /**
  * \brief migrate (send) a set of elements from a group of tasks (senders) to another group of tasks (receivers)
  *
- * \note <B>Operations:</B>  Collective on sender group
+ * \note **Operations:**  Collective on sender group
  *
  * \param[in]  pid (iMOAB_AppID)                  The unique pointer to the application ID of the sender mesh.
  * \param[in]  joint_communicator (MPI_Comm)      The joint communicator that overlaps both the sender and receiver groups.
@@ -969,7 +969,7 @@ ErrCode iMOAB_FreeSenderBuffers( iMOAB_AppID pid, int* context_id );
 /**
  * \brief Migrate (receive) a set of elements from a sender group of tasks
  *
- * \note <B>Operations:</B>  Collective on receiver group
+ * \note **Operations:**  Collective on receiver group
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID  mesh (receiver).
  * \param[in]  joint_communicator (MPI_Comm*)         The joint communicator that overlaps both groups.
@@ -985,7 +985,7 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid,
 /**
  * \brief migrate (send) a list of tags, from a sender group of tasks to a receiver group of tasks
  *
- * \note <B>Operations:</B> Collective over the sender group, nonblocking sends
+ * \note **Operations:** Collective over the sender group, nonblocking sends
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID of sender mesh.
  * \param[in]  tag_storage_name (const iMOAB_String)  The name of the tags to be sent between the processes.
@@ -1004,7 +1004,7 @@ ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
 /**
  * \brief migrate (receive) a list of tags, from a sender group of tasks to a receiver group of tasks
  *
- * \note <B>Operations:</B> Collective over the receiver group, blocking receives
+ * \note **Operations:** Collective over the receiver group, blocking receives
  *
  * \param[in]  pid (iMOAB_AppID)                      The unique pointer to the application ID of receiver mesh.
  * \param[in]  tag_storage_name (const iMOAB_String)  The name of the tags to be sent between the processes.
@@ -1023,7 +1023,7 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
 /**
  * \brief Compute a communication graph between 2 iMOAB applications, based on ID matching of key data.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid1 (iMOAB_AppID)                     The unique pointer to the first application ID.
  * \param[in]  pid2 (iMOAB_AppID)                     The unique pointer to the second application ID.
@@ -1081,7 +1081,7 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
 /**
  * \brief Dump info about communication graph.
  *
- * \note <B>Operations:</B> Collective per sender or receiver group
+ * \note **Operations:** Collective per sender or receiver group
  *
  * \param[in] pid  (iMOAB_AppID)          The unique pointer to the application ID.
  * \param[in] context_id  (int*)          The context used to identify the communication graph,
@@ -1096,7 +1096,7 @@ ErrCode iMOAB_DumpCommGraph( iMOAB_AppID pid, int* context_id, int* is_sender, c
  * \brief merge vertices in an explicit, parallel mesh; it will also reassign global IDs on vertices,
  * and resolve parallel sharing of vertices.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in]  pid (iMOAB_AppID)    The unique pointer to the application ID.
  * \return ErrCode                        The error code indicating success or failure.
@@ -1150,7 +1150,7 @@ ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic );
  * convex hull of the source mesh in the current task. The subsequent operations to compute the intersection
  * mesh between the coverage source and the target mesh are purely local.
  *
- * <B>Operations:</B> Collective on coupler tasks
+ * **Operations:** Collective on coupler tasks
  *
  * \param[in]  pid_source (iMOAB_AppID)            The unique pointer to the source application ID.
  * \param[in]  pid_target (iMOAB_AppID)            The unique pointer to the destination application ID.
@@ -1164,7 +1164,7 @@ ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_source, iMOAB_AppID pid_targe
  *
  * \note The iMOAB_WriteMesh function with appropriate parameters to write out the secondary file_set is used.
  *
- * <B>Operations:</B> Collective for parallel write, non collective for serial write.
+ * **Operations:** Collective for parallel write, non collective for serial write.
  *
  * \param[in] pid (iMOAB_AppID)            The unique pointer to the application ID.
  * \param[in] prefix (iMOAB_String)      The MOAB mesh file (H5M) to write all the entities contained in the
@@ -1181,7 +1181,7 @@ ErrCode iMOAB_WriteCoverageMesh( iMOAB_AppID pid, const iMOAB_String prefix);
  * corresponding to the \p pid_intersection application. This intersection data can be used to compute solution
  * projection weights between these meshes.
  *
- * <B>Operations:</B> Not collective. Embarassingly parallel.
+ * **Operations:** Not collective. Embarassingly parallel.
  *
  * \param[in]  pid_source (iMOAB_AppID)            The unique pointer to the source application ID.
  * \param[in]  pid_target (iMOAB_AppID)            The unique pointer to the destination application ID.
@@ -1197,7 +1197,7 @@ ErrCode iMOAB_ComputeMeshIntersectionOnSphere( iMOAB_AppID pid_source,
  * mesh essentially contains a communication pattern or a permutation matrix that couples both the source and destination
  * DoFs.
  *
- * \note <B>Operations:</B> Collective on coupler tasks
+ * \note **Operations:** Collective on coupler tasks
  *
  * \param[in]  pid_source (iMOAB_AppID)            The unique pointer to the source application ID.
  * \param[in]  pid_target (iMOAB_AppID)            The unique pointer to the destination application ID.
@@ -1219,7 +1219,7 @@ ErrCode iMOAB_ComputePointDoFIntersection( iMOAB_AppID pid_source,
  * with rows fully distributed on tasks, so the target mesh will be a proper partition, while source mesh
  * coverage is dictated by the active columns on respective tasks.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in]  pid1 (iMOAB_AppID)         The unique pointer to the first component.
  * \param[in]  pid2 (iMOAB_AppID)         The unique pointer to the map component.
@@ -1251,7 +1251,7 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
  * \brief Load the projection weights from disk to transfer a solution from a source surface mesh to a destination mesh defined on a sphere.
  * The intersection of the mesh should be computed a-priori.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in]  pid_source (iMOAB_AppID)            The unique pointer to the source application ID.
  * \param[in]  pid_target (iMOAB_AppID)            The unique pointer to the destination application ID.
@@ -1277,7 +1277,7 @@ ErrCode iMOAB_LoadMapFile(
  * \brief Write the projection weights to disk in order to transfer a solution from a source surface mesh to a destination
  * mesh defined on a sphere.
  *
- * \note  <B>Operations:</B> Collective
+ * \note  **Operations:** Collective
  *
  * \param[in/out] pid_intersection (iMOAB_AppID)           The unique pointer to the application ID to store the map.
  * \param[in] solution_weights_identifier  (iMOAB_String)  The unique identifier used to store the computed projection weights locally. Typically,
@@ -1315,7 +1315,7 @@ ErrCode iMOAB_WriteMapFile(
  * previous behaviour (each rank normalises its partial rows by its own partial nodal area; copies of a shared node
  * then differ between ranks) for A/B comparison only.
  *
- * <B>Operations:</B> Collective
+ * **Operations:** Collective
  *
  * \param[in] pid_intersection (iMOAB_AppID)                The unique pointer to the intersection application ID.
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,
@@ -1369,7 +1369,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  * remapping algorithm (Clip-And-Assured-Sum): its stencil gives the per-target-row bounds that the filter preserves
  * on the high-order projection result.
  *
- * \note <B>Operations:</B> Collective
+ * \note **Operations:** Collective
  *
  * \param[in] pid_intersection (iMOAB_AppID)                The unique pointer to the intersection application ID.
  * \param[in] filter_type (int)                             Value specifying whether to use a nonlinear filter for property preservation.
