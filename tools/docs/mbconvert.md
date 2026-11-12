@@ -8,10 +8,11 @@ Convert mesh files between formats supported by MOAB, optionally extracting subs
 mbconvert [-h|-l]
 
 mbconvert [-f format] [-a sat_file|-A] [-t] [-g]
-          [-o option] [-O option] [-I dim] [-p|-P]
+          [-o option] [-O option] [-I dim] [-p] [-P] [-M[0|1|2]] [-z metis_file]
+          [-B] [-b] [-S] [-i dof_tag] [-r order]
           [-v vol_ids] [-s surf_ids] [-c curve_ids] [-V vert_ids]
           [-m block_ids] [-d nodeset_ids] [-n sideset_ids] [-D part_ids]
-          [-1] [-2] [-3]
+          [-1] [-2] [-3] [--]
           input_file [input_file2 ...] output_file
 ```
 
@@ -21,9 +22,7 @@ mbconvert [-f format] [-a sat_file|-A] [-t] [-g]
 
 `id_list` arguments accept individual IDs or ranges separated by commas (e.g. `1,5,10-15,20`). Lists may not contain spaces.
 
-Any combination of subset options can be specified (repeating a flag with a different id-list is allowed); the output contains the union. With no subset options the entire input mesh is written.
-
-Writer- and reader-specific option strings for the `-o` and `-O` flags are documented in [`../README.IO`](../README.IO).
+Any combination of subset options can be specified (repeating a flag with a different id-list is allowed); the output contains the union. The `-1`/`-2`/`-3` flags do not add to that union; they restrict the output to elements of the given dimensions. With no subset options the entire input mesh is written.
 
 ## Options
 
@@ -53,12 +52,12 @@ Writer- and reader-specific option strings for the `-o` and `-O` flags are docum
 | `-o <option>` | Pass a writer option. Repeat for multiple options. |
 | `-O <option>` | Pass a reader option. Repeat for multiple options. |
 
-> **Note:** lowercase `-o` is for **writes**; uppercase `-O` is for **reads**. (The older `mbconvert.man` page had these descriptions swapped; this doc and the in-binary help have it right.)
+> **Note:** lowercase `-o` is for **writes**; uppercase `-O` is for **reads**.
 
 The most commonly used writer options:
 
 - `WRITE_FORMAT={SCRIP|ESMF|DOMAIN}` — Force NetCDF output into a specific grid layout, regardless of the source mesh's `__MESH_TYPE` tag. See [Cross-format NetCDF conversion](#cross-format-netcdf-conversion) below.
-- `PARALLEL=WRITE_PART` — Set automatically by `-M`; rarely needed by hand.
+- `PARALLEL=WRITE_PART` — Set automatically by `-M` when neither `-P` nor `-p` is given; rarely needed by hand.
 
 ### Parallel (requires MPI build)
 
@@ -66,18 +65,20 @@ The most commonly used writer options:
 |---|---|
 | `-P` | Append `.<rank>` to the output file name (per-rank files). |
 | `-p` | Replace every `%` in input and output file names with the world-comm rank. |
-| `-M[0\|1\|2]` | Read/write in parallel; optional value selects `resolve_shared_ents` (1) or `exchange_ghosts` (2) on top. |
-| `-z <file>` | Read Metis partition info for an MPAS grid file and emit an `.h5m` partition. |
+| `-M[0\|1\|2]` | Read/write in parallel: adds the read options `PARALLEL=READ_PART;PARTITION=PARALLEL_PARTITION`; `1` also adds `PARALLEL_RESOLVE_SHARED_ENTS`, and `2` adds that plus `PARALLEL_GHOSTS=3.0.1`. |
+| `-z <file>` | Read Metis partition info for an MPAS grid file and emit an `.h5m` partition. Takes a single input file and runs in serial only. |
 
 ### TempestRemap integration (when MOAB is built with TempestRemap)
 
 | Flag | Description |
 |---|---|
-| `-B` | Use the TempestRemap Exodus reader, then convert to MOAB. |
-| `-b` | Convert a MOAB mesh and write via the TempestRemap Exodus writer. |
+| `-B` | Use the TempestRemap Exodus reader, then convert to MOAB. Implied for a NetCDF input whose global `title` attribute starts with `tempest`. |
+| `-b` | Convert a MOAB mesh and write via the TempestRemap Exodus writer (NetCDF4). |
 | `-S` | Scale a climate mesh to the unit sphere. |
 | `-i <tag>` | Name of the global-DoF tag to use with `mbtempest`. |
 | `-r <order>` | Order of the field DoF (FV=1, SE=[1..N]). |
+
+`-S`, `-i` and `-r` take effect only on the TempestRemap paths (`-B` / `-b`); the DoF tag is created only when `-i` is given and the order is above 1.
 
 ### Subset selection by geometric topology / sets
 
@@ -140,7 +141,7 @@ mbconvert -3  mixed.h5m  volumes.h5m
 ### Parallel
 
 ```bash
-mpiexec -n 4 mbconvert -M2 -O PARALLEL=READ_PART  big.h5m  big_out.h5m
+mpiexec -n 4 mbconvert -M2  big.h5m  big_out.h5m
 ```
 
 ### Convert + auto-generate adjacent entities
@@ -156,12 +157,10 @@ mbconvert -I 2  tets.exo  tets_with_faces.h5m    # add face adjacencies (dim 2)
 | 0 | Success |
 | 1 | Usage error (bad flag or missing argument) |
 | 2 | Read error (file open / parse failed) |
-| 3 | Write error (writer rejected the file or set) |
+| 3 | Write error (writer rejected the file or set), or a failed `-z` conversion |
 | 4 | Other error (e.g. internal MOAB failure) |
-| 5 | Entity / set not found for a subset filter |
+| 5 | Nothing to write: the subset options matched no entities |
 
 ## See also
 
-- [`README.IO`](../README.IO) — full list of writer- and reader-specific options
 - [`mbtempest`](mbtempest.md) — for climate mesh generation and remap-weight computation
-- The legacy [`mbconvert.man`](../mbconvert.man) — `man` page version of this documentation

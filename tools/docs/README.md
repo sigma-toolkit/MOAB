@@ -10,10 +10,10 @@ Each row links to the tool's dedicated page. In the Doxygen-rendered output thes
 |---|---|---|
 | [mbconvert](mbconvert.md)         | Convert meshes between formats; extract subsets | full options & examples |
 | [mbtempest](mbtempest.md)         | Generate climate meshes (CS/RLL/ICO) and compute conservative remap weights | full options & examples |
-| [mbIntxCheck](mbIntxCheck.md)     | Verify a precomputed mesh intersection against its source/target | full options |
-| [compareMaps](compareMaps.md)     | Diff two sparse remap-weight `.nc` map files | full options |
-| [compareFiles](compareFiles.md)   | Diff per-tag values between two `.h5m` files of the same mesh | full options |
-| [measure](measure.md)             | Library: length/area/volume of MOAB entities | API reference |
+| [mbIntxCheck](mbIntxCheck.md)     | `mbintxchk`: verify a precomputed mesh intersection against its source/target | full options |
+| [compareMaps](compareMaps.md)     | `mbcmpmaps`: diff two sparse remap-weight `.nc` map files | full options |
+| [compareFiles](compareFiles.md)   | `mbcmpfiles`: diff per-tag values between two `.h5m` files of the same mesh | full options |
+| [measure](measure.md)             | Source module used by `mbsize`: length/area/volume of MOAB entities | API reference |
 | [mbsize](mbsize.md)               | List entity counts and per-set size statistics | full options |
 | [mbpart](mbpart.md)               | Partition a mesh with Zoltan or Metis for parallel runs | full options & examples |
 | [mbskin](mbskin.md)               | Compute the skin of a mesh; optionally tag the skin vertices | full options |
@@ -25,9 +25,9 @@ Each row links to the tool's dedicated page. In the Doxygen-rendered output thes
 
 ## Conventions across tools
 
-- **Input format detection**: most tools determine reader/writer from the file extension. Override with `-f <format>` (mbconvert) where supported.
-- **Option pass-through**: many tools accept `-o <opt>` (writer options) and `-O <opt>` (reader options) that flow through to MOAB's I/O layer. See [`README.IO`](../README.IO) for the full list of writer/reader option strings.
-- **Parallel execution**: MPI-enabled tools detect `mpiexec` / `mpirun` automatically; some accept a `-M[0|1|2]` flag for parallel read/resolve/ghost layering.
+- **Format detection**: readers and writers are chosen from the file extension; if no reader for that extension accepts the file, MOAB tries the remaining readers. `mbconvert -f <format>` overrides the output format.
+- **Option pass-through**: `mbconvert` accepts `-o <opt>` (writer options), and `mbconvert` and `mbsize` accept `-O <opt>` (reader options); these flow through to MOAB's I/O layer.
+- **Parallel execution**: start MPI-enabled tools with your MPI launcher (`mpiexec -n <N> ...`). `mbconvert -M[0|1|2]` and `mbsize -p[0|1|2]` select parallel read / shared-entity resolution / ghost exchange.
 - **Native format**: MOAB's native binary format is HDF5-based `.h5m`. Lossless round-tripping is only guaranteed through `.h5m`; other formats may not capture all of MOAB's data model.
 
 ## Build system integration
