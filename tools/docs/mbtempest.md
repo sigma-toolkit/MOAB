@@ -87,7 +87,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 |---|---|---|---|
 | `-a`, `--advfront` | flag | off | Use advancing-front intersection instead of the Kd-tree algorithm. |
 | `--gnomonic` | flag | off | Project to gnomonic plane when computing the coverage mesh. |
-| `--enforce_convexity` | flag | off | Check convexity of input meshes before intersection. |
+| `--enforce_convexity` | flag | off | Split concave cells of the input meshes into convex ones before intersection. |
 | `--area_method <name>` | string | `vos` | Formula for spherical areas: `vos` (Van Oosterom-Strackee), `lhuiller`, `girard` or `gquad` (Gauss quadrature). |
 | `--tolerance <eps>` | double | `1e-12` | Tolerance for matching/merging intersection points to existing mesh nodes and edges. |
 | `--rrmgrids` | flag | off | The source and target domains need not coincide (e.g. a regionally-refined mesh, or meshes with holes). Cell areas are taken from the actual overlap where a cell is only partially covered, and the covered fraction is reported. |

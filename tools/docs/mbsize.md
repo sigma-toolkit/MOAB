@@ -15,8 +15,8 @@ mbsize [-f] [-h] [-g] [-m] [-t|-l|-ll] [-T] [-O <read_option>]... [-p[0|1|2]]
 |---|---|
 | *(none)* | Per-type entity counts and measurement statistics (default) |
 | `-t` | List tags and the count of entities of each type per tag |
-| `-l` | With `-g` or `-m`: list the entities of each set instead of its statistics. On its own the statistics are still printed. |
-| `-ll` | Verbose: list every entity |
+| `-l` | With `-g` or `-m`: list the entities of each set, as handle ranges, instead of its statistics. On its own the statistics are still printed. |
+| `-ll` | Verbose: list every entity in full. With `-g` or `-m` the entities of each set are then listed in full as well. |
 
 `-t` takes precedence over `-ll`, which takes precedence over the statistics. With more than one file, a "Total for all files" report follows the per-file ones, unless `-l` or `-ll` is given.
 

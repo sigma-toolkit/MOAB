@@ -5,7 +5,7 @@ Compute the skin (boundary) of a mesh. Optionally writes the skin or the whole m
 ## Synopsis
 
 ```
-mbskin [-a] [-b <block_num> [-b ...]] [-l] [-m] [-M <n>] [-p] [-s <sideset_num>] [-S] [-t] [-T <name>] [-w] <input_file> [<output_file>]
+mbskin [-a] [-b <block_num> [-b ...]] [-l] [-m] [-M <n>] [-p] [-s <sideset_num>] [-S] [-t|-T <name>] [-w] <input_file> [<output_file>]
 mbskin -h
 ```
 
@@ -22,7 +22,7 @@ mbskin -h
 | `-s <sideset_num>` | Put the skin in a Neumann set (sideset) with id `<sideset_num>` |
 | `-S` | Use structured mesh information, when present, to speed up skinning |
 | `-t` | Create an integer tag (default name `fixed`, default value 0) and set it to 1 on the skin vertices |
-| `-T <name>` | Name of the tag written by `-t`, in place of `fixed` |
+| `-T <name>` | As `-t`, but write the tag under `<name>` instead of `fixed` |
 | `-w` | Write the whole mesh to `<output_file>` (otherwise only the skin is written) |
 | `-h` | Print the help text |
 

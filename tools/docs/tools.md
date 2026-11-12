@@ -8,6 +8,7 @@ This directory contains miscellaneous tools built on MOAB. Some, like `mbconvert
 |---|---|
 | `mbconvert` | Converts mesh between any two formats MOAB can read/write |
 | `mbtempest` | Climate mesh generation and conservative remap weight computation |
+| `mbcleantags` | Delete a list of tags from an `.h5m` file, or keep only a given list |
 | `mbintxchk` | Verify a precomputed mesh intersection ([mbIntxCheck.md](mbIntxCheck.md)) |
 | `mbcmpmaps`, `mbcmpfiles` | Diff weight maps / per-tag mesh files ([compareMaps.md](compareMaps.md), [compareFiles.md](compareFiles.md)) |
 | `measure` | Length / area / volume routines compiled into `mbsize` ([measure.md](measure.md)) |

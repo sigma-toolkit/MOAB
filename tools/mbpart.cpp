@@ -83,7 +83,7 @@ int main( int argc, char* argv[] )
 #ifdef MOAB_HAVE_ZOLTAN
     opts.addOpt< std::string >( "zoltan,z",
                                 "(Zoltan) Specify Zoltan partition method.  "
-                                "One of RR, RCB, RIB, HFSC, PHG, or Hypergraph (PHG and Hypergraph "
+                                "One of RR, RCB, RIB, HSFC, PHG, or Hypergraph (PHG and Hypergraph "
                                 "are synonymous).",
                                 &zoltan_method );
 #ifdef MOAB_HAVE_PARMETIS
@@ -92,7 +92,7 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "octpart,o", "(Zoltan) Specify OctPart partition method.", &oct_method );
 
     bool incl_closure = false;
-    opts.addOpt< void >( "include_closure,c", "Include element closure for part sets.", &incl_closure );
+    opts.addOpt< void >( "include_closure,c", "(Zoltan) Include element closure for part sets.", &incl_closure );
 
     bool recompute_box_rcb = false;
     opts.addOpt< void >( "recompute_rcb_box,b", "recompute box in rcb cuts", &recompute_box_rcb );
@@ -129,7 +129,7 @@ int main( int argc, char* argv[] )
     std::string inferred_output_name;
     opts.addOpt< std::string >( "inferred_output",
                                 "(Zoltan) Write the partitioned inferred slave mesh to this file "
-                                "(default: the slave file name with _inferred appended).",
+                                "(default: the slave file name with _inferred inserted before the extension).",
                                 &inferred_output_name );
 
     bool rescale_spherical_radius = false;
@@ -175,7 +175,8 @@ int main( int argc, char* argv[] )
 
     std::string aggregating_bc_tag;
     opts.addOpt< std::string >( "aggregatingBCtag,B",
-                                "(Metis) Specify boundary id tag name used to group cells with same boundary ids.",
+                                "(Metis) Specify boundary id tag name used to group cells with same boundary ids "
+                                "(accepted but currently unused).",
                                 &aggregating_bc_tag );
 
     std::string boundaryIds;
@@ -183,7 +184,8 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "aggregatingBCids,I",
                                 " (Metis) Specify id or ids of boundaries to be aggregated before "
                                 "partitioning (all elements with same boundary id will be in the "
-                                "same partition). Comma separated e.g. -I 1,2,5 ",
+                                "same partition). Comma separated e.g. -I 1,2,5 "
+                                "(accepted but currently unused).",
                                 &boundaryIds );
 #endif  // MOAB_HAVE_METIS
 
@@ -418,7 +420,7 @@ int main( int argc, char* argv[] )
         }
 
 #ifdef MOAB_HAVE_ZOLTAN
-        if( incl_closure )
+        if( incl_closure && moab_use_zoltan )
         {
             MB_CHK_SET_ERR( zoltan_tool->include_closure(), "Closure inclusion failed." );
         }

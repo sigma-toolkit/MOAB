@@ -322,7 +322,7 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "firstMap,i", "input filename 1", &inputfile1 );
     opts.addOpt< std::string >( "secondMap,j", "input second map", &inputfile2 );
     int print_diff = 10;
-    opts.addOpt< int >( "print_differences,p", "print differences ", &print_diff );
+    opts.addOpt< int >( "print_differences,p", "number of differing entries to print (default 10)", &print_diff );
     double tolerance = -1.0;
     opts.addOpt< double >( "tolerance,t", "tolerance for pass/fail (exit code 1 if diff norm exceeds this)", &tolerance );
     // An absolute bound on ||W1-W2|| is a different bound per map: the norm accumulates over

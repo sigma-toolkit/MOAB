@@ -61,7 +61,7 @@ static void usage( bool error = true )
       << "Options: " << std::endl
       << "  -t <ident_tag>[=<value>]  " << std::endl
       << "  -d <data_tag>[=<default>] " << std::endl
-      << "  -c <data_tag=type:size>[=defult] " << std::endl
+      << "  -c <data_tag=type:size>[=default] " << std::endl
       << "  -w <write_tag>            " << std::endl
       << "  -n|-e|-E                  " << std::endl
       << std::endl;
@@ -120,7 +120,7 @@ static void usage( bool error = true )
 static void about( bool error = true )
 {
     std::ostream& s = error ? std::cerr : std::cout;
-    s << "A utility to propogate tag values from the entity sets "
+    s << "A utility to propagate tag values from the entity sets "
          "containing mesh entities to the entities contained in "
          "those sets."
       << std::endl

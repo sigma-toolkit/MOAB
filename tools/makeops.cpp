@@ -42,7 +42,7 @@ int main( int argc, char** argv )
 
     if( argc < 2 )
     {
-        std::cout << "Usage: " << argv[0] << " [-h5m] [-vtk] {-ap | -foc | -fs | -cp | -tcp | -thp}" << std::endl;
+        std::cout << "Usage: " << argv[0] << " [-g] [-h5m] [-vtk] {-ap | -foc | -fs | -cp | -tcp | -thp}" << std::endl;
         return 1;
     }
 

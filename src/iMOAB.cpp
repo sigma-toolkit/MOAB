@@ -6404,7 +6404,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
     // asked for (none unless called). Whether the margin of the coverage boxes is enough
     // depends on the meshes, so the kernel decides, and errors at the first partition cut it
     // cannot see across; that error is then given the iMOAB fix, with the halo mbtempest
-    // selects for the method (bilin and intbilin 2 layers, delaunay and invdist 3).
+    // selects for the method (bilin 2 layers; intbilin, intbilingb, delaunay and invdist 3).
     if( rval != moab::MB_SUCCESS && data_intx.pcomm && data_intx.pcomm->size() > 1 &&
         tdata.num_src_ghost_layers != moab::Intx2MeshOnSphere::FULL_COVERAGE )
     {

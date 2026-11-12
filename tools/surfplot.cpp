@@ -16,7 +16,7 @@
 
 static void usage_error( const char* name )
 {
-    std::cerr << "Usage: " << name << " [-g|-p] <Surface_ID> <input_file>" << std::endl
+    std::cerr << "Usage: " << name << " [-g|-p|-s] <Surface_ID> <input_file>" << std::endl
               << "\t-g           -  Write GNU Plot data file (default)." << std::endl
               << "\t-p           -  Write encapsulated postscript file" << std::endl
               << "\t-s           -  Write an SVG file" << std::endl
