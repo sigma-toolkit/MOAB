@@ -98,6 +98,8 @@ void moab::TempestOnlineMap::serializeSparseMatrix( const SparseMatrixType& mat,
 
 #endif
 
+#endif  // MOAB_HAVE_MPI
+
 // InitializeCoordinatesFromMeshFV leaves the corner slots past a face's own vertices at 0, which
 // is a real point (lon 0, lat 0). Pad them by repeating the last vertex, as SCRIP files do. On
 // lat-lon grids TempestRemap already sets the fourth corner of a polar triangle; leave it.
@@ -288,6 +290,8 @@ moab::ErrorCode moab::TempestOnlineMap::use_tagged_centres( DataArray1D< double 
     }
     return moab::MB_SUCCESS;
 }
+
+#ifdef MOAB_HAVE_MPI
 
 int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,
                                                       DataArray1D< double >& vecFaceArea,
