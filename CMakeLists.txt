@@ -115,11 +115,18 @@ set(MOABDocLocation share/doc/moab)
 include ( config/GenerateScript.cmake )
 include ( config/ResolveCompilerPaths.cmake )
 
-# Macro to automatically enable a package if its directory variable is set
+# Enable a package when the user points at it: ENABLE_<PKG> is turned on if
+# <PKG>_DIR, <PKG>_ROOT or any of the extra variable names given (e.g. the
+# Eigen3_DIR that find_package(Eigen3) itself reads) is set to a non-empty
+# value. (An empty value, e.g. -DHDF5_DIR=$UNSET_VAR, no longer enables it.)
 macro(AUTO_ENABLE_PACKAGE PACKAGE_NAME)
-    if (DEFINED ${PACKAGE_NAME}_DIR)
-        set(ENABLE_${PACKAGE_NAME} ON CACHE BOOL "Include ${PACKAGE_NAME} support in the build?" FORCE)
-    endif()
+    foreach (_moab_hint ${PACKAGE_NAME}_DIR ${PACKAGE_NAME}_ROOT ${ARGN})
+        if (DEFINED ${_moab_hint} AND NOT "${${_moab_hint}}" STREQUAL "")
+            set(ENABLE_${PACKAGE_NAME} ON CACHE BOOL "Include ${PACKAGE_NAME} support in the build?" FORCE)
+            message(STATUS "Enabling ${PACKAGE_NAME}: ${_moab_hint}=${${_moab_hint}}")
+            break()
+        endif()
+    endforeach()
 endmacro()
 
 #################################################################################################
@@ -151,16 +158,21 @@ add_feature_info(SharedLibs BUILD_SHARED_LIBS "Should shared or static libraries
 add_feature_info(EnableFortran ENABLE_FORTRAN "Should FORTRAN support be enabled?")
 add_feature_info(Doxygen DOXYGEN_FOUND "Doxygen documentation generator")
 
-# Automatically enable NetCDF if NETCDF_DIR is set
-auto_enable_package(MPI)
+# Automatically enable a package when its location is given
+auto_enable_package(MPI MPI_HOME)
 auto_enable_package(HDF5)
 auto_enable_package(NETCDF)
 auto_enable_package(PNETCDF)
 auto_enable_package(METIS)
 auto_enable_package(PARMETIS)
 auto_enable_package(ZOLTAN)
-auto_enable_package(EIGEN)
+auto_enable_package(EIGEN Eigen3_DIR Eigen3_ROOT EIGEN3_DIR EIGEN3_ROOT EIGEN3_INCLUDE_DIR)
 auto_enable_package(TEMPESTREMAP)
+# MOAB's TempestRemap interface requires Eigen3
+if (ENABLE_TEMPESTREMAP AND NOT ENABLE_EIGEN)
+  message(STATUS "Enabling EIGEN: required by TempestRemap")
+  set(ENABLE_EIGEN ON CACHE BOOL "Should require Eigen3 header-only library?" FORCE)
+endif()
 
 find_package(PkgConfig QUIET)
 
@@ -357,9 +369,10 @@ if ( ENABLE_EIGEN )
     endif()
   endif ( DOWNLOAD_EIGEN AND ENABLE_CPM )
 
-  # search for Eigen3Config.cmake provided by the installed Eigen3 package
-  # Eigen's SameMajorVersion package rejects ranges spanning major versions.
-  find_package(Eigen3 3.4 REQUIRED NO_MODULE QUIET)
+  # Prefer the Eigen3Config.cmake an Eigen install provides (Eigen3_DIR or
+  # CMAKE_PREFIX_PATH). Eigen's SameMajorVersion package rejects ranges
+  # spanning major versions.
+  find_package(Eigen3 3.4 NO_MODULE QUIET)
 
   # Bridge find_package(Eigen3) variables to the EIGEN3_ naming convention
   # used by SET_VARS_IF_FOUND (which sets MOAB_HAVE_EIGEN3) and all source
@@ -367,6 +380,34 @@ if ( ENABLE_EIGEN )
   if (Eigen3_FOUND)
     set(EIGEN3_FOUND TRUE)
     get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+  else()
+    # Header-only installs without CMake package files (e.g. a copied
+    # include/eigen3 tree, or a distro package): locate Eigen/Dense from the
+    # usual hints and check the version from Eigen/src/Core/util/Macros.h.
+    find_path(EIGEN3_INCLUDE_DIR NAMES Eigen/Dense signature_of_eigen3_matrix_library
+      HINTS ${EIGEN3_INCLUDE_DIR} ${EIGEN3_DIR} ${EIGEN3_ROOT} ${EIGEN_DIR} ${EIGEN_ROOT} ${Eigen3_DIR} ${Eigen3_ROOT}
+            ENV EIGEN3_DIR ENV EIGEN3_ROOT ENV EIGEN_DIR ENV EIGEN_ROOT
+      PATH_SUFFIXES include/eigen3 eigen3 include)
+    if (EIGEN3_INCLUDE_DIR AND EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
+      file(STRINGS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h" _moab_eigen_ver
+           REGEX "#define[ \t]+EIGEN_(WORLD|MAJOR|MINOR)_VERSION[ \t]+[0-9]+")
+      string(REGEX REPLACE ".*EIGEN_WORLD_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ew "${_moab_eigen_ver}")
+      string(REGEX REPLACE ".*EIGEN_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_em "${_moab_eigen_ver}")
+      string(REGEX REPLACE ".*EIGEN_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_en "${_moab_eigen_ver}")
+      set(EIGEN3_VERSION "${_moab_ew}.${_moab_em}.${_moab_en}")
+      if (EIGEN3_VERSION VERSION_LESS 3.4 OR NOT _moab_ew EQUAL 3)
+        message(FATAL_ERROR "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or a later 3.x")
+      endif()
+      set(EIGEN3_FOUND TRUE)
+      if (NOT TARGET Eigen3::Eigen)
+        add_library(Eigen3::Eigen INTERFACE IMPORTED)
+        set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
+      endif()
+      message(STATUS "Found Eigen3 ${EIGEN3_VERSION} headers (no Eigen3Config.cmake): ${EIGEN3_INCLUDE_DIR}")
+    else()
+      message(FATAL_ERROR "ENABLE_EIGEN is on but Eigen3 was not found: set Eigen3_DIR to the directory holding "
+                          "Eigen3Config.cmake, or EIGEN3_DIR to an Eigen install prefix or include directory")
+    endif()
   endif()
 
   message(STATUS "Found Eigen3: ${EIGEN3_INCLUDE_DIR}")
