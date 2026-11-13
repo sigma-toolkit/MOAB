@@ -467,7 +467,10 @@ def scenarios(script, fakes, src, workroot):
     add("cmake: shared adds install rpath", P + ["--build-system=cmake", "--shared"],
         out_has=["-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"])
     add("spack spec (full)", ["--print-spack-spec", "--src-dir=" + src, "--download-all"],
-        out_has=["+hdf5", "+netcdf", "+metis", "+parmetis", "+zoltan", "^parmetis"])
+        out_has=["moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +parmetis +tempest", "^hdf5+mpi"],
+        out_not=["+tempestremap", "parallel-netcdf +", "tempest-remap"])
+    add("spack spec: no +tempest without NetCDF (Spack's moab requires +hdf5 +netcdf)",
+        ["--print-spack-spec", "--src-dir=" + src], out_has=["~netcdf", "NOTE: TempestRemap left out"], out_not=["~parmetis +tempest"])
     add("spack spec (bare serial)", ["--print-spack-spec", "--src-dir=" + src, "--serial-build", "--without-e3sm-tpls"],
         out_has=["~mpi"], out_not=["+zoltan", "    ^", "    %\n"])
     add("dry-run lists every TPL", ["--dry-run", "--verbose", "--src-dir=" + src, "--download-all"],

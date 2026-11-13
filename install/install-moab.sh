@@ -71,6 +71,7 @@ CLEAN_TPLS="${CLEAN_TPLS:-no}"
 DRY_RUN="${DRY_RUN:-no}"
 PRINT_MODE="${PRINT_MODE:-no}"
 PRINT_SPACK_SPEC="${PRINT_SPACK_SPEC:-no}"
+PRINT_PLAN="${PRINT_PLAN:-no}"
 VERBOSE="${VERBOSE:-no}"
 RECONFIGURE="${RECONFIGURE:-no}"
 SKIP_MPI_VALIDATION="${SKIP_MPI_VALIDATION:-no}"
@@ -639,6 +640,9 @@ Common options:
   --dry-run             Print all commands, do nothing
   --print               Print only the resolved MOAB configure/cmake command
                         (copy-pasteable, no banner). Implies --dry-run.
+  --print-plan          Print the resolved plan (machine, compilers, every
+                        TPL's mode/root/source) as tab-separated lines, for
+                        tools such as suggest_configuration.sh. Implies --dry-run.
   --print-spack-spec    Print a Spack spec equivalent to the resolved config
                         (compiler family, MPI, TPL versions). User must run
                         spack themselves: spack install \$(install-moab.sh
@@ -822,6 +826,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run)         DRY_RUN=yes ;;
         --print)           PRINT_MODE=yes; DRY_RUN=yes ;;
         --print-spack-spec) PRINT_SPACK_SPEC=yes; DRY_RUN=yes ;;
+        --print-plan)      PRINT_PLAN=yes; DRY_RUN=yes ;;
         --extra=*)               EXTRA_MOAB_ARGS="${1#*=}" ;;
         --extra-zoltan=*)        EXTRA_ZOLTAN_ARGS="${1#*=}" ;;
         --extra-tempestremap=*)  EXTRA_TEMPESTREMAP_ARGS="${1#*=}" ;;
@@ -3425,85 +3430,76 @@ print_moab_command() {
 #   nvhpc   -> nvhpc
 #   aocc    -> aocc
 #   cray    -> cce      (Cray CCE)
+# MPI implementation behind the resolved wrappers, as a Spack package name.
+detect_mpi_provider() {
+    if detect_cray_env && [[ -z "${MPI_ROOT:-}" ]]; then printf 'cray-mpich'; return 0; fi
+    if "$CC_BIN" -showme:version >/dev/null 2>&1; then printf 'openmpi'; return 0; fi
+    local show; show="$("$CC_BIN" -show 2>/dev/null || true)"
+    case "$show" in
+        *mpich*|*MPICH*) printf 'mpich'; return 0 ;;
+        *intel*|*impi*)  printf 'intel-oneapi-mpi'; return 0 ;;
+        *mvapich*)       printf 'mvapich2'; return 0 ;;
+    esac
+    case "${MPI_ROOT:-}$CC_BIN" in
+        *openmpi*) printf 'openmpi' ;; *mvapich*) printf 'mvapich2' ;;
+        *mpich*)   printf 'mpich' ;;   *)         printf 'mpi' ;;   # virtual: let Spack choose
+    esac
+}
+
+# Emit a Spack spec equivalent to the resolved configuration, using the
+# variants of Spack's builtin "moab" package (mpi, hdf5, netcdf, pnetcdf,
+# zoltan, eigen, metis, parmetis, tempest, shared, debug). Doesn't run Spack.
+# TPL versions are left to Spack's concretizer (its moab@5.5:/master pins
+# tempestremap@2.2); pin them by hand if you need reproducibility.
+#
+# Compiler family mapping (E3SM CIME -> Spack): gnu -> gcc, nvidia -> nvhpc,
+# cray -> cce; intel, oneapi, aocc, nvhpc pass through.
+_spack_onoff() { if tpl_on "$1"; then printf '+%s' "$2"; else printf '~%s' "$2"; fi; }
 print_spack_spec() {
     local spack_compiler="$COMPILER_FAMILY"
     case "$COMPILER_FAMILY" in
         gnu)     spack_compiler="gcc" ;;
         nvidia)  spack_compiler="nvhpc" ;;
         cray)    spack_compiler="cce" ;;
-        # intel, oneapi, aocc, nvhpc -- pass through unchanged
     esac
-
-    # MPI lib hint: derive from CC_BIN basename if available
-    local mpi_lib="mpich"   # safe default
-    case "$(basename "$CC_BIN" 2>/dev/null)" in
-        mpicc|cc)
-            # Canonical wrapper -- guess from MPILIBS in the machine entry
-            if [[ "$MACHINE_NAME" == perlmutter || "$MACHINE_NAME" == pmgpu || "$MACHINE_NAME" == crux ]]; then
-                mpi_lib="cray-mpich"
-            elif [[ "$MACHINE_NAME" == bebop || "$MACHINE_NAME" == improv ]]; then
-                mpi_lib="openmpi"
-            fi
-            ;;
-    esac
-
-    # HDF5/NetCDF are optional -- only claim the variant/dependency when
-    # actually enabled, so the emitted spec matches what's really being built.
-    # MPI/PNetCDF/Zoltan are skipped entirely under --serial-build.
-    local hdf5_mpi_variant="+mpi" deps=() variants=""
-    if [[ "$SERIAL_BUILD" == "yes" ]]; then
-        hdf5_mpi_variant="~mpi"
-        variants="~mpi"
-    else
-        variants="+mpi"
-        deps+=( "^${mpi_lib}" )
+    local v=() deps=() notes=()
+    if [[ "$SERIAL_BUILD" == "yes" ]]; then v+=( "~mpi" ); else v+=( "+mpi" ); fi
+    v+=( "$(_spack_onoff hdf5 hdf5)" "$(_spack_onoff netcdf netcdf)" )
+    [[ "$SERIAL_BUILD" != "yes" ]] && v+=( "$(_spack_onoff pnetcdf pnetcdf)" )
+    v+=( "$(_spack_onoff zoltan zoltan)" "$(_spack_onoff eigen3 eigen)" "$(_spack_onoff metis metis)" )
+    [[ "$SERIAL_BUILD" != "yes" ]] && v+=( "$(_spack_onoff parmetis parmetis)" )
+    if tpl_on tempestremap; then
+        if tpl_on hdf5 && tpl_on netcdf; then
+            v+=( "+tempest" )
+        else
+            notes+=( "TempestRemap left out: Spack's moab allows +tempest only together with +hdf5 +netcdf" )
+        fi
     fi
-    tpl_on tempestremap && { variants="$variants +tempestremap"; deps+=( "^tempest-remap@master" ); }
-    tpl_on eigen3       && { variants="$variants +eigen";        deps+=( "^eigen" ); }
-    tpl_on pnetcdf      && { variants="$variants +parallel-netcdf"; deps+=( "^parallel-netcdf" ); }
-    tpl_on zoltan       && { variants="$variants +zoltan";       deps+=( "^zoltan" ); }
-    tpl_on metis        && { variants="$variants +metis";        deps+=( "^metis" ); }
-    tpl_on parmetis     && { variants="$variants +parmetis";     deps+=( "^parmetis" ); }
-    tpl_on hdf5         && { variants="$variants +hdf5";   deps+=( "^hdf5${hdf5_mpi_variant}" ); }
-    tpl_on netcdf       && { variants="$variants +netcdf"; deps+=( "^netcdf-c${hdf5_mpi_variant}" ); }
+    [[ "$ENABLE_SHARED" == "yes" ]] && v+=( "+shared" )
+    [[ "$ENABLE_DEBUG" == "yes" ]] && v+=( "+debug" )
+    if [[ "$SERIAL_BUILD" != "yes" ]]; then
+        local mpi; mpi="$(detect_mpi_provider)"
+        [[ "$mpi" != "mpi" ]] && deps+=( "^$mpi" )
+        tpl_on hdf5 && deps+=( "^hdf5+mpi" )
+    else
+        tpl_on hdf5 && deps+=( "^hdf5~mpi" )
+    fi
 
-    cat <<EOF
-# Spack spec for MOAB matching this $PROFILE-profile / --machine=$MACHINE_NAME / --compiler=$COMPILER_FAMILY config.
-#
-# Usage:
-#     spack install \$(install-moab.sh --print-spack-spec [...same flags...])
-#
-# Versions for compiler/MPI/HDF5/NetCDF/PNetCDF are deliberately unspecified
-# so spack picks your site's preferred (or whatever is concretized first).
-# Pin them by hand when reproducibility matters, e.g.:
-#     spec += " ^hdf5@1.12.3 ^openmpi@4.1.8"
-#
-EOF
-    # Compiler constraint only when known (no machine detected -> no family)
-    local cline=""; [[ -n "$spack_compiler" ]] && cline="%$spack_compiler"
-    local lines=( "moab @master $variants" )
-    [[ -n "$cline" ]] && lines+=( "$cline" )
+    printf '# Spack spec for MOAB matching this %s-profile%s%s configuration.\n' \
+        "$PROFILE" "${MACHINE_NAME:+ / --machine=$MACHINE_NAME}" "${COMPILER_FAMILY:+ / --compiler=$COMPILER_FAMILY}"
+    printf '# Variants are those of Spack'"'"'s builtin "moab" package.\n#\n# Usage:\n'
+    printf '#     spack install $(install-moab.sh --print-spack-spec [...same flags...] | grep -v "^#")\n#\n'
+    printf '# TPL versions are left to Spack'"'"'s concretizer; pin them when reproducibility\n'
+    printf '# matters, e.g. ^hdf5@1.14.3 ^netcdf-c@4.9.2 ^parallel-netcdf@1.12.3.\n'
+    local n
+    for n in ${notes[@]+"${notes[@]}"}; do printf '# NOTE: %s\n' "$n"; done
+    local lines=( "moab@master ${v[*]}" )
+    [[ -n "$spack_compiler" ]] && lines+=( "%$spack_compiler" )
     lines+=( ${deps[@]+"${deps[@]}"} )
     printf '%s' "${lines[0]}"
     local k
     for (( k = 1; k < ${#lines[@]}; k++ )); do printf ' \\\n    %s' "${lines[$k]}"; done
     printf '\n'
-    deps=()
-    local i last=$(( ${#deps[@]} - 1 ))
-    for i in ${deps[@]+"${!deps[@]}"}; do
-        if (( i == last )); then
-            printf '    %s\n' "${deps[$i]}"
-        else
-            printf '    %s \\\n' "${deps[$i]}"
-        fi
-    done
-    printf '#\n'
-    printf "# install-moab.sh's pinned TPL versions (for reference; spack package\n"
-    printf '# versioning may differ -- e.g. spack zoltan@3.901 == upstream v3.9.1):\n'
-    local t
-    for t in $ALL_TPLS; do
-        tpl_on "$t" && printf '#   %-12s %s\n' "$t" "$(tpl_version "$t")"
-    done
     return 0
 }
 
@@ -3735,6 +3731,40 @@ fi
 
 if [[ "$PRINT_SPACK_SPEC" == "yes" ]]; then
     print_spack_spec
+    exit 0
+fi
+
+# Machine-readable resolved plan (used by suggest_configuration.sh): one
+# "key<TAB>value" line per setting, and one
+# "tpl<TAB>name<TAB>mode<TAB>root<TAB>source<TAB>version" line per TPL.
+if [[ "$PRINT_PLAN" == "yes" ]]; then
+    _pl() { printf '%s\t%s\n' "$1" "$2"; }
+    _pl plan_version 1
+    _pl profile "$PROFILE"
+    _pl machine "${MACHINE_NAME:-}"
+    _pl compiler_family "${COMPILER_FAMILY:-}"
+    _pl e3sm_name "${MACHINE_META_E3SM_NAME:-}"
+    _pl last_validated "${MACHINE_META_LAST_VALIDATED:-}"
+    _pl module_hint "${MACHINE_META_STANDALONE_HINT:-}"
+    _pl machine_notes "${MACHINE_META_NOTES:-}"
+    _pl cray "$(detect_cray_env && echo yes || echo no)"
+    _pl build_system "$BUILD_SYSTEM"
+    _pl serial "$SERIAL_BUILD"
+    _pl cc "$CC_BIN"; _pl cxx "$CXX_BIN"; _pl fc "$FC_BIN"; _pl f77 "$F77_BIN"
+    _pl mpi_root "${MPI_ROOT:-}"
+    _pl shared "$ENABLE_SHARED"; _pl static "$ENABLE_STATIC"
+    _pl debug "$ENABLE_DEBUG"; _pl optimize "$ENABLE_OPTIMIZE"
+    _pl prefix "$PREFIX_PATH"; _pl tpl_prefix "$TPL_PREFIX"
+    _pl build_dir "$BUILD_DIR"; _pl src_dir "$MOAB_SRC_DIR"
+    _pl src_managed "$([[ "${_USER_SET_MOAB_SRC:-no}" == "yes" ]] && echo no || echo yes)"
+    _pl moab_repo "$MOAB_REPO_URL"; _pl moab_branch "$MOAB_BRANCH"
+    _pl tpl_mirror "$TPL_MIRROR"
+    _pl with_e3sm_tpls "$WITH_E3SM_TPLS"; _pl download_all "$DOWNLOAD_ALL"
+    for _t in $ALL_TPLS; do
+        _u=""
+        [[ "$(tpl_mode "$_t")" == "build" ]] && { _u="$(tpl_git_repo "$_t")"; [[ -n "$_u" ]] || _u="$(tpl_url "$_t")"; }
+        printf 'tpl\t%s\t%s\t%s\t%s\t%s\t%s\n' "$_t" "$(tpl_mode "$_t")" "$(tpl_root "$_t")" "$(tpl_src "$_t")" "$(tpl_version "$_t")" "$_u"
+    done
     exit 0
 fi
 
