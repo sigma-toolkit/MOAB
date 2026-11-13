@@ -10,6 +10,9 @@
 #define NCHELPER_HPP
 
 #include "ReadNC.hpp"
+#include "moab/MergeMesh.hpp"
+
+#include <map>
 
 #ifdef WIN32
 #ifdef size_t
@@ -118,6 +121,18 @@ class NCHelper
             coords[2] = z;
         }
     };
+
+    //! Insert \p pt into a tolerant vertex map. A corner that several cells write slightly
+    //! differently (lon -0.1022727... in one cell, 359.8977... in the next) lands on one key;
+    //! keep the componentwise minimum of all its copies rather than the first one inserted, so
+    //! the vertex does not depend on which cells were visited first or which a rank holds. The
+    //! key moves by far less than the tolerance, so the map ordering is unaffected.
+    static void insert_vertex_folded( std::map< Node3D, EntityHandle >& vertex_map, const Node3D& pt )
+    {
+        auto inserted = vertex_map.emplace( pt, 0 );
+        double* rep   = const_cast< Node3D& >( inserted.first->first ).coords;
+        MergeMesh::fold_min_coords( rep, inserted.second ? rep : pt.coords );
+    }
 
   protected:
     //! Separate set and non-set variables (common to scd mesh and ucd mesh)

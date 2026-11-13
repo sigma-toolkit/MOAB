@@ -21,6 +21,8 @@
 #endif
 #endif
 
+#include <algorithm>
+#include <cmath>
 #include <iostream>
 #include "moab/Core.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
@@ -37,6 +39,10 @@
 #include "Internals.hpp"
 #include "TestRunner.hpp"
 
+#ifdef MOAB_HAVE_NETCDF
+#include <netcdf.h>
+#endif
+
 using namespace moab;
 
 static const double radius               = 1.0;
@@ -51,6 +57,10 @@ void test_tempest_ico_create();
 void test_tempest_mpas_create();
 void test_tempest_overlap_combinations();
 void test_tempest_to_moab_convert();
+void test_map_corner_padding();
+void test_map_coordinates_from_scrip();
+void test_map_coordinates_from_converted_scrip();
+void test_map_normalize();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
 void test_pnetcdf_parallel_read();
@@ -71,6 +81,10 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_tempest_mpas_create );
     REGISTER_TEST( test_tempest_overlap_combinations );
     REGISTER_TEST( test_tempest_to_moab_convert );
+    REGISTER_TEST( test_map_corner_padding );
+    REGISTER_TEST( test_map_coordinates_from_scrip );
+    REGISTER_TEST( test_map_coordinates_from_converted_scrip );
+    REGISTER_TEST( test_map_normalize );
 #endif
 
     // Full SCRIP map I/O round-trip via PnetCDF (no NetCDF required): generate meshes
@@ -250,6 +264,418 @@ void test_tempest_to_moab_convert()
     delete pcomm;
 #endif
     delete mbCore;
+}
+
+// Corner slots past a cell's own vertices must repeat its last vertex (SCRIP convention), not
+// hold 0, which is the real point (lon 0, lat 0). The ICOD5 target mixes pentagons and hexagons.
+void test_map_corner_padding()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    Mesh* srcMesh = new Mesh();
+    Mesh* tgtMesh = new Mesh();
+    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "NetCDF4" ) );
+    CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "NetCDF4" ) );
+
+    moab::Interface* mb = new( std::nothrow ) moab::Core;
+    CHECK( NULL != mb );
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->meshValidate     = true;
+    remapper->constructEdgeMap = false;
+    moab::ErrorCode rval       = remapper->initialize();CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::SourceMesh, srcMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::SourceMesh );CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::TargetMesh, tgtMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::TargetMesh );CHECK_ERR( rval );
+    rval = remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 );CHECK_ERR( rval );
+    rval = remapper->ComputeOverlapMesh( true, false );CHECK_ERR( rval );
+
+    moab::TempestOnlineMap* onlinemap = new moab::TempestOnlineMap( remapper );
+    GenerateOfflineMapAlgorithmOptions mapOptions;
+    mapOptions.nPin     = 1;
+    mapOptions.nPout    = 1;
+    mapOptions.fNoCheck = true;
+    rval                = onlinemap->GenerateRemappingWeights( "fv", "fv", mapOptions );CHECK_ERR( rval );
+    std::stringstream fname;
+    fname << "corner_padding_map_" << wrank << ".nc";
+    std::map< std::string, std::string > attrMap;
+    rval = onlinemap->WriteParallelMap( fname.str(), attrMap );CHECK_ERR( rval );
+#ifdef MOAB_HAVE_HDF5
+    std::stringstream hname;
+    hname << "corner_padding_map_" << wrank << ".h5m";
+    rval = onlinemap->WriteParallelMap( hname.str(), attrMap );CHECK_ERR( rval );
+#endif
+    delete onlinemap;
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+
+    int ncid, dimid, varx, vary;
+    size_t nb, nvb;
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &ncid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "n_b", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &nb ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "nv_b", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &nvb ) );
+    CHECK_EQUAL( (size_t)6, nvb );
+    std::vector< double > xv( nb * nvb ), yv( nb * nvb );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "xv_b", &varx ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "yv_b", &vary ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, varx, xv.data() ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, vary, yv.data() ) );
+    nc_close( ncid );
+    remove( fname.str().c_str() );
+
+    // a pentagon has its fifth corner repeated in the sixth slot; the 12 pentagons of the
+    // icosahedral dual are the only cells with a repeat, and no slot is (0, 0)
+    auto check_padding = [&]( const double* xv, const double* yv ) {
+        int npentagons = 0;
+        for( size_t i = 0; i < nb; i++ )
+        {
+            const double* x = &xv[i * nvb];
+            const double* y = &yv[i * nvb];
+            for( size_t k = 0; k < nvb; k++ )
+                CHECK( !( x[k] == 0.0 && y[k] == 0.0 ) );
+            if( x[5] == x[4] && y[5] == y[4] ) npentagons++;
+        }
+        CHECK_EQUAL( 12, npentagons );
+    };
+    check_padding( xv.data(), yv.data() );
+
+#ifdef MOAB_HAVE_HDF5
+    // the HDF5 map writer pads the same way
+    {
+        moab::Core mbh;
+        rval = mbh.load_file( hname.str().c_str() );CHECK_ERR( rval );
+        moab::Tag tags[2];
+        rval = mbh.tag_get_handle( "TargetCoordVertexLon", tags[0] );CHECK_ERR( rval );
+        rval = mbh.tag_get_handle( "TargetCoordVertexLat", tags[1] );CHECK_ERR( rval );
+        moab::Range sets;
+        rval = mbh.get_entities_by_type_and_tag( 0, moab::MBENTITYSET, tags, NULL, 1, sets );CHECK_ERR( rval );
+        CHECK_EQUAL( (size_t)1, sets.size() );
+        moab::EntityHandle set = sets.front();
+        const void* data[2];
+        int len[2];
+        rval = mbh.tag_get_by_ptr( tags[0], &set, 1, &data[0], &len[0] );CHECK_ERR( rval );
+        rval = mbh.tag_get_by_ptr( tags[1], &set, 1, &data[1], &len[1] );CHECK_ERR( rval );
+        CHECK_EQUAL( (int)( nb * nvb ), len[0] );
+        CHECK_EQUAL( len[0], len[1] );
+        check_padding( static_cast< const double* >( data[0] ), static_cast< const double* >( data[1] ) );
+    }
+    remove( hname.str().c_str() );
+#endif
+}
+
+// FV order-1 map of a mesh file onto itself, written with WriteParallelMap.
+static void write_self_map( const std::string& meshFile, const std::map< std::string, std::string >& attrMap,
+                            const std::string& mapFile )
+{
+    moab::Interface* mb = new( std::nothrow ) moab::Core;
+    CHECK( NULL != mb );
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->meshValidate     = true;
+    remapper->constructEdgeMap = false;
+    moab::ErrorCode rval       = remapper->initialize();CHECK_ERR( rval );
+    std::vector< int > metadata;
+    rval = remapper->LoadNativeMesh( meshFile, remapper->GetMeshSet( moab::Remapper::SourceMesh ), metadata );CHECK_ERR( rval );
+    rval = remapper->LoadNativeMesh( meshFile, remapper->GetMeshSet( moab::Remapper::TargetMesh ), metadata );CHECK_ERR( rval );
+    moab::IntxAreaUtils areaAdaptor;
+    for( int ctx = 0; ctx < 2; ctx++ )
+    {
+        moab::EntityHandle set = remapper->GetMeshSet( ctx == 0 ? moab::Remapper::SourceMesh : moab::Remapper::TargetMesh );
+        rval = moab::IntxUtils::fix_degenerate_quads( mb, set );CHECK_ERR( rval );
+        rval = areaAdaptor.positive_orientation( mb, set, 1.0 );CHECK_ERR( rval );
+    }
+    rval = remapper->ConvertMeshToTempest( moab::Remapper::SourceMesh );CHECK_ERR( rval );
+    rval = remapper->ConvertMeshToTempest( moab::Remapper::TargetMesh );CHECK_ERR( rval );
+    rval = remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 );CHECK_ERR( rval );
+    rval = remapper->ComputeOverlapMesh( true, false );CHECK_ERR( rval );
+
+    moab::TempestOnlineMap* onlinemap = new moab::TempestOnlineMap( remapper );
+    GenerateOfflineMapAlgorithmOptions mapOptions;
+    mapOptions.nPin     = 1;
+    mapOptions.nPout    = 1;
+    mapOptions.fNoCheck = true;
+    rval                = onlinemap->GenerateRemappingWeights( "fv", "fv", mapOptions );CHECK_ERR( rval );
+    rval = onlinemap->WriteParallelMap( mapFile, attrMap );CHECK_ERR( rval );
+    delete onlinemap;
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+}
+
+// Read a whole variable of an open NetCDF file.
+static std::vector< double > read_nc_var( int ncid, const char* name )
+{
+    int vid, nd, dims[2];
+    size_t n = 1, len;
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, name, &vid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varndims( ncid, vid, &nd ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_vardimid( ncid, vid, dims ) );
+    for( int d = 0; d < nd; d++ )
+    {
+        nc_inq_dimlen( ncid, dims[d], &len );
+        n *= len;
+    }
+    std::vector< double > v( n );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, vid, v.data() ) );
+    return v;
+}
+
+// When a side of an FV map comes from a SCRIP grid named in domain_a / domain_b, the map's
+// centres and corners are that file's, bit for bit, as in TempestRemap. The mesh-derived values
+// differ: centres are corner averages, corners have been through xyz, and the two pole corners of
+// each polar cell of this lat-lon grid are merged into one vertex.
+void test_map_coordinates_from_scrip()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    const std::string grid = STRINGIFY( MESHDIR ) "/SCRIPgrid_2x2_nomask_c210211.nc";
+    std::stringstream fname;
+    fname << "scrip_coords_map_" << wrank << ".nc";
+    std::map< std::string, std::string > attrMap;
+    attrMap["domain_a"] = grid;
+    attrMap["domain_b"] = grid;
+    write_self_map( grid, attrMap, fname.str() );
+
+    int gid, mid;
+    CHECK_EQUAL( NC_NOERR, nc_open( grid.c_str(), NC_NOWRITE, &gid ) );
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &mid ) );
+    const char* fileVars[4] = { "grid_center_lon", "grid_center_lat", "grid_corner_lon", "grid_corner_lat" };
+    const char* mapVars[8]  = { "xc_a", "yc_a", "xv_a", "yv_a", "xc_b", "yc_b", "xv_b", "yv_b" };
+    for( int k = 0; k < 8; k++ )
+    {
+        int fv, mv, nd, dims[2];
+        size_t nf = 1, nm = 1, len;
+        CHECK_EQUAL( NC_NOERR, nc_inq_varid( gid, fileVars[k % 4], &fv ) );
+        CHECK_EQUAL( NC_NOERR, nc_inq_varid( mid, mapVars[k], &mv ) );
+        CHECK_EQUAL( NC_NOERR, nc_inq_varndims( gid, fv, &nd ) );
+        CHECK_EQUAL( NC_NOERR, nc_inq_vardimid( gid, fv, dims ) );
+        for( int d = 0; d < nd; d++ )
+        {
+            nc_inq_dimlen( gid, dims[d], &len );
+            nf *= len;
+        }
+        CHECK_EQUAL( NC_NOERR, nc_inq_varndims( mid, mv, &nd ) );
+        CHECK_EQUAL( NC_NOERR, nc_inq_vardimid( mid, mv, dims ) );
+        for( int d = 0; d < nd; d++ )
+        {
+            nc_inq_dimlen( mid, dims[d], &len );
+            nm *= len;
+        }
+        CHECK_EQUAL( nf, nm );
+        std::vector< double > a( nf ), b( nm );
+        CHECK_EQUAL( NC_NOERR, nc_get_var_double( gid, fv, a.data() ) );
+        CHECK_EQUAL( NC_NOERR, nc_get_var_double( mid, mv, b.data() ) );
+        size_t ndiff = 0;
+        for( size_t i = 0; i < nf; i++ )
+            if( a[i] != b[i] ) ndiff++;
+        std::cout << "  " << mapVars[k] << ": " << ndiff << " of " << nf << " values differ from " << fileVars[k % 4]
+                  << "\n";
+        CHECK_EQUAL( (size_t)0, ndiff );
+    }
+    nc_close( gid );
+    nc_close( mid );
+    remove( fname.str().c_str() );
+}
+
+// A SCRIP grid converted to h5m (as mbconvert does) carries the grid's centres as tags, so a map
+// computed from the h5m, with no grid file named, has the file's centres bit for bit, in both the
+// SCRIP and the HDF5 map formats. Its corners
+// come from the mesh vertices, within 2 ulp of the file's latitudes on this grid (latitude from
+// asin(z) was off by 4 here, and by up to 25 next to the poles of a 0.25 degree grid).
+void test_map_coordinates_from_converted_scrip()
+{
+#ifdef MOAB_HAVE_HDF5
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    const std::string grid = STRINGIFY( MESHDIR ) "/SCRIPgrid_2x2_nomask_c210211.nc";
+    std::stringstream h5m, fname;
+    h5m << "scrip_converted_" << wrank << ".h5m";
+    fname << "scrip_converted_map_" << wrank << ".nc";
+    {
+        moab::Core mb;
+        moab::ErrorCode rval = mb.load_file( grid.c_str() );CHECK_ERR( rval );
+        rval = mb.write_file( h5m.str().c_str() );CHECK_ERR( rval );
+    }
+    write_self_map( h5m.str(), std::map< std::string, std::string >(), fname.str() );
+
+    int gid, mid;
+    CHECK_EQUAL( NC_NOERR, nc_open( grid.c_str(), NC_NOWRITE, &gid ) );
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &mid ) );
+    const std::vector< double > cLon = read_nc_var( gid, "grid_center_lon" ), cLat = read_nc_var( gid, "grid_center_lat" );
+    const std::vector< double > vLat = read_nc_var( gid, "grid_corner_lat" );
+    for( int side = 0; side < 2; side++ )
+    {
+        const std::vector< double > xc = read_nc_var( mid, side ? "xc_b" : "xc_a" );
+        const std::vector< double > yc = read_nc_var( mid, side ? "yc_b" : "yc_a" );
+        const std::vector< double > yv = read_nc_var( mid, side ? "yv_b" : "yv_a" );
+        CHECK_EQUAL( cLon.size(), xc.size() );
+        CHECK_EQUAL( vLat.size(), yv.size() );
+        size_t ndiff = 0;
+        for( size_t i = 0; i < xc.size(); i++ )
+            if( xc[i] != cLon[i] || yc[i] != cLat[i] ) ndiff++;
+        std::cout << "  centres side " << side << ": " << ndiff << " of " << xc.size() << " differ from the file\n";
+        CHECK_EQUAL( (size_t)0, ndiff );
+
+        // corner latitudes, in cells away from the poles (the polar cells are triangles in the mesh,
+        // so their corner lists are not comparable entry by entry)
+        const size_t nc = vLat.size() / cLat.size();
+        double worst    = 0.0;
+        for( size_t i = 0; i < cLat.size(); i++ )
+        {
+            bool polar = false;
+            for( size_t j = 0; j < nc; j++ )
+                polar = polar || fabs( vLat[i * nc + j] ) == 90.0;
+            for( size_t j = 0; j < nc && !polar; j++ )
+            {
+                const double f = vLat[i * nc + j], ulp = std::nextafter( fabs( f ), HUGE_VAL ) - fabs( f );
+                worst = std::max( worst, fabs( yv[i * nc + j] - f ) / ulp );
+            }
+        }
+        std::cout << "  corner latitudes side " << side << ": within " << worst << " ulp of the file\n";
+        CHECK( worst <= 3.0 );
+    }
+    nc_close( gid );
+    nc_close( mid );
+    remove( fname.str().c_str() );
+
+    // the HDF5 map writer too; its centre arrays are in local cell order, so compare them with the
+    // file's as sorted (lon, lat) pairs
+    std::stringstream hname;
+    hname << "scrip_converted_map_" << wrank << ".h5m";
+    write_self_map( h5m.str(), std::map< std::string, std::string >(), hname.str() );
+    std::vector< std::pair< double, double > > filePairs( cLon.size() );
+    for( size_t i = 0; i < cLon.size(); i++ )
+        filePairs[i] = std::make_pair( cLon[i], cLat[i] );
+    std::sort( filePairs.begin(), filePairs.end() );
+    {
+        moab::Core mb;
+        moab::ErrorCode rval = mb.load_file( hname.str().c_str() );CHECK_ERR( rval );
+        const char* names[2][2] = { { "SourceCoordCenterLon", "SourceCoordCenterLat" },
+                                    { "TargetCoordCenterLon", "TargetCoordCenterLat" } };
+        for( int side = 0; side < 2; side++ )
+        {
+            moab::Tag tags[2];
+            rval = mb.tag_get_handle( names[side][0], tags[0] );CHECK_ERR( rval );
+            rval = mb.tag_get_handle( names[side][1], tags[1] );CHECK_ERR( rval );
+            moab::Range sets;
+            rval = mb.get_entities_by_type_and_tag( 0, moab::MBENTITYSET, tags, NULL, 1, sets );CHECK_ERR( rval );
+            CHECK_EQUAL( (size_t)1, sets.size() );
+            const void* data[2];
+            int len[2];
+            moab::EntityHandle set = sets.front();
+            rval = mb.tag_get_by_ptr( tags[0], &set, 1, &data[0], &len[0] );CHECK_ERR( rval );
+            rval = mb.tag_get_by_ptr( tags[1], &set, 1, &data[1], &len[1] );CHECK_ERR( rval );
+            CHECK_EQUAL( (int)cLon.size(), len[0] );
+            CHECK_EQUAL( len[0], len[1] );
+            std::vector< std::pair< double, double > > mapPairs( len[0] );
+            for( int i = 0; i < len[0]; i++ )
+                mapPairs[i] = std::make_pair( static_cast< const double* >( data[0] )[i],
+                                              static_cast< const double* >( data[1] )[i] );
+            std::sort( mapPairs.begin(), mapPairs.end() );
+            size_t ndiff = 0;
+            for( size_t i = 0; i < mapPairs.size(); i++ )
+                if( mapPairs[i] != filePairs[i] ) ndiff++;
+            std::cout << "  HDF5 map centres side " << side << ": " << ndiff << " of " << mapPairs.size()
+                      << " differ from the file\n";
+            CHECK_EQUAL( (size_t)0, ndiff );
+        }
+    }
+    remove( hname.str().c_str() );
+    remove( h5m.str().c_str() );
+#endif
+}
+
+// The "normalize" method scales every row of the finished map to sum to one, as TempestRemap's
+// GenerateOfflineMap does; it used to be rejected as an invalid method.
+void test_map_normalize()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    Mesh* srcMesh = new Mesh();
+    Mesh* tgtMesh = new Mesh();
+    CHECK_EQUAL( 0, GenerateCSMesh( *srcMesh, 5, "", "NetCDF4" ) );
+    CHECK_EQUAL( 0, GenerateICOMesh( *tgtMesh, 5, true, "", "NetCDF4" ) );
+
+    moab::Interface* mb = new( std::nothrow ) moab::Core;
+    CHECK( NULL != mb );
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->meshValidate     = true;
+    remapper->constructEdgeMap = false;
+    moab::ErrorCode rval       = remapper->initialize();CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::SourceMesh, srcMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::SourceMesh );CHECK_ERR( rval );
+    remapper->SetMesh( moab::Remapper::TargetMesh, tgtMesh );
+    rval = remapper->ConvertTempestMesh( moab::Remapper::TargetMesh );CHECK_ERR( rval );
+    rval = remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 );CHECK_ERR( rval );
+    rval = remapper->ComputeOverlapMesh( true, false );CHECK_ERR( rval );
+
+    moab::TempestOnlineMap* onlinemap = new moab::TempestOnlineMap( remapper );
+    GenerateOfflineMapAlgorithmOptions mapOptions;
+    mapOptions.nPin      = 1;
+    mapOptions.nPout     = 1;
+    mapOptions.fNoCheck  = true;
+    mapOptions.strMethod = "normalize;";
+    rval                 = onlinemap->GenerateRemappingWeights( "fv", "fv", mapOptions );CHECK_ERR( rval );
+    std::stringstream fname;
+    fname << "normalize_map_" << wrank << ".nc";
+    std::map< std::string, std::string > attrMap;
+    rval = onlinemap->WriteParallelMap( fname.str(), attrMap );CHECK_ERR( rval );
+    delete onlinemap;
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+
+    int ncid, dimid, vrow, vs;
+    size_t ns, nb;
+    CHECK_EQUAL( NC_NOERR, nc_open( fname.str().c_str(), NC_NOWRITE, &ncid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "n_s", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &ns ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimid( ncid, "n_b", &dimid ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_dimlen( ncid, dimid, &nb ) );
+    std::vector< int > row( ns );
+    std::vector< double > S( ns ), rowSum( nb, 0.0 );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "row", &vrow ) );
+    CHECK_EQUAL( NC_NOERR, nc_inq_varid( ncid, "S", &vs ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_int( ncid, vrow, row.data() ) );
+    CHECK_EQUAL( NC_NOERR, nc_get_var_double( ncid, vs, S.data() ) );
+    nc_close( ncid );
+    remove( fname.str().c_str() );
+
+    for( size_t i = 0; i < ns; i++ )
+        rowSum[row[i] - 1] += S[i];
+    for( size_t i = 0; i < nb; i++ )
+        CHECK_REAL_EQUAL( 1.0, rowSum[i], 4.0e-16 );
 }
 
 #endif  // MOAB_HAVE_NETCDF

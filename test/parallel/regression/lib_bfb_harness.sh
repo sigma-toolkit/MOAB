@@ -132,10 +132,12 @@ run_bfb_harness() {
         read -r -a mpi_command <<< "$MPIRUN"
         read -r -a online_flags <<< "$ONLINE_DIGEST_FLAGS"
         read -r -a extra_args <<< "${EXTRA_ARGS:-}"
+        # ${a[@]+"${a[@]}"}: bash < 4.4 (macOS /bin/bash is 3.2) treats an empty array
+        # as unbound under `set -u`; EXTRA_ARGS is usually empty.
         for n in "${ranks[@]}"; do
             run_logged "step_O_n${n}.log" "${mpi_command[@]}" -n "$n" "$EXE" \
                 "$SRC_FLAG" "$src" "$TGT_FLAG" "$tgt" \
-                "${online_flags[@]}" "${extra_args[@]}" \
+                ${online_flags[@]+"${online_flags[@]}"} ${extra_args[@]+"${extra_args[@]}"} \
                 || die "online run at n=$n exited non-zero"
             for k in $ONLINE_DIGEST_KERNELS; do
                 local f="${DIGEST_PREFIX}_${k}_${n}.txt"

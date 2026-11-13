@@ -865,6 +865,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
         // Method flags
         std::string strMapAlgorithm( "" );
         int nMonotoneType = ( mapOptions.fMonotone ) ? ( 1 ) : ( 0 );
+        bool fNormalize   = false;
 
         // Make an index of method arguments
         std::set< std::string > setMethodStrings;
@@ -972,6 +973,11 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                     _EXCEPTIONT( "--method \"intbilingb\" may only be used for FV->FV remapping" );
                 }
                 strMapAlgorithm = "fvintbilingb";
+            }
+            else if( it == "normalize" )
+            {
+                // Scale the rows of the finished map to sum to one, as TempestRemap does
+                fNormalize = true;
             }
             else
             {
@@ -1693,6 +1699,12 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             _EXCEPTIONT( "Not implemented" );
         }
 
+        if( fNormalize )
+        {
+            if( is_root ) dbgprint.printf( 0, "Normalizing the rows of the map\n" );
+            this->NormalizeRows();
+        }
+
 #ifdef MOAB_HAVE_EIGEN3
         copy_tempest_sparsemat_to_eigen3();
 #endif
@@ -1862,6 +1874,39 @@ int moab::TempestOnlineMap::CountEmptyRowsWithOverlap()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+
+void moab::TempestOnlineMap::NormalizeRows()
+{
+    // TempestRemap's SparseMatrix::NormalizeRows sums each row in local column order, which follows
+    // the coverage numbering and so changes with the decomposition; sum in global column order
+    // instead. The rows a rank holds are complete here (continuous-GLL rows have been assembled),
+    // so every rank holding a row scales it by the same sum. Entries are scaled in place: SetEntries
+    // would shrink the matrix to its last non-empty row.
+    DataArray1D< int > dataRows, dataCols;
+    DataArray1D< double > dataEntries;
+    m_mapRemap.GetEntries( dataRows, dataCols, dataEntries );
+    const size_t nEntries = dataRows.GetRows();
+
+    std::vector< size_t > order( nEntries );
+    for( size_t i = 0; i < nEntries; i++ )
+        order[i] = i;
+    std::sort( order.begin(), order.end(), [&]( size_t a, size_t b ) {
+        if( dataRows[a] != dataRows[b] ) return dataRows[a] < dataRows[b];
+        return this->GetColGlobalDoF( dataCols[a] ) < this->GetColGlobalDoF( dataCols[b] );
+    } );
+
+    for( size_t begin = 0; begin < nEntries; )
+    {
+        size_t end = begin;
+        double sum = 0.0;
+        while( end < nEntries && dataRows[order[end]] == dataRows[order[begin]] )
+            sum += dataEntries[order[end++]];
+        if( sum != 0.0 )
+            for( size_t k = begin; k < end; k++ )
+                m_mapRemap( dataRows[order[k]], dataCols[order[k]] ) = dataEntries[order[k]] / sum;
+        begin = end;
+    }
+}
 
 int moab::TempestOnlineMap::IsConsistent( double dTolerance )
 {

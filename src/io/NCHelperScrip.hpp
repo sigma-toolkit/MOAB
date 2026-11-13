@@ -31,6 +31,7 @@ class NCHelperScrip : public ScdNCHelper
 #endif
 
   private:
+
     //! Number the given vertices 1..n in GLOBAL_ID, for the serial read path where
     //! ParallelComm::assign_global_ids() is not available.  Downstream consumers (notably
     //! the coverage-mesh migration in Intx2MeshOnSphere) key vertices by GLOBAL_ID.

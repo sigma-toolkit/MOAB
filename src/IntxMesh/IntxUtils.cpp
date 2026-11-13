@@ -1303,13 +1303,27 @@ double IntxAreaUtils::area_spherical_polygon_VOS( const double* A, int N, double
     return area;
 }
 
+// Angle at vertex p between the great circles p-q and p-r. The plane normals are formed
+// from differences, (q - p) x p, which keep full relative accuracy when q is close to p
+// (q x p would lose digits to cancellation), and the angle comes from atan2, which is
+// accurate near 0 and pi where acos is not.
+static double girard_vertex_angle( const CartVect& p, const CartVect& q, const CartVect& r )
+{
+    const CartVect nq = ( q - p ) * p;
+    const CartVect nr = ( r - p ) * p;
+    return atan2( ( nq * nr ).length(), nq % nr );
+}
+
 double IntxAreaUtils::area_spherical_triangle_girard( const double* A, const double* B, const double* C, double Radius )
 {
-    double correction = spherical_angle( A, B, C, Radius ) + spherical_angle( B, C, A, Radius ) +
-                        spherical_angle( C, A, B, Radius ) - M_PI;
+    CartVect a( A ), b( B ), c( C );
+    // coincident vertices: zero area, and the angles below would be atan2(0, 0)
+    if( a == b || b == c || c == a ) return 0.;
+
+    double correction =
+        girard_vertex_angle( a, b, c ) + girard_vertex_angle( b, c, a ) + girard_vertex_angle( c, a, b ) - M_PI;
     double area = Radius * Radius * correction;
     // now, is it negative or positive? is it pointing toward the center or outward?
-    CartVect a( A ), b( B ), c( C );
     CartVect abc = ( b - a ) * ( c - a );
     if( abc % a > 0 )  // dot product positive, means ABC points out
         return area;
@@ -1319,19 +1333,15 @@ double IntxAreaUtils::area_spherical_triangle_girard( const double* A, const dou
 
 double IntxAreaUtils::area_spherical_polygon_girard( const double* A, int N, double Radius )
 {
-    // this should work for non-convex polygons too
-    // assume that the A, A+3, ..., A+3*(N-1) are the coordinates
-    //
+    // Fan the polygon from its first vertex and sum the signed triangle areas, as for the
+    // other methods. Summing the polygon's interior angles directly needs every reflex
+    // angle classified correctly, which fails next to the near-coincident vertices that
+    // intersection polygons can have, and then adds 2*pi to the area.
     if( N <= 2 ) return 0.;
-    double sum_angles = 0.;
-    for( int i = 0; i < N; i++ )
-    {
-        int i1 = ( i + 1 ) % N;
-        int i2 = ( i + 2 ) % N;
-        sum_angles += IntxUtils::oriented_spherical_angle( A + 3 * i, A + 3 * i1, A + 3 * i2 );
-    }
-    double correction = sum_angles - ( N - 2 ) * M_PI;
-    return Radius * Radius * correction;
+    double area = 0.;
+    for( int i = 1; i < N - 1; i++ )
+        area += area_spherical_triangle_girard( A, A + 3 * i, A + 3 * ( i + 1 ), Radius );
+    return area;
 }
 
 double IntxAreaUtils::area_spherical_polygon_lHuiller( const double* A, int N, double Radius, int* sign )

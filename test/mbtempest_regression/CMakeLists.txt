@@ -532,9 +532,10 @@ endmacro()
 
 # Add a mesh partitioning test using mbpart with --inferred for co-partitioning
 # Usage: add_partition_test(NAME test_name NPROCS n TARGET tgt.h5m SOURCE src.h5m
-#                           OUTPUT_TARGET tgt_pN.h5m [DEPENDS ...])
+#                           OUTPUT_TARGET tgt_pN.h5m [SCALE_SPHERE] [DEPENDS ...])
+# SCALE_SPHERE adds mbpart --scale_sphere; the fidelity tests then check it leaves the meshes intact.
 macro(add_partition_test)
-  cmake_parse_arguments(PT "" "NAME;NPROCS;TARGET;SOURCE;OUTPUT_TARGET;OUTPUT_INFERRED" "LABELS;DEPENDS" ${ARGN})
+  cmake_parse_arguments(PT "SCALE_SPHERE" "NAME;NPROCS;TARGET;SOURCE;OUTPUT_TARGET;OUTPUT_INFERRED" "LABELS;DEPENDS" ${ARGN})
   # Every partition ever registered, so a case can ask whether the pair it needs at this rank
   # count already exists. `if(TEST ...)` cannot answer that: without MPI or Zoltan this macro
   # registers no test at all, and the same partition would then be re-registered per case.
@@ -545,6 +546,7 @@ macro(add_partition_test)
               -DMBPART=${MBPART_EXE} -DNPROCS=${PT_NPROCS}
               -DTARGET=${PT_TARGET} -DOUTPUT_TARGET=${PT_OUTPUT_TARGET}
               -DSOURCE=${PT_SOURCE} -DOUTPUT_INFERRED=${PT_OUTPUT_INFERRED}
+              -DSCALE_SPHERE=${PT_SCALE_SPHERE}
               -DWORKDIR=${MBTEMPEST_TEST_DIR}
               -P ${CMAKE_CURRENT_SOURCE_DIR}/run_partition.cmake
       WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR}
@@ -894,6 +896,36 @@ add_partition_test(NAME mbtempest_partition_rll90_ne30_np2
   OUTPUT_TARGET ne30_part2_rll90_ne30.h5m
   LABELS "mbtempest_remap"
   OUTPUT_INFERRED rll90_inferred2_rll90_ne30.h5m)
+
+# mbpart --scale_sphere must leave both meshes bit-identical to the inputs, or a map computed
+# from the partitioned files no longer equals the one computed from the originals.
+add_partition_test(NAME mbtempest_partition_rll90_ne30_np2_scaled
+  NPROCS 2
+  TARGET ne30.h5m SOURCE rll90.h5m
+  OUTPUT_TARGET ne30_part2s_rll90_ne30.h5m
+  SCALE_SPHERE
+  LABELS "mbtempest_remap"
+  OUTPUT_INFERRED rll90_inferred2s_rll90_ne30.h5m)
+
+# mbcmpmaps compares cell centres and corners as points on the sphere: the same cells written
+# from a SCRIP file and from a mesh (pole listed twice vs once, 0..360 vs -180..180, another
+# start corner, another nv) must compare as exactly equal, and a corner moved by 1e-9 deg must not.
+find_program(MBTEMPEST_NCGEN ncgen HINTS ${NETCDF_DIR}/bin DOC "NetCDF's ncgen, to build small map files from CDL")
+if(MBTEMPEST_NCGEN)
+  set(_cc ${CMAKE_CURRENT_SOURCE_DIR}/cmpmaps_coords)
+  foreach(_case "same_cells;mesh_like;0" "moved_corner;moved_corner;1")
+    list(GET _case 0 _name)
+    list(GET _case 1 _cdl)
+    list(GET _case 2 _expect)
+    add_test(NAME mbtempest_cmpmaps_coords_${_name}
+      COMMAND ${CMAKE_COMMAND} -DNCGEN=${MBTEMPEST_NCGEN} -DMBCMPMAPS=${MBCMPMAPS_EXE}
+              -DCDL1=${_cc}/scrip_like.cdl -DCDL2=${_cc}/${_cdl}.cdl -DEXPECT=${_expect}
+              -DWORKDIR=${MBTEMPEST_TEST_DIR} -DPREFIX=cmpmaps_${_name}
+              -P ${_cc}/run_cmpmaps_coords.cmake)
+    set_tests_properties(mbtempest_cmpmaps_coords_${_name} PROPERTIES
+      LABELS "mbtempest;mbtempest_verify" TIMEOUT 60)
+  endforeach()
+endif()
 
 add_mbtempest_mpi_test(NAME mbtempest_remap_rll90_ne30_fv_fv_o1_np2
   NPROCS 2

@@ -136,6 +136,12 @@ class TempestOnlineMap : public OfflineMap
                                       const std::map< std::string, std::string >& attrMap );
 
     ///	<summary>
+    ///		Scale every row of the map to sum to one (the "normalize" method), summing each row
+    ///		in ascending global column order so the result does not depend on the decomposition.
+    ///	</summary>
+    void NormalizeRows();
+
+    ///	<summary>
     ///		Determine if the map is first-order accurate.
     ///	</summary>
     virtual int IsConsistent( double dTolerance );
@@ -679,6 +685,15 @@ class TempestOnlineMap : public OfflineMap
     moab::ErrorCode ApplyWeights( std::vector< double >& srcVals,
                                   std::vector< double >& tgtVals,
                                   bool transpose = false );
+
+    ///	<summary>
+    ///		Replace the centres of the FV sides by the SCRIP centres the meshes carry as
+    ///     GRID_CENTER_LON/LAT tags, if every rank has them. Collective.
+    ///	</summary>
+    moab::ErrorCode use_tagged_centres( DataArray1D< double >& dSourceCenterLon,
+                                        DataArray1D< double >& dSourceCenterLat,
+                                        DataArray1D< double >& dTargetCenterLon,
+                                        DataArray1D< double >& dTargetCenterLat );
 
 #ifdef MOAB_HAVE_MPI
     int rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,

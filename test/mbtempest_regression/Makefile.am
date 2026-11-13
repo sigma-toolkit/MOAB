@@ -34,7 +34,11 @@ EXTRA_DIST = CMakeLists.txt \
              cmp_stencil_dump.py \
              cmp_gll_assembly.py \
              cmp_apply_dump.py \
-             cmpmaps_exact.py
+             cmpmaps_exact.py \
+             cmpmaps_coords/run_cmpmaps_coords.cmake \
+             cmpmaps_coords/scrip_like.cdl \
+             cmpmaps_coords/mesh_like.cdl \
+             cmpmaps_coords/moved_corner.cdl
 
 # run_mbtempest_tests.sh is written by config.status, so it goes with the build, not the dist.
 DISTCLEANFILES = run_mbtempest_tests.sh

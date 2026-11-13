@@ -1,0 +1,20 @@
+// mesh_like.cdl with one corner moved by 1e-9 degrees: a real difference.
+netcdf moved_corner {
+dimensions:
+	n_a = 1 ; n_b = 2 ; n_s = 2 ; nv_a = 4 ; nv_b = 5 ;
+variables:
+	int row(n_s) ; int col(n_s) ; double S(n_s) ;
+	double area_a(n_a) ; double frac_a(n_a) ; double xc_a(n_a) ; double yc_a(n_a) ;
+	double xv_a(n_a, nv_a) ; double yv_a(n_a, nv_a) ;
+	double area_b(n_b) ; double frac_b(n_b) ; double xc_b(n_b) ; double yc_b(n_b) ;
+	double xv_b(n_b, nv_b) ; double yv_b(n_b, nv_b) ;
+data:
+	row = 1, 2 ; col = 1, 1 ; S = 1, 1 ;
+	area_a = 1 ; frac_a = 1 ; xc_a = 10 ; yc_a = 20 ;
+	xv_a = 9, 11, 11, 9 ; yv_a = 19, 19, 21, 21 ;
+	area_b = 1, 1 ; frac_b = 1, 1 ; xc_b = 360, 359 ; yc_b = -89.5, 45 ;
+	xv_b = 0.5, 0.5, 359.5, 0, 0,
+	       359.5, 359.5, 358.500000001, 358.5, 358.5 ;
+	yv_b = -90, -89, -89, -90, -90,
+	       44.5, 45.5, 45.5, 44.5, 44.5 ;
+}

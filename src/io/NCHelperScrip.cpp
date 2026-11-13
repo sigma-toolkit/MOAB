@@ -176,7 +176,7 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
     int gmId      = -1;
     int sizeMasks = 0;
 #ifdef MOAB_HAVE_PNETCDF
-    int factorRequests = 2;  // we would read in general only 2 variables, xv and yv
+    int factorRequests = 4;  // we would read in general 4 variables, xv, yv, xc and yc
 #endif
     success     = NCFUNC( inq_varid )( _fileId, "grid_imask", &gmId );
     Tag maskTag = 0;  // not sure yet if we have the masks or not
@@ -188,7 +188,7 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
     {
         sizeMasks = nLocalCells;
 #ifdef MOAB_HAVE_PNETCDF
-        factorRequests = 3;  // we also need to read masks distributed
+        factorRequests = 5;  // we also need to read masks distributed
 #endif
         // create the maskTag GRID_IMASK, with default value of 1
         int def_val = 1;
@@ -197,8 +197,36 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
                         "Trouble creating GRID_IMASK tag" );
     }
 
+    // The cell centres are kept as GRID_CENTER_LON / GRID_CENTER_LAT tags, in degrees. They are not
+    // a function of the corners (a SCRIP centre is whatever the grid generator chose), so a mesh
+    // converted to h5m would otherwise lose them, and a map computed from it would carry corner
+    // means as its xc/yc instead of the values a map computed from this file carries.
+    int xcId, ycId;
+    success = NCFUNC( inq_varid )( _fileId, "grid_center_lon", &xcId );
+    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of grid_center_lon" );
+    success = NCFUNC( inq_varid )( _fileId, "grid_center_lat", &ycId );
+    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of grid_center_lat" );
+    // degrees unless the variable's units start with "radian", the rule the map writer applies
+    auto inRadians = [this]( const char* name ) {
+        auto vit = _readNC->varInfo.find( name );
+        if( vit == _readNC->varInfo.end() ) return false;
+        auto ait = vit->second.varAtts.find( "units" );
+        if( ait == vit->second.varAtts.end() || ait->second.attLen == 0 ) return false;
+        std::string units( ait->second.attLen, '\0' );
+        if( NCFUNC( get_att_text )( _fileId, ait->second.attVarId, ait->second.attName.c_str(), &units[0] ) )
+            return false;
+        return units.compare( 0, 6, "radian" ) == 0;
+    };
+    const bool centreRadians[2] = { inRadians( "grid_center_lon" ), inRadians( "grid_center_lat" ) };
+    Tag xcTag, ycTag;
+    MB_CHK_SET_ERR( mbImpl->tag_get_handle( "GRID_CENTER_LON", 1, MB_TYPE_DOUBLE, xcTag, MB_TAG_DENSE | MB_TAG_CREAT ),
+                    "Trouble creating GRID_CENTER_LON tag" );
+    MB_CHK_SET_ERR( mbImpl->tag_get_handle( "GRID_CENTER_LAT", 1, MB_TYPE_DOUBLE, ycTag, MB_TAG_DENSE | MB_TAG_CREAT ),
+                    "Trouble creating GRID_CENTER_LAT tag" );
+
     std::vector< double > xv( nLocalCells * grid_corners );
     std::vector< double > yv( nLocalCells * grid_corners );
+    std::vector< double > xc( nLocalCells ), yc( nLocalCells );
     std::vector< int > masks( sizeMasks );
 #ifdef MOAB_HAVE_PNETCDF
     size_t nb_reads = localGidCells.psize();
@@ -208,6 +236,7 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
 #endif
     size_t indexInArray     = 0;
     size_t indexInMaskArray = 0;
+    size_t indexInCellArray = 0;
     for( Range::pair_iterator pair_iter = localGidCells.pair_begin(); pair_iter != localGidCells.pair_end();
          ++pair_iter )
     {
@@ -237,10 +266,23 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
         // Increment the index for next subrange
         indexInArray += ( endh - starth + 1 ) * grid_corners;
 
+        NCDF_SIZE read_st = static_cast< NCDF_SIZE >( starth - 1 );
+        NCDF_SIZE read_ct = static_cast< NCDF_SIZE >( endh - starth + 1 );
+#ifdef MOAB_HAVE_PNETCDF
+        success = NCFUNCREQG( _vara_double )( _fileId, xcId, &read_st, &read_ct, &( xc[indexInCellArray] ),
+                                              &requests[idxReq++] );
+        if( !success )
+            success = NCFUNCREQG( _vara_double )( _fileId, ycId, &read_st, &read_ct, &( yc[indexInCellArray] ),
+                                                  &requests[idxReq++] );
+#else
+        success = NCFUNCAG( _vara_double )( _fileId, xcId, &read_st, &read_ct, &( xc[indexInCellArray] ) );
+        if( !success ) success = NCFUNCAG( _vara_double )( _fileId, ycId, &read_st, &read_ct, &( yc[indexInCellArray] ) );
+#endif
+        if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read grid_center_lon/lat data in a loop" );
+        indexInCellArray += endh - starth + 1;
+
         if( gmId >= 0 )  // it means we need to read masks too, distributed:
         {
-            NCDF_SIZE read_st = static_cast< NCDF_SIZE >( starth - 1 );
-            NCDF_SIZE read_ct = static_cast< NCDF_SIZE >( endh - starth + 1 );
             // Do a partial read in each subrange, for mask variable:
 #ifdef MOAB_HAVE_PNETCDF
             success = NCFUNCREQG( _vara_int )( _fileId, gmId, &read_st, &read_ct, &( masks[indexInMaskArray] ),
@@ -341,8 +383,7 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
             double zmult  = sinlat;
             double xmult  = cosphi * coslon;
             double ymult  = cosphi * sinlon;
-            Node3D pt( xmult, ymult, zmult );
-            vertex_map[pt] = 0;
+            insert_vertex_folded( vertex_map, Node3D( xmult, ymult, zmult ) );
         }
     }
     int nLocalVertices = (int)vertex_map.size();
@@ -416,6 +457,14 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
         // set the global id too:
         int globalId = localGidCells[elem_index];
 
+        // the centre in degrees, converted exactly as TempestOnlineMap::WriteParallelMap converts
+        // the file values when it copies them into a map
+        double centre[2] = { xc[elem_index], yc[elem_index] };
+        for( int k = 0; k < 2; k++ )
+            if( centreRadians[k] ) centre[k] *= 180.0 / M_PI;
+        MB_CHK_SET_ERR( mbImpl->tag_set_data( xcTag, &cell, 1, &centre[0] ), "Failed to set GRID_CENTER_LON tag" );
+        MB_CHK_SET_ERR( mbImpl->tag_set_data( ycTag, &cell, 1, &centre[1] ), "Failed to set GRID_CENTER_LAT tag" );
+
         MB_CHK_SET_ERR( mbImpl->tag_set_data( mGlobalIdTag, &cell, 1, &globalId ), "Failed to set global id tag" );
         if( gmId >= 0 )
         {
@@ -430,6 +479,8 @@ ErrorCode NCHelperScrip::create_mesh( Range& faces )
     std::vector< Tag > tagList;
     tagList.push_back( mGlobalIdTag );
     if( gmId >= 0 ) tagList.push_back( maskTag );
+    tagList.push_back( xcTag );
+    tagList.push_back( ycTag );
     MB_CHK_SET_ERR( IntxUtils::remove_padded_vertices( mbImpl, _fileSet, tagList ),
                     "Failed to remove duplicate vertices" );
 

@@ -51,6 +51,10 @@ class ParallelMergeMesh
     ErrorCode SortMyMatches();
     // Tag the shared elements once the myMatches has been filled
     ErrorCode TagSharedElements( int dim );
+
+    // Give every shared skin vertex the componentwise minimum of its coordinates over all
+    // sharing procs; matching within myEps does not make the copies bitwise equal
+    ErrorCode ReconcileSharedVertexCoords();
     // Cleanup any data allocated by class members
     void CleanUp();
     // Partition the global box by the number of procs

@@ -10,16 +10,20 @@
 #
 # Required: MBPART, NPROCS, TARGET, OUTPUT_TARGET, SOURCE, OUTPUT_INFERRED, WORKDIR
 
-# No --scale_sphere: it rescales the inferred mesh to the master's measured radius and back,
-# which moves most coordinates by an ulp or two (3456 of 16200 rll90 cells, 2662 of 5400 ne30
-# cells). The serial-vs-parallel compares assume the parallel run reads the SAME mesh, and
-# every mesh in this suite is already on the unit sphere. --project_on_sphere only transforms
-# a copy of the coordinates for the partition computation and leaves the file untouched.
+# No --scale_sphere by default: every mesh in this suite is already on the unit sphere.
+# SCALE_SPHERE=ON adds it, for the test that mbpart leaves the coordinates untouched (it once
+# moved most of them by an ulp or two on the way back to the slave's radius, which broke the
+# serial-vs-parallel compares). --project_on_sphere only transforms a copy of the coordinates
+# for the partition computation and leaves the file untouched.
+set(_scale "")
+if(SCALE_SPHERE)
+  set(_scale --scale_sphere)
+endif()
 execute_process(
   COMMAND ${MBPART} ${NPROCS} -z RCB ${TARGET} ${OUTPUT_TARGET}
           --inferred ${SOURCE}
           --inferred_output ${OUTPUT_INFERRED}
-          --project_on_sphere 2 --recompute_rcb_box
+          --project_on_sphere 2 --recompute_rcb_box ${_scale}
   WORKING_DIRECTORY ${WORKDIR}
   RESULT_VARIABLE _rc)
 if(NOT _rc EQUAL 0)

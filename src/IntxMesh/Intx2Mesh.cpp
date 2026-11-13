@@ -43,8 +43,9 @@ int char_stat_ent( Interface* mbi, EntityHandle eh, Tag glid )
 Intx2Mesh::Intx2Mesh( Interface* mbimpl )
     : mb( mbimpl ), mbs1( 0 ), mbs2( 0 ), outSet( 0 ), gid( 0 ), TgtFlagTag( 0 ), tgtParentTag( 0 ), srcParentTag( 0 ),
       countTag( 0 ), srcNeighTag( 0 ), tgtNeighTag( 0 ), neighTgtEdgeTag( 0 ), orgSendProcTag( 0 ), imaskTag( 0 ),
-      tgtConn( nullptr ), srcConn( nullptr ), epsilon_1( 0.0 ), epsilon_area( 0.0 ), box_error( 0.0 ),
-      coverage_box_error( 0.0 ), localRoot( 0 ), my_rank( 0 )
+      tgtConn( nullptr ), srcConn( nullptr ), epsilon_1( 0.0 ), epsilon_area( 0.0 ),
+      sliver_area_tol( DEFAULT_SLIVER_AREA_TOL ), vertex_collapse_tol( DEFAULT_VERTEX_COLLAPSE_TOL ),
+      box_error( 0.0 ), coverage_box_error( 0.0 ), localRoot( 0 ), my_rank( 0 )
 #ifdef MOAB_HAVE_MPI
       ,
       parcomm( nullptr ), remote_cells( nullptr ), remote_cells_with_tracers( nullptr )
@@ -444,6 +445,16 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
         max_length = std::sqrt( max_length );
     }
 
+#ifdef MOAB_HAVE_MPI
+    // max_length is a per-partition maximum; reduce to the global one before deriving the
+    // tolerances below, so they match serial and do not depend on the decomposition.
+    if( nullptr != parcomm )
+    {
+        double local_max_length = max_length;
+        MPI_Allreduce( &local_max_length, &max_length, 1, MPI_DOUBLE, MPI_MAX, parcomm->comm() );
+    }
+#endif
+
     // maximum sag on a spherical mesh make sense only for intx on a sphere, with radius 1 :(
     double tolerance = 1.e-15;
     if( max_length < 1. )
@@ -460,12 +471,6 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
             std::cout << " box overlap tolerance: " << box_error << "\n";
         }
     }
-#ifdef MOAB_HAVE_MPI
-    // reduce box tolerance on every task, if needed
-    double min_box_eps = box_error;
-    if( nullptr != parcomm ) MPI_Allreduce( &box_error, &min_box_eps, 1, MPI_DOUBLE, MPI_MIN, parcomm->comm() );
-    box_error = min_box_eps;
-#endif
 
     // create the kd tree on source cells, and intersect all targets in an expensive loop
     // build a kd tree with the rs1 (source) cells

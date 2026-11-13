@@ -107,7 +107,7 @@ if HAVE_ZOLTAN
 # mpiexec: the seam/pole vertex invariants are what break when one rank owns a single side of a
 # seam, which a serial run cannot exhibit. The parallel SCRIP read partitions with RCBZOLTAN.
   NETCDF_TESTS += scrip_seam_par_test
-  scrip_seam_par_test_SOURCES = $(srcdir)/../io/scrip_seam_test.cpp
+  scrip_seam_par_test_SOURCES = ../io/scrip_seam_test.cpp
 endif
 
 if HAVE_EXTMESHES
