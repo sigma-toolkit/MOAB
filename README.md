@@ -143,6 +143,83 @@ The documentation will be generated in `build/html/` and can be viewed by openin
 - **TempestRemap**: Provide support for both offline and online remapping of Climate field data on unstructured spherical meshes
 - **Eigen3**: A substitute for BLAS/LAPACK interfaces. However if _TempestRemap_ tools are to be built, this becomes a required dependency
 
+## Quick Install: MOAB with All Its Dependencies
+
+The fastest way to a working MOAB is `install/install-moab.sh`. It builds MOAB
+together with its third-party libraries (TPLs), using any you already have and
+downloading and building the rest. Alternatively, install MOAB with [Spack](#with-spack).
+
+### 1. See what will happen on this machine
+
+```bash
+./suggest_configuration.sh
+```
+
+It detects the machine (known HPC systems get their recommended modules),
+the compilers and MPI, and which TPLs it finds in your environment. It checks
+that the toolchain compiles and links, and prints a validated plan with
+ready-to-run commands: `install-moab.sh`, the plain `configure` and `cmake`
+commands, a Spack spec, and on E3SM machines the E3SM-profile command. It
+accepts the same options as `install-moab.sh`. See `./suggest_configuration.sh --help`.
+
+### 2. Build and install
+
+```bash
+# MOAB + every TPL built from source (HDF5, NetCDF-C, PnetCDF, METIS,
+# ParMETIS, Zoltan, Eigen3, TempestRemap); only needs compilers + MPI
+./install/install-moab.sh --download-all --prefix=$HOME/install/moab
+
+# Default: HDF5 (MOAB's native I/O), METIS and Eigen3 built from source;
+# every other TPL is optional
+./install/install-moab.sh --prefix=$HOME/install/moab
+
+# Add the E3SM stack (PnetCDF, Zoltan, TempestRemap) to that
+./install/install-moab.sh --with-e3sm-tpls
+
+# Use libraries you already have; build whatever is missing
+HDF5_DIR=/opt/hdf5 NETCDF_DIR=/opt/netcdf ./install/install-moab.sh --download-metis
+
+# MOAB with CMake instead of autotools (same TPLs)
+./install/install-moab.sh --cmake --download-all
+
+# Serial (no MPI) build
+./install/install-moab.sh --serial-build --download-hdf5 --download-netcdf
+
+# On an E3SM machine, take modules and paths from E3SM's machine files
+./install/install-moab.sh --profile=e3sm --machine=perlmutter --compiler=gnu --yes
+```
+
+Without a MOAB checkout, the bootstrap fetches the script and clones MOAB:
+
+```bash
+curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+    | bash -s -- --download-all --prefix=$HOME/install/moab
+```
+
+For every TPL you can pass `--<tpl>-root=PATH`, `--download-<tpl>` or
+`--without-<tpl>`. The TPLs are `eigen`, `hdf5`, `netcdf`, `pnetcdf`, `metis`,
+`parmetis`, `zoltan` and `tempestremap`. You can also set `<TPL>_PATH`,
+`<TPL>_DIR` or `<TPL>_ROOT` in the environment; `*_PATH` overrides `*_DIR`
+overrides `*_ROOT`. Re-running the script resumes where it stopped and
+rebuilds only what changed. Preview a run with `--dry-run --verbose`.
+[install/INSTALL-MOAB.md](install/INSTALL-MOAB.md) documents every option.
+
+### With Spack
+
+MOAB is in Spack's builtin repository. Install it with all TPLs:
+
+```bash
+spack install moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +parmetis +tempest
+```
+
+`+tempest` (TempestRemap) requires `+hdf5 +netcdf`; `+shared`, `+debug` and
+`+fortran` are also available. To get the spec that matches what
+`install-moab.sh` would build here (compiler, MPI provider, TPL choices), run:
+
+```bash
+./install/install-moab.sh --print-spack-spec --download-all | grep -v '^#'
+```
+
 ## Configuration and Build from Source
 
 - Currently, both CMake and Autotools are maintained simultaneously in order to support all platforms (including Windows). Please choose your build system according to your needs and follow instructions below. Both of these workflows follow the same pattern of commands to build and install in your platform.
@@ -167,7 +244,7 @@ The documentation will be generated in `build/html/` and can be viewed by openin
 
 ### **CMake based configuration workflow**
 
-- Please ensure you have CMake (>3.0) available locally.
+- Please ensure you have CMake (>= 3.20) available locally.
 - Run `ccmake` visual configuration editor or `cmake` to get a bare configuration of MOAB
 - If you would like to override the compiler used by default, use the following variables to override
   - C: `-DCMAKE_C_COMPILER=mpicc`
@@ -176,7 +253,10 @@ The documentation will be generated in `build/html/` and can be viewed by openin
 - Specify your installation directory by using `-DCMAKE_INSTALL_PREFIX=$MOAB_INSTALL_PATH`
 - If you have **MPI** installed, use `-DENABLE_MPI=ON -DMPI_HOME=$MPI_DIR`
 - If you have **HDF5** installed, use `-DENABLE_HDF5=ON -DHDF5_ROOT=$HDF5_DIR`
-- If you have **NetCDF** installed, use `-DENABLE_NETCDF=ON -DNETCDF_ROOT=$NETCDF_DIR`.
+- If you have **NetCDF** installed, use `-DENABLE_NETCDF=ON -DNETCDF_DIR=$NETCDF_DIR`.
+- If you have **PnetCDF** installed, use `-DENABLE_PNETCDF=ON -DPNETCDF_DIR=$PNETCDF_DIR` (the CMake build also needs NetCDF enabled for PnetCDF)
+- For **Eigen3**, use `-DENABLE_EIGEN=ON -DEigen3_DIR=$EIGEN_PREFIX/share/eigen3/cmake` (the directory containing `Eigen3Config.cmake`)
+- For **TempestRemap** (requires Eigen3), use `-DENABLE_TEMPESTREMAP=ON -DTEMPESTREMAP_DIR=$TEMPESTREMAP_DIR`
 - Similarly for **Metis** or **ParMetis** dependencies, use `-DENABLE_METIS=ON -DMETIS_DIR=$METIS_DIR` and `-DENABLE_PARMETIS=ON -DPARMETIS_DIR=$PARMETIS_DIR` respectively
 - If you have **Zoltan** installed, use `-DENABLE_ZOLTAN=ON -DZOLTAN_DIR=$ZOLTAN_DIR` options
 

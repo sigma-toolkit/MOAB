@@ -115,11 +115,18 @@ set(MOABDocLocation share/doc/moab)
 include ( config/GenerateScript.cmake )
 include ( config/ResolveCompilerPaths.cmake )
 
-# Macro to automatically enable a package if its directory variable is set
+# Enable a package when the user points at it: ENABLE_<PKG> is turned on if
+# <PKG>_DIR, <PKG>_ROOT or any of the extra variable names given (e.g. the
+# Eigen3_DIR that find_package(Eigen3) itself reads) is set to a non-empty
+# value. (An empty value, e.g. -DHDF5_DIR=$UNSET_VAR, no longer enables it.)
 macro(AUTO_ENABLE_PACKAGE PACKAGE_NAME)
-    if (DEFINED ${PACKAGE_NAME}_DIR)
-        set(ENABLE_${PACKAGE_NAME} ON CACHE BOOL "Include ${PACKAGE_NAME} support in the build?" FORCE)
-    endif()
+    foreach (_moab_hint ${PACKAGE_NAME}_DIR ${PACKAGE_NAME}_ROOT ${ARGN})
+        if (DEFINED ${_moab_hint} AND NOT "${${_moab_hint}}" STREQUAL "")
+            set(ENABLE_${PACKAGE_NAME} ON CACHE BOOL "Include ${PACKAGE_NAME} support in the build?" FORCE)
+            message(STATUS "Enabling ${PACKAGE_NAME}: ${_moab_hint}=${${_moab_hint}}")
+            break()
+        endif()
+    endforeach()
 endmacro()
 
 #################################################################################################
@@ -151,16 +158,21 @@ add_feature_info(SharedLibs BUILD_SHARED_LIBS "Should shared or static libraries
 add_feature_info(EnableFortran ENABLE_FORTRAN "Should FORTRAN support be enabled?")
 add_feature_info(Doxygen DOXYGEN_FOUND "Doxygen documentation generator")
 
-# Automatically enable NetCDF if NETCDF_DIR is set
-auto_enable_package(MPI)
+# Automatically enable a package when its location is given
+auto_enable_package(MPI MPI_HOME)
 auto_enable_package(HDF5)
 auto_enable_package(NETCDF)
 auto_enable_package(PNETCDF)
 auto_enable_package(METIS)
 auto_enable_package(PARMETIS)
 auto_enable_package(ZOLTAN)
-auto_enable_package(EIGEN)
+auto_enable_package(EIGEN Eigen3_DIR Eigen3_ROOT EIGEN3_DIR EIGEN3_ROOT EIGEN3_INCLUDE_DIR)
 auto_enable_package(TEMPESTREMAP)
+# MOAB's TempestRemap interface requires Eigen3
+if (ENABLE_TEMPESTREMAP AND NOT ENABLE_EIGEN)
+  message(STATUS "Enabling EIGEN: required by TempestRemap")
+  set(ENABLE_EIGEN ON CACHE BOOL "Should require Eigen3 header-only library?" FORCE)
+endif()
 
 find_package(PkgConfig QUIET)
 
@@ -357,9 +369,10 @@ if ( ENABLE_EIGEN )
     endif()
   endif ( DOWNLOAD_EIGEN AND ENABLE_CPM )
 
-  # search for Eigen3Config.cmake provided by the installed Eigen3 package
-  # Eigen's SameMajorVersion package rejects ranges spanning major versions.
-  find_package(Eigen3 3.4 REQUIRED NO_MODULE QUIET)
+  # Prefer the Eigen3Config.cmake an Eigen install provides (Eigen3_DIR or
+  # CMAKE_PREFIX_PATH). Eigen's SameMajorVersion package rejects ranges
+  # spanning major versions.
+  find_package(Eigen3 3.4 NO_MODULE QUIET)
 
   # Bridge find_package(Eigen3) variables to the EIGEN3_ naming convention
   # used by SET_VARS_IF_FOUND (which sets MOAB_HAVE_EIGEN3) and all source
@@ -367,6 +380,34 @@ if ( ENABLE_EIGEN )
   if (Eigen3_FOUND)
     set(EIGEN3_FOUND TRUE)
     get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+  else()
+    # Header-only installs without CMake package files (e.g. a copied
+    # include/eigen3 tree, or a distro package): locate Eigen/Dense from the
+    # usual hints and check the version from Eigen/src/Core/util/Macros.h.
+    find_path(EIGEN3_INCLUDE_DIR NAMES Eigen/Dense signature_of_eigen3_matrix_library
+      HINTS ${EIGEN3_INCLUDE_DIR} ${EIGEN3_DIR} ${EIGEN3_ROOT} ${EIGEN_DIR} ${EIGEN_ROOT} ${Eigen3_DIR} ${Eigen3_ROOT}
+            ENV EIGEN3_DIR ENV EIGEN3_ROOT ENV EIGEN_DIR ENV EIGEN_ROOT
+      PATH_SUFFIXES include/eigen3 eigen3 include)
+    if (EIGEN3_INCLUDE_DIR AND EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
+      file(STRINGS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h" _moab_eigen_ver
+           REGEX "#define[ \t]+EIGEN_(WORLD|MAJOR|MINOR)_VERSION[ \t]+[0-9]+")
+      string(REGEX REPLACE ".*EIGEN_WORLD_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ew "${_moab_eigen_ver}")
+      string(REGEX REPLACE ".*EIGEN_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_em "${_moab_eigen_ver}")
+      string(REGEX REPLACE ".*EIGEN_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_en "${_moab_eigen_ver}")
+      set(EIGEN3_VERSION "${_moab_ew}.${_moab_em}.${_moab_en}")
+      if (EIGEN3_VERSION VERSION_LESS 3.4 OR NOT _moab_ew EQUAL 3)
+        message(FATAL_ERROR "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or a later 3.x")
+      endif()
+      set(EIGEN3_FOUND TRUE)
+      if (NOT TARGET Eigen3::Eigen)
+        add_library(Eigen3::Eigen INTERFACE IMPORTED)
+        set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
+      endif()
+      message(STATUS "Found Eigen3 ${EIGEN3_VERSION} headers (no Eigen3Config.cmake): ${EIGEN3_INCLUDE_DIR}")
+    else()
+      message(FATAL_ERROR "ENABLE_EIGEN is on but Eigen3 was not found: set Eigen3_DIR to the directory holding "
+                          "Eigen3Config.cmake, or EIGEN3_DIR to an Eigen install prefix or include directory")
+    endif()
   endif()
 
   message(STATUS "Found Eigen3: ${EIGEN3_INCLUDE_DIR}")
@@ -692,10 +733,21 @@ list (REVERSE MOAB_LIBRARIES)
 list (REMOVE_DUPLICATES MOAB_LIBRARIES)
 list (REVERSE MOAB_LIBRARIES)
 
-set(tmp_incs ${MOAB_INCLUDES})
-string(REPLACE ";" " " tmp_incs "${MOAB_INCLUDES}")
+# MOAB_INCLUDES collects bare directories; RESOLVE_INCLUDES parses "-I<dir>"
+# tokens, so hand it a compile line (it used to get bare paths and always
+# returned an empty list).
+set(tmp_incs "")
+foreach(_moab_inc IN LISTS MOAB_INCLUDES)
+  if(_moab_inc MATCHES "^-I")
+    string(APPEND tmp_incs " ${_moab_inc}")
+  elseif(NOT _moab_inc STREQUAL "")
+    string(APPEND tmp_incs " -I${_moab_inc}")
+  endif()
+endforeach()
 RESOLVE_INCLUDES(MOAB_INCLUDES "${tmp_incs}")
-list (REMOVE_DUPLICATES MOAB_INCLUDES)
+if(MOAB_INCLUDES)
+  list (REMOVE_DUPLICATES MOAB_INCLUDES)
+endif()
 
 # Strip our custom flags
 string(STRIP "${CMAKE_EXE_LINKER_FLAGS} " CMAKE_EXE_LINKER_FLAGS)
@@ -953,10 +1005,78 @@ endif(CLANG_TIDY_EXE)
 #  OUTPUT_FILE MOABConfig.cmake2.h.in
 #  OUTPUT_STRIP_TRAILING_WHITESPACE
 #  )
+################################################################################
+# What downstream consumers need, shared by moab.make, MOAB.pc and
+# MOABConfig.cmake so that a CMake-built MOAB is consumed exactly like an
+# autotools-built one: MOAB's own include/library dirs plus every TPL include
+# dir, compile definition and library MOAB was built with. Lists for
+# MOABConfig.cmake; space-separated flags for moab.make and MOAB.pc (CMake
+# lists pasted into those files would be ';'-separated).
+################################################################################
+set(MOAB_TPL_INCLUDE_DIRS "")
+foreach(_moab_dir IN LISTS MOAB_INCLUDES)
+  if(_moab_dir AND IS_DIRECTORY "${_moab_dir}")
+    list(APPEND MOAB_TPL_INCLUDE_DIRS "${_moab_dir}")
+  endif()
+endforeach()
+if(MOAB_TPL_INCLUDE_DIRS)
+  list(REMOVE_DUPLICATES MOAB_TPL_INCLUDE_DIRS)
+endif()
+set(MOAB_TPL_DEFINITIONS "")
+if(MOAB_HAVE_TEMPESTREMAP)
+  # TempestRemap's installed headers only expose their NetCDF API when
+  # consumers define this (same as MOAB itself is compiled with).
+  list(APPEND MOAB_TPL_DEFINITIONS HAVE_TEMPEST_CONFIG_H)
+endif()
+set(MOAB_TPL_LINK_LIBRARIES "")
+foreach(_moab_lib IN LISTS MOAB_LIBRARIES)
+  if(_moab_lib STREQUAL "" OR _moab_lib MATCHES "::" OR _moab_lib MATCHES "^\\$<")
+    continue() # imported targets / generator expressions mean nothing to make
+  elseif(_moab_lib MATCHES "^[-/]" OR _moab_lib MATCHES "^[A-Za-z]:")
+    list(APPEND MOAB_TPL_LINK_LIBRARIES "${_moab_lib}")
+  else()
+    list(APPEND MOAB_TPL_LINK_LIBRARIES "-l${_moab_lib}")  # bare library name
+  endif()
+endforeach()
+set(MOAB_TPL_INCLUDE_FLAGS "")
+foreach(_moab_dir IN LISTS MOAB_TPL_INCLUDE_DIRS)
+  string(APPEND MOAB_TPL_INCLUDE_FLAGS " -I${_moab_dir}")
+endforeach()
+foreach(_moab_def IN LISTS MOAB_TPL_DEFINITIONS)
+  string(APPEND MOAB_TPL_INCLUDE_FLAGS " -D${_moab_def}")
+endforeach()
+string(STRIP "${MOAB_TPL_INCLUDE_FLAGS}" MOAB_TPL_INCLUDE_FLAGS)
+list(JOIN MOAB_TPL_LINK_LIBRARIES " " MOAB_TPL_LINK_FLAGS)
+# Feature flags in moab.make read yes/no, as in the autotools moab.make.
+foreach(_moab_feat MPI HDF5 NETCDF PNETCDF TEMPESTREMAP METIS PARMETIS ZOLTAN)
+  if(MOAB_HAVE_${_moab_feat})
+    set(MOAB_MAKE_${_moab_feat}_ENABLED yes)
+  else()
+    set(MOAB_MAKE_${_moab_feat}_ENABLED no)
+  endif()
+endforeach()
+if(ENABLE_FORTRAN)
+  set(MOAB_MAKE_FORTRAN_ENABLED yes)
+else()
+  set(MOAB_MAKE_FORTRAN_ENABLED no)
+endif()
+
 CONFIGURE_FILE(config/MOABConfig.cmake.h.in "${PROJECT_BINARY_DIR}/src/moab/MOABConfig.h" @ONLY)
 CONFIGURE_FILE(config/MOABConfig.cmake.cmake "${PROJECT_BINARY_DIR}/MOABConfig.cmake" @ONLY)
 CONFIGURE_FILE(config/MOABConfigVersion.cmake.cmake "${PROJECT_BINARY_DIR}/MOABConfigVersion.cmake" @ONLY)
+# moab.make twice: one for using MOAB from this build tree, one with the
+# install locations for the installed copy.
+if(BUILD_SHARED_LIBS AND NOT WIN32)
+  set(MOAB_MAKE_RPATH "-Wl,-rpath,$(MOAB_LIBDIR)")   # a make reference, resolved by make
+else()
+  set(MOAB_MAKE_RPATH "")
+endif()
+set(MOAB_MAKE_LIBDIR "${PROJECT_BINARY_DIR}/lib")
+set(MOAB_MAKE_INCLUDES "-I${PROJECT_SOURCE_DIR}/src -I${PROJECT_BINARY_DIR}/src -I${PROJECT_SOURCE_DIR}/src/oldinc -I${PROJECT_SOURCE_DIR}/src/verdict -I${PROJECT_SOURCE_DIR}/src/parallel -I${PROJECT_BINARY_DIR}/src/parallel -I${PROJECT_SOURCE_DIR}/src/LocalDiscretization -I${PROJECT_SOURCE_DIR}/src/RefineMesh")
 CONFIGURE_FILE(moab.make.cmake "${PROJECT_BINARY_DIR}/lib/moab.make" @ONLY)
+set(MOAB_MAKE_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}")
+set(MOAB_MAKE_INCLUDES "-I${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+CONFIGURE_FILE(moab.make.cmake "${PROJECT_BINARY_DIR}/install-files/moab.make" @ONLY)
 CONFIGURE_FILE(config/MOAB.pc.cmake.in "${PROJECT_BINARY_DIR}/MOAB.pc" @ONLY)
 
 # Install the CMake configuration files
@@ -966,17 +1086,11 @@ set(MOABPKGCONFIG_LOCATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # Skip installing the make and pkgconfig files if SKBUILD is set
 if(NOT SKBUILD)
-  install(FILES "${PROJECT_BINARY_DIR}/lib/moab.make"
+  install(FILES "${PROJECT_BINARY_DIR}/install-files/moab.make"
     DESTINATION ${MOABMakeLocation}
     )
   install(FILES ${PROJECT_BINARY_DIR}/MOAB.pc
     DESTINATION ${MOABPKGCONFIG_LOCATION}
-    )
-  install(CODE
-    "file(APPEND  ${CMAKE_INSTALL_LIBDIR}/moab.make MOAB_LIBDIR=${CMAKE_INSTALL_FULL_LIBDIR}\\n )"
-    )
-  install(CODE
-    "file(APPEND  ${CMAKE_INSTALL_LIBDIR}/moab.make MOAB_INCLUDES=-I${CMAKE_INSTALL_FULL_INCLUDEDIR}\\n )"
     )
 else()
   set(MOABConfigLocation ${SKBUILD_DATA_DIR}/${MOABConfigLocation})
