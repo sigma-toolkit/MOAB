@@ -267,6 +267,43 @@ FCFLAGS="$USER_FCFLAGS $FATHOM_FC_SPECIAL"
 FLIBS=""
 FCLIBS=""
 
+# The floating-point sanitizer flags added above need the compiler's
+# sanitizer runtime at link time, which not every installation has (e.g.
+# clang without compiler-rt: "cannot find libclang_rt.ubsan_standalone").
+# Without it every later link test fails and configure stops with
+# "size of void * is 0". Keep the flags only if a program links with them.
+moab_san_flags="-fsanitize=float-cast-overflow,float-divide-by-zero"
+case " $CFLAGS $CXXFLAGS " in
+  *" $moab_san_flags "*)
+    AC_MSG_CHECKING([whether programs link with $moab_san_flags])
+    moab_san_ok=yes
+    if (test "xno" != "x$CHECK_CXX"); then
+      AC_LANG_PUSH([C++])
+      moab_save_CXXFLAGS="$CXXFLAGS"
+      CXXFLAGS="$USER_CXXFLAGS $moab_san_flags"
+      AC_LINK_IFELSE([AC_LANG_PROGRAM([[]], [[]])], [], [moab_san_ok=no])
+      CXXFLAGS="$moab_save_CXXFLAGS"
+      AC_LANG_POP([C++])
+    fi
+    if (test "xyes" = "x$moab_san_ok" && test "xno" != "x$CHECK_CC"); then
+      AC_LANG_PUSH([C])
+      moab_save_CFLAGS="$CFLAGS"
+      CFLAGS="$USER_CFLAGS $moab_san_flags"
+      AC_LINK_IFELSE([AC_LANG_PROGRAM([[]], [[]])], [], [moab_san_ok=no])
+      CFLAGS="$moab_save_CFLAGS"
+      AC_LANG_POP([C])
+    fi
+    AC_MSG_RESULT([$moab_san_ok])
+    if (test "xno" = "x$moab_san_ok"); then
+      AC_MSG_WARN([dropping $moab_san_flags: the compiler's sanitizer runtime is not installed])
+      CFLAGS=`echo " $CFLAGS " | sed "s/ $moab_san_flags / /g"`
+      CXXFLAGS=`echo " $CXXFLAGS " | sed "s/ $moab_san_flags / /g"`
+      FFLAGS=`echo " $FFLAGS " | sed "s/ $moab_san_flags / /g"`
+      FCFLAGS=`echo " $FCFLAGS " | sed "s/ $moab_san_flags / /g"`
+    fi
+    ;;
+esac
+
 # Do enable_optimize by default, unless user has specified
 # custom CXXFLAGS or CFLAGS
 DEBUG=no
