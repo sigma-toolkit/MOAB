@@ -211,6 +211,14 @@ functional_checks() {
         && grep -q DOWNSTREAM_OK "$dir/downstream-run.log" \
         || { echo "downstream run failed: $(tail -5 "$dir/downstream-run.log" | tr '\n' ' ')"; return 1; }
     local done_list="downstream($ext)"
+    # Every way a downstream project can consume the install: moab.make,
+    # pkg-config, and CMake (MOAB::MOAB, MOAB, MOAB_* variables).
+    local ds; ds="$(WORK="$dir/consumers" bash "$HERE/downstream/check_downstream.sh" "$prefix" "$mpiexec" 2>&1)"
+    local ds_sum; ds_sum="$(grep -E '^  (ok|FAIL) ' <<<"$ds" | awk '{n=$2; sub(/:$/, "", n); print n"="$1}' | tr '\n' ' ')"
+    done_list="$done_list consumers[${ds_sum% }]"
+    if [[ "${STRICT_CONSUMERS:-no}" == yes ]] && ! grep -q "^DOWNSTREAM: \([0-9]*\)/\1 passed" <<<"$ds"; then
+        echo "downstream consumers incomplete: $ds_sum"; return 1
+    fi
     if [[ "$feats" == *" TEMPESTREMAP "* ]]; then
         ( cd "$dir" && "$bin/mbtempest" -t 0 -r 6 -f "cs.$ext" ) > "$dir/mbtempest.log" 2>&1 && [[ -s "$dir/cs.$ext" ]] \
             || { echo "mbtempest failed: $(tail -5 "$dir/mbtempest.log" | tr '\n' ' ')"; return 1; }
@@ -370,7 +378,7 @@ run_config() {
     if [[ $result == PASS ]]; then
         local msg
         if msg="$(check_features "$prefix" "$expect")"; then
-            if msg="$(env ${envs[@]+"${envs[@]}"} bash -c "$(declare -f functional_checks write_downstream_src); functional_checks '$prefix' '$expect' '$cdir/check' '$mpiexec'")"; then
+            if msg="$(env ${envs[@]+"${envs[@]}"} bash -c "HERE='$HERE'; $(declare -f functional_checks write_downstream_src); functional_checks '$prefix' '$expect' '$cdir/check' '$mpiexec'")"; then
                 detail="features ok; $msg"
             else
                 result=FAIL; detail="$msg"
