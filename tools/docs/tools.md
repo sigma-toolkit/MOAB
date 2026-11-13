@@ -8,7 +8,7 @@ This directory contains miscellaneous tools built on MOAB. Some, like `mbconvert
 |---|---|
 | `mbconvert` | Converts mesh between any two formats MOAB can read/write |
 | `mbtempest` | Climate mesh generation and conservative remap weight computation |
-| `mbcleantags` | Delete a list of tags from an `.h5m` file, or keep only a given list |
+| `mbcleantags` | Delete a list of tags from an `.h5m` file, or keep only a given list ([mbcleantags.md](mbcleantags.md)) |
 | `mbintxchk` | Verify a precomputed mesh intersection ([mbIntxCheck.md](mbIntxCheck.md)) |
 | `mbcmpmaps`, `mbcmpfiles` | Diff weight maps / per-tag mesh files ([compareMaps.md](compareMaps.md), [compareFiles.md](compareFiles.md)) |
 | `measure` | Length / area / volume routines compiled into `mbsize` ([measure.md](measure.md)) |
@@ -19,7 +19,20 @@ This directory contains miscellaneous tools built on MOAB. Some, like `mbconvert
 | `hexmodops` | Dual-based hex meshing research support |
 | `spheredecomp` | Decompose a tet mesh into hexes that resolve vertex-located spheres |
 | `mbpart` | Static partitioner — Zoltan / Metis ([mbpart.md](mbpart.md)) |
-| `mcnpmit` | Interpolate `.unv` meshes on MCNP meshtal files |
+| `mbdepth` | Tag each element with its layer depth from the mesh boundary ([mbdepth.md](mbdepth.md)) |
+| `mbhonodes` | Add higher-order nodes to hexahedra ([mbhonodes.md](mbhonodes.md)) |
+| `mbgsets` | Export entity-set relations as a Graphviz graph ([mbgsets.md](mbgsets.md)) |
+| `mbmerge` | Merge coincident vertices of a mesh or of many mesh files ([mbmerge.md](mbmerge.md)) |
+| `mbquality` | Report mesh quality measures per element type ([mbquality.md](mbquality.md)) |
+| `mbmem` | Report MOAB memory use for a mesh ([mbmem.md](mbmem.md)) |
+| `mbumr` | Generate a hierarchy of uniformly refined meshes ([mbumr.md](mbumr.md)) |
+| `mbslavepart` | Partition a mesh to follow the partitioning of another ([mbslavepart.md](mbslavepart.md)) |
+| `mbedgesplit` | Split target mesh edges along an intersection mesh for edge maps ([mbedgesplit.md](mbedgesplit.md)) |
+| `mbaddnc` | Add a NetCDF variable to a mesh as a tag ([mbaddnc.md](mbaddnc.md)) |
+| `mbaddchunk` | Add E3SM chunk or gsmap decompositions to a mesh as tags ([mbaddchunk.md](mbaddchunk.md)) |
+| `mbvisumap` | Visualize the weights of a remap map file ([mbvisumap.md](mbvisumap.md)) |
+| `h5mtoscrip` | Convert an h5m weights file to a SCRIP map file ([h5mtoscrip.md](h5mtoscrip.md)) |
+| `mcnpmit` | Interpolate MCNP meshtal tallies onto points or the vertices of a mesh ([mcnpmit.md](mcnpmit.md)) |
 
 ## Adding a new tool
 
