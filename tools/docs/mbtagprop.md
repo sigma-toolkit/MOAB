@@ -14,13 +14,17 @@ mbtagprop <options> <input_file> <output_file>
 |---|---|
 | `-t <ident_tag>[=<value>]` | Identifier tag used to select entity sets. **At least one is required.** May be repeated; logical OR over the matches. |
 | `-d <data_tag>[=<default>]` | Existing tag whose value is propagated onto contained entities. If omitted, the value of `ident_tag` is propagated. The optional `<default>` is applied to entities whose owning set has no `data_tag`. |
-| `-c <data_tag=type:size>[=<default>]` | Same as `-d`, but **creates** the `data_tag` rather than requiring it to exist. |
-| `-w <write_tag>` | Rename the propagated tag in the output. Defaults to `data_tag`. |
+| `-c <data_tag=type:size>[=<default>]` | Same as `-d`, but **creates** the `data_tag` (as a sparse tag) if it does not exist. An existing tag must have the given type and size. |
+| `-w <write_tag>` | Name of the tag that receives the values on the entities; it is created if it does not exist. Defaults to `data_tag`. |
 | `-n` | Propagate to **nodes** in the identified sets only. |
 | `-e` | Propagate to **elements** in the identified sets only. |
 | *(neither `-n` nor `-e`)* | Propagate to both nodes and elements *(default)*. |
+| `-E` | Also tag nodes from their adjacent elements: each node receives the value of one adjacent element. |
+| `-h` | Print the help text and exit. |
 
 If multiple `-t` flags are given, `-d` (or `-c`) **must** be specified explicitly — there's no implicit "use the ident tag" fallback when the ident tag is ambiguous.
+
+A selected set that has no `data_tag` value, when no default was given, is reported as "Data tag not set for entityset <id>" and skipped.
 
 ## Tag value syntax
 
@@ -54,9 +58,18 @@ mbtagprop -t MATERIAL_SET  in.h5m  out.h5m
 # Lift only onto the elements (not nodes) of NEUMANN_SET == 7
 mbtagprop -t NEUMANN_SET=7 -e  in.h5m  out.h5m
 
-# Create a new integer tag "block_id" and propagate from MATERIAL_SET values
-mbtagprop -t MATERIAL_SET -c block_id=int:1  in.h5m  out.h5m
+# Write the MATERIAL_SET values onto the entities under a new tag "block_id"
+mbtagprop -t MATERIAL_SET -w block_id  in.h5m  out.h5m
 
 # Multiple ident tags + explicit data tag
 mbtagprop -t TAG1 -t TAG2 -d shared_tag  in.h5m  out.h5m
 ```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Usage or tag-specification error |
+| 2 | Read or write error |
+| 5 | Internal MOAB failure |

@@ -11,7 +11,6 @@ set( MOAB_BUILD_MBTAGPROP    TRUE  CACHE INTERNAL  "Build the mbtagprop tool?"  
 set( MOAB_BUILD_MBGSETS      TRUE  CACHE INTERNAL  "Build the mbgsets tool?"                       )
 set( MOAB_BUILD_SPHEREDECOMP TRUE  CACHE INTERNAL  "Build the sphere decomposition tool?"          )
 set( MOAB_BUILD_MBSURFPLOT   TRUE  CACHE INTERNAL  "Build the mbsurfplot application?"             )
-set( MOAB_BUILD_SPHEREDECOMP TRUE  CACHE INTERNAL  "Build the spheredecomp application?"           )
 set( MOAB_BUILD_MBPART       FALSE CACHE INTERNAL  "Build the mbpart (Zoltan-based) partitioner?"  )
 set( MOAB_BUILD_MBSLAVEPART  TRUE  CACHE INTERNAL  "Build the slave partitioner tool?"             )
 set( MOAB_BUILD_MBCOUPLER    TRUE  CACHE INTERNAL  "Build the mesh coupler tool?"                  )
@@ -57,6 +56,7 @@ set(MOAB_BUILD_MBCMPFILES ${MOAB_HAVE_HDF5})
 # (see tools/Makefile.am: bin_PROGRAMS under `if HAVE_HDF5` / `if HAVE_NETCDF`).
 if (MOAB_HAVE_HDF5)
   set(MOAB_BUILD_MBINTXCHK TRUE)
+  set(MOAB_BUILD_MBCLEANTAGS TRUE)
   if (MOAB_HAVE_NETCDF)
     set(MOAB_BUILD_MBADDNC     TRUE)
     set(MOAB_BUILD_MBADDCHUNK  TRUE)
@@ -218,7 +218,7 @@ endif( )
 
 # MOAB_BUILD_MBCLEANTAGS
 if ( MOAB_BUILD_MBCLEANTAGS )
-  add_moab_tool( mbcleantags cleanTags.cpp MOAB_BUILD_MBCLEANTAGS )
+  add_moab_tool( mbcleantags cleanTags.cpp MOAB_HAVE_MBCLEANTAGS )
 endif( )
 
 

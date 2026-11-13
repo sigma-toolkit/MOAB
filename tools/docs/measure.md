@@ -1,10 +1,10 @@
-# measure (library) {#tools_measure}
+# measure {#tools_measure}
 
-A small utility module — **not** a standalone binary — providing geometric measurement (length, area, volume) for MOAB entity types. Used internally by other tools in this directory (`mbsize`, etc.) and available for embedding in client code.
+A small source module — **not** a standalone binary, and not part of the installed MOAB library — providing geometric measurement (length, area, volume) for MOAB entity types. It is compiled into `mbsize`; client code that wants it has to compile `measure.cpp` itself.
 
 ## Source
 
-- [`measure.hpp`](../measure.hpp) — public API
+- [`measure.hpp`](../measure.hpp) — declarations
 - [`measure.cpp`](../measure.cpp) — implementation
 
 ## API
@@ -44,11 +44,13 @@ The function returns `0.0` for entity types it does not handle.
 
 ### Conventions
 
-- All formulas assume **3-D Cartesian** coordinates. Spherical-polygon area on the unit sphere is not provided here — see `moab::IntxMesh::IntxUtils` for that.
-- The polygon area formula uses fan triangulation around the centroid, which is signed-area-correct for convex polygons and a reasonable approximation for moderately non-convex ones. It does **not** handle self-intersecting polygons.
-- Hex volume uses the canonical 5-tet decomposition; this matches Exodus / MOAB element ordering and is exact for trilinear hexes.
+- All formulas assume **3-D Cartesian** coordinates. Spherical-polygon area on the unit sphere is not provided here — see `moab::IntxAreaUtils` (`moab/IntxMesh/IntxUtils.hpp`) for that.
+- The polygon area formula uses fan triangulation around the centroid, summing the unsigned areas of the triangles: this is exact for planar convex polygons and an approximation otherwise. It does **not** handle self-intersecting polygons.
+- Hex volume uses the canonical 5-tet decomposition; this follows the MOAB vertex ordering and is an approximation when the faces are not planar.
 
 ## Usage example
+
+`measure.hpp` is not installed, so the example assumes that `measure.cpp` and `measure.hpp` are built with the client code.
 
 ```cpp
 #include "measure.hpp"
@@ -73,4 +75,4 @@ for (moab::EntityHandle c : cells) {
 
 ## License
 
-Original code copyright Lawrence Livermore National Laboratory (LLNS contract B545069 with UW–Madison). BSD-2-Clause; see source header for the full notice.
+Copyright (c) 2005 Lawrence Livermore National Laboratory under contract number B545069 with the University of Wisconsin - Madison. Two-clause BSD-style terms; see the source header for the full notice.

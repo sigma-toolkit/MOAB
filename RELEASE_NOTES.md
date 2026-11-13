@@ -646,8 +646,8 @@
 - Parallel import of file formats utilizing internal communication and/or partial read of files.
 - Partial read of HDF5-based files
 - Import files from: ABAQUS, IDEAS, MCNP5, NASTRAN, Sms, TetGen, Star-CCM+
-- String-based file options for controlling format-specific file options (see README.IO for a
-    list of options.)
+- String-based file options for controlling format-specific file options (see the
+    Reader/Writer Options section of the I/O and Meta-Data Storage Conventions document.)
 - Mesh refinement tool
 - Compact storage of structured mesh data
 - Variable-length tag data

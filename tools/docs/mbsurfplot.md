@@ -18,7 +18,7 @@ mbsurfplot [-g|-p|-s]  <Surface_ID>  <input_file>
 
 ## Positional arguments
 
-- `<Surface_ID>` — geometric-surface ID whose mesh is to be exported
+- `<Surface_ID>` — geometric-surface ID whose mesh is to be exported (`0` exports the entire file)
 - `<input_file>` — mesh file to read
 
 ## Examples

@@ -367,8 +367,10 @@ class ToolContext
         opts.addOpt< void >( "gnomonic", "Use Gnomonic plane projections to compute coverage mesh.",
                              &useGnomonicProjection );
 
-        opts.addOpt< void >( "enforce_convexity", "Check convexity of input meshes to compute mesh intersections",
-                             &enforceConvexity );
+        opts.addOpt< void >(
+            "enforce_convexity",
+            "Split concave cells of the input meshes into convex ones before computing mesh intersections",
+            &enforceConvexity );
 
         opts.addOpt< void >( "nobubble", "Do not use bubble on interior of spectral element nodes",
                              &mapOptions.fNoBubble );
@@ -380,7 +382,8 @@ class ToolContext
 
         opts.addOpt< void >(
             "rrmgrids",
-            "At least one of the meshes is a regionally refined grid (relevant to accelerate intersection computation)",
+            "At least one of the meshes is a regional grid, so the two domains need not coincide and cells may be "
+            "partially covered",
             &rrmGrids );
 
         opts.addOpt< void >( "checkmap", "Check the generated map for conservation and consistency", &fCheck );
@@ -415,12 +418,15 @@ class ToolContext
                                     "defined variables may not be available)",
                                     &variableToVerify );
 
-        opts.addOpt< int >( "monotonicity", "Ensure monotonicity in the weight generation. Options=[0,1,2,3]",
+        opts.addOpt< int >( "monotonicity",
+                            "Ensure monotonicity in the weight generation: 0 = none (default), 1 = monotone, "
+                            "2/3 = mono2/mono3 (spectral element source or target only)",
                             &ensureMonotonicity );
 
         opts.addOpt< int >( "ghost",
-                            "Number of ghost layers in coverage mesh (overrides automatic selection: 0 for FV order 1, "
-                            "p+1 for FV order p>1)",
+                            "Number of ghost layers in coverage mesh (overrides automatic selection: 0 for FV order 1 "
+                            "and for a cgll/dgll source, p+1 for FV order p>1, 2 for fvmethod bilin, 3 for the "
+                            "other fvmethods; -2 = full source mesh on every rank)",
                             &nlayer_input );
 
         opts.addOpt< double >( "boxeps", "The tolerance for boxes (default=1e-7)", &boxeps );
@@ -429,11 +435,15 @@ class ToolContext
                                "(default=1e-12, TempestRemap's ReferenceTolerance)",
                                &epsrel );
 
-        opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
+        opts.addOpt< int >(
+            "limiter",
+            "Apply a CAAS nonlinear filter after linear map application: 0 = none (default), 1 = global, "
+            "2 = local, 3 = local with adjacent cells, 4 = QLT",
+            &useCAAS );
 
         opts.addOpt< std::string >( "baseline", "Output baseline file", &baselineFile );
 
-        opts.addOpt< void >( "manual", "Show documentation about usage with examples" );
+        opts.addOpt< void >( "manual", "Show a short usage summary with examples" );
 
         opts.addOpt< void >( "version", "Show version information", &version_info );
 
@@ -677,32 +687,35 @@ class ToolContext
                   << "                           0 = Cubed-Sphere (CS)\n"
                   << "                           1 = Regular Latitude-Longitude (RLL)\n"
                   << "                           2 = Icosahedral (ICO)\n"
-                  << "                           3 = TempestRemap overlap (thin interface))\n"
+                  << "                           3 = TempestRemap overlap (thin interface)\n"
                   << "                           4 = MOAB with TempestRemap overlap in memory\n"
                   << "                           5 = Parallel handling of Overlap meshes with MOAB (recommended)\n\n"
-                  << "  -r, --res N           Resolution (number of elements on edge, default: 10)\n"
-                  << "  -f, --file FILE       Output filename (default: output.h5m)\n\n"
+                  << "  -r, --res N           Resolution (number of elements on edge, default: 5)\n"
+                  << "  -f, --file FILE       Output filename (default: outputFile.nc)\n\n"
                   << "Discretization Options:\n"
                   << "  -m, --method METHOD   Discretization method (default: fv):\n"
                   << "                           fv   = Finite Volume\n"
                   << "                           cgll = Continuous Galerkin with Legendre-Gauss-Lobatto\n"
-                  << "                           dgll = Discontinuous Galerkin with Legendre-Gauss-Lobatto\n\n"
+                  << "                           dgll = Discontinuous Galerkin with Legendre-Gauss-Lobatto\n"
+                  << "                           pcloud = Point cloud\n\n"
                   << "  -o, --order N         Discretization order (default: 1, range: 1-4)\n\n"
                   << "Remapping Options:\n"
-                  << "  --mono N              Monotonicity constraints (default: 0):\n"
+                  << "  --monotonicity N      Monotonicity constraints (default: 0):\n"
                   << "                           0 = No monotonicity\n"
-                  << "                           1 = Basic monotonicity\n"
-                  << "                           2 = Full monotonicity with bounds\n"
-                  << "                           3 = Strict monotonicity\n\n"
-                  << "  --limiter TYPE        Nonlinear limiting (optional):\n"
-                  << "                           none = No limiting (default)\n"
-                  << "                           global = Global CAAS limiting\n"
-                  << "                           local = Localized CAAS limiting\n"
-                  << "                           qlt = Quasi-Local Tree-based limiting\n\n"
+                  << "                           1 = Monotone\n"
+                  << "                           2 = mono2 (spectral element source or target only)\n"
+                  << "                           3 = mono3 (spectral element source or target only)\n\n"
+                  << "  --limiter N           Nonlinear limiting (default: 0):\n"
+                  << "                           0 = No limiting\n"
+                  << "                           1 = Global CAAS limiting\n"
+                  << "                           2 = Local CAAS limiting\n"
+                  << "                           3 = Local CAAS limiting with adjacent cells\n"
+                  << "                           4 = Quasi-Local Tree-based (QLT) limiting\n\n"
                   << "Input/Output Options:\n"
                   << "  -l, --load FILE       Load input mesh file (use twice for source and target)\n"
-                  << "  -i, --global_id TAG   Global ID tag name (default: GLOBAL_ID)\n"
-                  << "  --diagnostics         Print diagnostic information\n\n"
+                  << "  -g, --global_id TAG   Global ID tag name (default: GLOBAL_ID)\n"
+                  << "  -i, --intx FILE       Output filename for the intersection mesh\n"
+                  << "  --diagnostics         List the diagnostic dump environment variables and exit\n\n"
                   << "Miscellaneous Options:\n"
                   << "  --manual              Show this help message and exit\n"
                   << "  --version             Show version information\n\n"
@@ -714,7 +727,7 @@ class ToolContext
                   << "  # Create a map between two meshes with order 4\n"
                   << "  " << progName << " --type 5 --load source_mesh.h5m --load target_mesh.h5m \\\n"
                   << "      --method cgll --order 4 --global_id GLOBAL_DOFS \\\n"
-                  << "      --method fv --order 1 --limiter 1 --file map.nc\n";
+                  << "      --method fv --order 1 --weights --limiter 1 --file map.nc\n";
     }
 
     /**
@@ -755,23 +768,20 @@ class ToolContext
         // Process input files
         std::vector< std::string > inputFiles;
         opts.getOptAllArgs( "load,l", inputFiles );
-        if( !inputFiles.empty() )
+        if( inputFiles.size() != 2 )
         {
-            this->inFilenames = inputFiles;
-            if( this->inFilenames.size() != 2 )
-            {
-                throw std::runtime_error( "Exactly two input filenames must be provided with -l/--load" );
-            }
-            // -l names the meshes that will be read, and the read is collective: check them
-            // here, together, rather than letting one rank abort inside it while the rest block.
-            if( moab::MB_SUCCESS != verify_inputs_readable( this->inFilenames,
+            throw std::runtime_error( "Exactly two input filenames must be provided with -l/--load" );
+        }
+        this->inFilenames = inputFiles;
+        // -l names the meshes that will be read, and the read is collective: check them
+        // here, together, rather than letting one rank abort inside it while the rest block.
+        if( moab::MB_SUCCESS != verify_inputs_readable( this->inFilenames,
 #ifdef MOAB_HAVE_MPI
-                                                            MPI_COMM_WORLD,
+                                                        MPI_COMM_WORLD,
 #endif
-                                                            this->proc_id ) )
-            {
-                throw std::runtime_error( "Unusable input mesh file (see the message above)" );
-            }
+                                                        this->proc_id ) )
+        {
+            throw std::runtime_error( "Unusable input mesh file (see the message above)" );
         }
 
         // Process discretization orders
@@ -819,14 +829,15 @@ class ToolContext
             {
                 if( method != "fv" && method != "cgll" && method != "dgll" && method != "pcloud" )
                 {
-                    throw std::runtime_error( "Invalid method '" + method + "'. Must be one of: fv, cgll, dgll" );
+                    throw std::runtime_error( "Invalid method '" + method +
+                                              "'. Must be one of: fv, cgll, dgll, pcloud" );
                 }
             }
         }
 
         // Process DOF tag names
         std::vector< std::string > tags;
-        opts.getOptAllArgs( "global_id,i", tags );
+        opts.getOptAllArgs( "global_id,g", tags );
         if( !tags.empty() )
         {
             this->doftag_names = tags;
@@ -1986,10 +1997,12 @@ moab::ErrorCode handleOverlapMemory( ToolContext& ctx, moab::TempestRemapper& re
     // Load and process source mesh
     MB_CHK_SET_ERR( remapper.LoadMesh( Remapper::SourceMesh, ctx.inFilenames[0], TempestRemapper::DEFAULT ),
                     "Failed to load MOAB Source mesh" );
+    ctx.meshes[0] = remapper.GetMesh( Remapper::SourceMesh );
 
     // Load and process target mesh
     MB_CHK_SET_ERR( remapper.LoadMesh( Remapper::TargetMesh, ctx.inFilenames[1], TempestRemapper::DEFAULT ),
                     "Failed to load MOAB Target mesh" );
+    ctx.meshes[1] = remapper.GetMesh( Remapper::TargetMesh );
 
     // Generate overlap mesh
     TR_CHK_SET_ERR( GenerateOverlapWithMeshes( *ctx.meshes[0], *ctx.meshes[1], *tempest_mesh, "", "NetCDF4", "exact",

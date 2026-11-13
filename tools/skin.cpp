@@ -56,8 +56,8 @@ static void usage( const char* argv0, bool help = false )
     std::ostream& str = help ? std::cout : std::cerr;
 
     str << "Usage: " << argv0
-        << " [-b <block_num> [-b ...] ] [-l] [-m] [-M n] [-p] [-s <sideset_num>] [-S] [-t|-T "
-           "<name>] [-w] [-v|-V n]"
+        << " [-a] [-b <block_num> [-b ...] ] [-l] [-m] [-M n] [-p] [-s <sideset_num>] [-S] [-t|-T "
+           "<name>] [-w]"
         << " <input_file> [<output_file>]" << std::endl;
     str << "Help : " << argv0 << " -h" << std::endl;
     if( !help ) exit( 1 );
@@ -157,6 +157,7 @@ int main( int argc, char* argv[] )
                             usage( argv[0] );
                         }
                         fixed_tag = argv[i++];
+                        write_tag = true;
                         break;
                     case 'M':
                         if( i == argc || 0.0 > ( merge_epsilon = strtod( argv[i], &endptr ) ) || *endptr )

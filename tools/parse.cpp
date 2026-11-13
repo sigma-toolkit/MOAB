@@ -158,7 +158,7 @@ unsigned char* parse_opaque_value( const char* vals, int size )
     else
     {
         memset( data, 0, size );
-        strcpy( (char*)data, vals + 2 );
+        strncpy( (char*)data, vals, size );
     }
 
     return data;

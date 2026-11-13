@@ -527,6 +527,18 @@ void list_formats( Interface* gMB )
     exit( 0 );
 }
 
+// List the entities contained in a set: each one in full if verbose, else as handle ranges.
+static void list_set_contents( EntityHandle set, bool verbose )
+{
+    Range entities;
+    if( MB_SUCCESS != mb.get_entities_by_handle( set, entities ) )
+        fprintf( stderr, "Error retrieving the entities of a set.\n" );
+    else if( verbose )
+        mb.list_entities( entities );
+    else
+        entities.print();
+}
+
 static void usage_error( const char* name )
 {
     print_usage( name, std::cerr );
@@ -679,10 +691,10 @@ int main( int argc, char* argv[] )
                     tag_count = true;
                     break;
                 default:
-                    ++i;
-                    switch( argv[i - 1][1] )
+                    switch( argv[i][1] )
                     {
                         case 'O':
+                            if( ++i == argc ) usage_error( argv[0] );
                             read_opts.push_back( argv[i] );
                             break;
                         default:
@@ -807,10 +819,8 @@ int main( int argc, char* argv[] )
                     fprintf( stderr, "Error processing mesh from file: %s\n", f->c_str() );
                 else if( tag_count )
                     print_tag_counts( file_counts );
-                else if( just_list )
-                    mb.list_entities( 0, 1 );
-                else if( just_list_basic )
-                    mb.list_entities( 0, 0 );
+                else if( just_list || just_list_basic )
+                    list_set_contents( *rit, just_list );
                 else
                     print_stats( file_stats );
 
@@ -860,11 +870,9 @@ int main( int argc, char* argv[] )
                         else
                             print_tag_counts( file_counts );
                     }
-                    else if( just_list )
-                        mb.list_entities( 0, 1 );
-                    else if( just_list_basic )
-                        mb.list_entities( 0, 0 );
-                    else if( !just_list && !just_list_basic )
+                    else if( just_list || just_list_basic )
+                        list_set_contents( *rit, just_list );
+                    else
                     {
                         rval = gather_set_stats( *rit, file_stats );
 

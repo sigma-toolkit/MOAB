@@ -241,7 +241,7 @@ class MOAB_EXPORT Interface : public UnknownInterface
      *                 the file will be added to this set.  File metadata
      *                 will be added to tags on the set.
      *\param options A list of string options, separated by semicolons (;).
-     *               See README.IO for more information.  Options are typically
+     *               See \ref meta-options "Reader/Writer Options".  Options are typically
      *               format-specific options or parallel options.  If an
      *               option value is unrecognized but the file read otherwise
      *               succeeded, MB_UNHANDLED_OPTION will be returned.
@@ -298,7 +298,7 @@ class MOAB_EXPORT Interface : public UnknownInterface
      *                 then file type will be determined using the
      *                 file name suffix.
      *\param options   A semicolon-separated list of options.
-     *                 See README.IO for more information.  Typical options
+     *                 See \ref meta-options "Reader/Writer Options".  Typical options
      *                 include the file type, parallel options, and options
      *                 specific to certain file formats.
      *\param output_sets A list of entity sets to write to the file.  If
@@ -331,7 +331,7 @@ class MOAB_EXPORT Interface : public UnknownInterface
      *                 then file type will be determined using the
      *                 file name suffix.
      *\param options   A semicolon-separated list of options.
-     *                 See README.IO for more information.  Typical options
+     *                 See \ref meta-options "Reader/Writer Options".  Typical options
      *                 include the file type, parallel options, and options
      *                 specific to certain file formats.
      *\param output_sets A list of entity sets to write to the file.  If

@@ -1,7 +1,7 @@
 /*
  * Usage: MOAB intersection check tool, for intersection on a sphere or in plane
  *
- * mpiexec -np n ./mbintx_check -s <source mesh> -t <target mesh> -i <intx mesh>  -o <source verif>
+ * mpiexec -np n ./mbintxchk -s <source mesh> -t <target mesh> -i <intx mesh>  -o <source verif>
  * -q <target verif>
  *
  * after a run with mbtempest in parallel, that computes intersection, we can use this tool to
@@ -251,8 +251,8 @@ int main( int argc, char* argv[] )
             areaDiff -= sourceAreasIntx[sourceID];
             countIntxCells = sourceNbIntx[sourceID];
         }
-        rval = mb->tag_set_data( diffTag, &cell, 1, &areaDiff );
-        rval = mb->tag_set_data( countIntxCellsTag, &cell, 1, &countIntxCells );
+        MB_CHK_ERR( mb->tag_set_data( diffTag, &cell, 1, &areaDiff ) );
+        MB_CHK_ERR( mb->tag_set_data( countIntxCellsTag, &cell, 1, &countIntxCells ) );
         // add to errorSourceSet set if needed
         if( ( areaErrSource > 0 ) && ( fabs( areaDiff ) > areaErrSource ) )
         {
@@ -286,9 +286,9 @@ int main( int argc, char* argv[] )
                 }
             }
             std::string filtersource     = std::string( "filt_" ) + source_verif;
-            rval                         = mb->write_file( filtersource.c_str(), 0, 0, &errorSourceSet, 1 );
+            MB_CHK_ERR( mb->write_file( filtersource.c_str(), 0, 0, &errorSourceSet, 1 ) );
             std::string filterIntxsource = std::string( "filtIntx_" ) + source_verif;
-            rval                         = mb->write_file( filterIntxsource.c_str(), 0, 0, &errorSourceIntxSet, 1 );
+            MB_CHK_ERR( mb->write_file( filterIntxsource.c_str(), 0, 0, &errorSourceIntxSet, 1 ) );
         }
     }
 
@@ -307,8 +307,8 @@ int main( int argc, char* argv[] )
             countIntxCells = targetNbIntx[targetID];
         }
 
-        rval = mb->tag_set_data( diffTag, &cell, 1, &areaDiff );
-        rval = mb->tag_set_data( countIntxCellsTag, &cell, 1, &countIntxCells );
+        MB_CHK_ERR( mb->tag_set_data( diffTag, &cell, 1, &areaDiff ) );
+        MB_CHK_ERR( mb->tag_set_data( countIntxCellsTag, &cell, 1, &countIntxCells ) );
         // add to errorTargetSet set if needed
         if( ( areaErrTarget > 0 ) && ( fabs( areaDiff ) > areaErrTarget ) )
         {
@@ -342,9 +342,9 @@ int main( int argc, char* argv[] )
                 }
             }
             std::string filterTarget     = std::string( "filt_" ) + target_verif;
-            rval                         = mb->write_file( filterTarget.c_str(), 0, 0, &errorTargetSet, 1 );
+            MB_CHK_ERR( mb->write_file( filterTarget.c_str(), 0, 0, &errorTargetSet, 1 ) );
             std::string filterIntxtarget = std::string( "filtIntx_" ) + target_verif;
-            rval                         = mb->write_file( filterIntxtarget.c_str(), 0, 0, &errorTargetIntxSet, 1 );
+            MB_CHK_ERR( mb->write_file( filterIntxtarget.c_str(), 0, 0, &errorTargetIntxSet, 1 ) );
         }
     }
 
@@ -364,19 +364,19 @@ int main( int argc, char* argv[] )
         }
         EntityHandle nonConvexSet;
         MB_CHK_ERR( mb->create_meshset( MESHSET_SET, nonConvexSet ) );
-        rval = mb->add_entities( nonConvexSet, non_convex_intx_cells );
+        MB_CHK_ERR( mb->add_entities( nonConvexSet, non_convex_intx_cells ) );
         MB_CHK_ERR( mb->write_file( "nonConvex.h5m", 0, 0, &nonConvexSet, 1 ) );
 
         EntityHandle sSet;
         MB_CHK_ERR( mb->create_meshset( MESHSET_SET, sSet ) );
-        rval = mb->add_entities( sSet, sourceCells );
+        MB_CHK_ERR( mb->add_entities( sSet, sourceCells ) );
         MB_CHK_ERR( mb->write_file( "nonConvexSource.h5m", 0, 0, &sSet, 1 ) );
         EntityHandle tSet;
         MB_CHK_ERR( mb->create_meshset( MESHSET_SET, tSet ) );
-        rval = mb->add_entities( tSet, targetCells );
+        MB_CHK_ERR( mb->add_entities( tSet, targetCells ) );
         MB_CHK_ERR( mb->write_file( "nonConvexTarget.h5m", 0, 0, &tSet, 1 ) );
-        rval = mb->add_entities( nonConvexSet, sourceCells );
-        rval = mb->add_entities( nonConvexSet, targetCells );
+        MB_CHK_ERR( mb->add_entities( nonConvexSet, sourceCells ) );
+        MB_CHK_ERR( mb->add_entities( nonConvexSet, targetCells ) );
         MB_CHK_ERR( mb->write_file( "nonConvexAll.h5m", 0, 0, &nonConvexSet, 1 ) );
     }
     return 0;
