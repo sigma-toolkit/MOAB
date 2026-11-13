@@ -1160,6 +1160,11 @@ CXX_LIBSTDCXX_PATH=`$CXX -print-file-name=libstdc++.so.6 2>/dev/null`
 CXX_LIBSTDCXX_DIR=
 AS_CASE([$CXX_LIBSTDCXX_PATH],
         [/*], [CXX_LIBSTDCXX_DIR=`AS_DIRNAME([$CXX_LIBSTDCXX_PATH])`])
+# The OS library directories are already on the default search path. Prepending them to AM_LDFLAGS
+# would put them ahead of the -L for the requested MPI, so that -lmpi resolves to the system
+# (e.g. Ubuntu's OpenMPI alternative) instead of the MPI that was configured.
+AS_CASE([$CXX_LIBSTDCXX_DIR],
+        [/lib|/lib/*-linux-gnu|/lib64|/usr/lib|/usr/lib/*-linux-gnu|/usr/lib64], [CXX_LIBSTDCXX_DIR=])
 AS_IF([test "x$CXX_LIBSTDCXX_DIR" != x && test -d "$CXX_LIBSTDCXX_DIR"],
       [AM_LDFLAGS="$AM_LDFLAGS -L$CXX_LIBSTDCXX_DIR -Wl,-rpath,$CXX_LIBSTDCXX_DIR"
        AC_MSG_RESULT([$CXX_LIBSTDCXX_DIR])],
