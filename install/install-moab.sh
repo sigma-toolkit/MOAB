@@ -3421,17 +3421,24 @@ moab_cmake_args() {
     else
         args+=( "-DENABLE_PARMETIS=OFF" )
     fi
-    # MOAB master spells it ENABLE_EIGEN and needs Eigen3Config.cmake
-    # (Eigen3_DIR); older MOAB used ENABLE_EIGEN3 + EIGEN3_DIR. Pass both so
-    # either branch works (CMake only warns about the unused ones).
+    # Older MOAB spells the option ENABLE_EIGEN3 and takes the headers from
+    # EIGEN3_DIR; MOAB master spells it ENABLE_EIGEN and finds Eigen through
+    # Eigen3Config.cmake (Eigen3_DIR), with EIGEN3_INCLUDE_DIR as the fallback
+    # for a headers-only Eigen. Pass only what this source defines.
+    local eopt=ENABLE_EIGEN
+    grep -Eq '^[[:space:]]*option[[:space:]]*\([[:space:]]*ENABLE_EIGEN3[[:space:]]' "$MOAB_SRC_DIR/CMakeLists.txt" 2>/dev/null \
+        && eopt=ENABLE_EIGEN3
     if tpl_on eigen3; then
-        args+=( "-DENABLE_EIGEN=ON" "-DENABLE_EIGEN3=ON"
-                "-DEIGEN3_DIR=$(eigen3_include_dir)"
-                "-DEIGEN3_INCLUDE_DIR=$(eigen3_include_dir)" )
-        local ecd; ecd="$(eigen3_cmake_dir)"
-        [[ -n "$ecd" ]] && args+=( "-DEigen3_DIR=$ecd" )
+        args+=( "-D$eopt=ON" )
+        if [[ "$eopt" == ENABLE_EIGEN3 ]]; then
+            args+=( "-DEIGEN3_DIR=$(eigen3_include_dir)" )
+        else
+            local ecd; ecd="$(eigen3_cmake_dir)"
+            if [[ -n "$ecd" ]]; then args+=( "-DEigen3_DIR=$ecd" )
+            else args+=( "-DEIGEN3_INCLUDE_DIR=$(eigen3_include_dir)" ); fi
+        fi
     else
-        args+=( "-DENABLE_EIGEN=OFF" "-DENABLE_EIGEN3=OFF" )
+        args+=( "-D$eopt=OFF" )
     fi
     if tpl_on tempestremap; then
         args+=( "-DENABLE_TEMPESTREMAP=ON" "-DTEMPESTREMAP_DIR=$(tpl_root tempestremap)" )
@@ -3629,7 +3636,8 @@ run_moab_build_install() {
         autotools)
             ( cd "$MOAB_BUILD_DIR" && make -j"$JOBS" ) || return 1
             [[ "$RUN_CHECK" == "yes" ]] && ( cd "$MOAB_BUILD_DIR" && make -j"$JOBS" check ) || true
-            ( cd "$MOAB_BUILD_DIR" && make install )
+            ( cd "$MOAB_BUILD_DIR" && make install ) || return 1
+            add_moab_make_rpath "$PREFIX_PATH/lib/moab.make"
             ;;
         cmake)
             cmake --build "$MOAB_BUILD_DIR" --parallel "$JOBS" || return 1
@@ -3638,8 +3646,25 @@ run_moab_build_install() {
             fi
             cmake --install "$MOAB_BUILD_DIR" || return 1
             fixup_cmake_moab_make "$PREFIX_PATH/lib/moab.make"
+            add_moab_make_rpath "$PREFIX_PATH/lib/moab.make"
             ;;
     esac
+}
+# A Makefile linking with $(MOAB_LIBS_LINK) against a shared libMOAB needs a
+# run-time path to it (a CMake consumer gets one from CMake). MOAB versions
+# whose moab.make sets MOAB_RPATH do this themselves; for older ones, append it.
+add_moab_make_rpath() {
+    local f="$1"
+    [[ "$ENABLE_SHARED" == yes && -f "$f" ]] || return 0
+    grep -q '^MOAB_RPATH' "$f" && return 0
+    grep -q 'added by install-moab.sh: rpath' "$f" && return 0
+    {
+        echo ''
+        echo '# added by install-moab.sh: rpath to the shared libMOAB'
+        echo 'MOAB_LIBS_LINK += -Wl,-rpath,$(MOAB_LIBDIR)'
+        echo 'DAGMC_LIBS_LINK += -Wl,-rpath,$(MOAB_LIBDIR)'
+    } >> "$f"
+    log "added an rpath for the shared libMOAB to $f"
 }
 # MOAB's CMake build writes lib/moab.make from moab.make.cmake, and the
 # installed copy is broken in three ways: CMake list variables are pasted

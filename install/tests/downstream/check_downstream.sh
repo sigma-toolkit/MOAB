@@ -34,8 +34,13 @@ runner=(); [[ "$MPI_" == yes || "$MPI_" == ON ]] && runner=( "$MPIEXEC" -n 1 )
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 
 pass=0; total=0; summary=""
+# moab.make and MOABConfig.cmake consumers must find a shared libMOAB on their
+# own (rpath); pkg-config's --libs carries no rpath, so that one alone runs
+# with LD_LIBRARY_PATH, as a pkg-config user would.
 try() {   # try NAME DIR BUILD-CMD...
     local name="$1" dir="$2"; shift 2
+    local ldp="${LD_LIBRARY_PATH:-}"
+    [[ "$name" == pkgconfig ]] && ldp="$libdir${ldp:+:$ldp}"
     total=$((total + 1))
     mkdir -p "$dir"; cp "$HERE/consumer.cpp" "$HERE/Makefile" "$HERE/CMakeLists.txt" "$dir/"
     if ! ( cd "$dir" && "$@" ) >"$dir/build.log" 2>&1; then
@@ -43,8 +48,7 @@ try() {   # try NAME DIR BUILD-CMD...
         return
     fi
     local exe; exe="$(find "$dir" -maxdepth 2 -type f -perm -u+x -name 'consumer*' | head -1)"
-    # Makefile/pkg-config consumers carry no rpath for a shared libMOAB
-    if ( cd "$dir" && LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ${runner[@]+"${runner[@]}"} "$exe" ) >"$dir/run.log" 2>&1 \
+    if ( cd "$dir" && LD_LIBRARY_PATH="$ldp" ${runner[@]+"${runner[@]}"} "$exe" ) >"$dir/run.log" 2>&1 \
        && grep -q CONSUMER_OK "$dir/run.log"; then
         pass=$((pass + 1)); summary="$summary  ok   $name: $(grep -o 'CONSUMER_OK.*' "$dir/run.log")\n"
     else

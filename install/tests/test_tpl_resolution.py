@@ -202,6 +202,18 @@ def eigen_inc(root):
     return os.path.join(root, "include/eigen3")
 
 
+EIGEN_OPT = "ENABLE_EIGEN"   # set in main() from the MOAB source under test
+
+
+def eigen_option(src):
+    """The Eigen option the MOAB source defines: ENABLE_EIGEN3 (older MOAB) or ENABLE_EIGEN."""
+    try:
+        txt = open(os.path.join(src, "CMakeLists.txt")).read()
+    except OSError:
+        return "ENABLE_EIGEN"
+    return "ENABLE_EIGEN3" if re.search(r"^\s*option\s*\(\s*ENABLE_EIGEN3\s", txt, re.M) else "ENABLE_EIGEN"
+
+
 def expected_flags(res, build_system):
     exp = []
     if build_system == "autotools":
@@ -223,9 +235,11 @@ def expected_flags(res, build_system):
                 exp += [f"-DENABLE_{name}=ON", f"-D{v}={root}"]
         mode, root = res["eigen3"]
         if mode == "off":
-            exp += ["-DENABLE_EIGEN=OFF", "-DENABLE_EIGEN3=OFF"]
+            exp += [f"-D{EIGEN_OPT}=OFF"]
+        elif EIGEN_OPT == "ENABLE_EIGEN3":
+            exp += ["-DENABLE_EIGEN3=ON", f"-DEIGEN3_DIR={eigen_inc(root)}"]
         else:
-            exp += ["-DENABLE_EIGEN=ON", "-DENABLE_EIGEN3=ON", f"-DEIGEN3_INCLUDE_DIR={eigen_inc(root)}"]
+            exp += ["-DENABLE_EIGEN=ON"]
     return exp
 
 
@@ -484,7 +498,8 @@ def scenarios(script, fakes, src, workroot):
         out_has=["/tpls/eigen3/include/eigen3", "/tpls/netcdf", "--without-pnetcdf"])
     add("cmake: full download", P + ["--build-system=cmake", "--download-all"],
         out_has=["-DENABLE_HDF5=ON", "-DENABLE_NETCDF=ON", "-DENABLE_PNETCDF=ON", "-DENABLE_METIS=ON",
-                 "-DENABLE_PARMETIS=ON", "-DENABLE_ZOLTAN=ON", "-DENABLE_TEMPESTREMAP=ON", "-DENABLE_EIGEN3=ON"])
+                 "-DENABLE_PARMETIS=ON", "-DENABLE_ZOLTAN=ON", "-DENABLE_TEMPESTREMAP=ON", f"-D{EIGEN_OPT}=ON"],
+        out_not=["-DENABLE_EIGEN3=ON" if EIGEN_OPT == "ENABLE_EIGEN" else "-DENABLE_EIGEN=ON"])
     add("cmake: shared adds install rpath", P + ["--build-system=cmake", "--shared"],
         out_has=["-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON"])
     add("spack spec (full)", ["--print-spack-spec", "--src-dir=" + src, "--download-all"],
@@ -536,6 +551,8 @@ def main():
     a = ap.parse_args()
     script = os.path.abspath(a.script)
     src = a.src or os.path.dirname(os.path.dirname(script))
+    global EIGEN_OPT
+    EIGEN_OPT = eigen_option(src)
     for need in ("CMakeLists.txt",):
         if not os.path.exists(os.path.join(src, need)):
             sys.exit(f"--src {src} lacks {need}")
