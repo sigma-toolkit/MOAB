@@ -276,7 +276,11 @@ run_config() {
     if [[ "${RERUN:-no}" == "yes" || ! -d "$cdir" || "$args" == *@RESUME:* ]]; then
         rm -rf "$cdir"
     else
-        log "=== $c: resuming interrupted run in $cdir"
+        # TPL installs are reused (install-moab.sh checks their markers and
+        # fingerprints), but MOAB's half-built tree is not: a hard kill can
+        # leave a truncated object or archive that make considers current.
+        log "=== $c: resuming interrupted run in $cdir (MOAB rebuilt from scratch)"
+        rm -rf "$cdir/build/moab"
     fi
     mkdir -p "$cdir"
     local logf="$cdir/install.log" prefix="$cdir/prefix"

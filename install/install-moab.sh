@@ -3586,9 +3586,50 @@ run_moab_build_install() {
             if [[ "$RUN_CHECK" == "yes" ]]; then
                 ( cd "$MOAB_BUILD_DIR" && ctest --output-on-failure -j"$JOBS" ) || true
             fi
-            cmake --install "$MOAB_BUILD_DIR"
+            cmake --install "$MOAB_BUILD_DIR" || return 1
+            fixup_cmake_moab_make "$PREFIX_PATH/lib/moab.make"
             ;;
     esac
+}
+# MOAB's CMake build writes lib/moab.make from moab.make.cmake, and the
+# installed copy is broken in three ways: CMake list variables are pasted
+# verbatim, so library lists are ';'-separated (the shell then runs each
+# library as a command when a Makefile uses $(MOAB_LIBS_LINK)); disabled
+# TPLs leave bare "-I" flags; and it still points MOAB_INCLUDES/MOAB_LIBDIR
+# at the source and build trees (the install-time override it mentions never
+# happens). Repair the installed copy so downstream Makefiles work.
+fixup_cmake_moab_make() {
+    local f="$1" libdir
+    [[ -f "$f" ]] || return 0
+    libdir="$(dirname "$f")"
+    awk -v src="-I$MOAB_SRC_DIR/src" -v bdir="$MOAB_BUILD_DIR" \
+        -v blib="$MOAB_BUILD_DIR/lib" -v inc="-I$PREFIX_PATH/include" -v lib="$libdir" '
+        function repl(str, from, to,    k, out) {
+            out = ""
+            while ((k = index(str, from)) > 0) { out = out substr(str, 1, k - 1) to; str = substr(str, k + length(from)) }
+            return out str
+        }
+        /^[A-Z_]+[ \t]*\+?=/ { invar = 1 }
+        invar {
+            gsub(/;/, " ")
+            while (gsub(/-I[ \t]+-/, "-")) {}
+            gsub(/-I[ \t]*$/, "")
+            gsub(/-I[ \t]+\\$/, "\\")
+            $0 = repl($0, blib, lib)
+            $0 = repl($0, src, inc)
+            # drop every remaining token that points into the build tree
+            n = split($0, tok, /[ \t]+/); line = ""
+            for (k = 1; k <= n; k++) {
+                if (tok[k] == "") continue
+                if (index(tok[k], bdir) == 1 || index(tok[k], "-I" bdir) == 1 || index(tok[k], "-L" bdir) == 1) continue
+                line = line (line == "" ? "" : " ") tok[k]
+            }
+            lead = ($0 ~ /^[ \t]/) ? "                " : ""
+            $0 = lead line
+        }
+        { print; invar = ($0 ~ /\\$/) ? invar : 0 }
+    ' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+    log "repaired CMake-generated $f (';'-separated lists, empty -I flags, build-tree paths)"
 }
 
 #-----------------------------------------------------------------------------
