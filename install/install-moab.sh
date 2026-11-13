@@ -138,6 +138,134 @@ QUERY_MACHINE_ENV_BRANCH="${QUERY_MACHINE_ENV_BRANCH:-main}"
 EIGEN3_VERSION="3.4.0"
 ZOLTAN_VERSION="3.9.1"
 TEMPESTREMAP_VERSION="2.2.x"
+HDF5_VERSION="1.14.3"
+NETCDF_VERSION="4.9.2"
+PNETCDF_VERSION="1.12.3"
+METIS_VERSION="5.1.0"
+PARMETIS_VERSION="4.0.3"
+
+#-----------------------------------------------------------------------------
+# TPL catalog
+#-----------------------------------------------------------------------------
+# Every TPL the script knows about, in dependency (= build) order. Each one is
+# resolved (see resolve_all_tpls) to exactly one of three modes:
+#   path  -- use a pre-installed copy at a user-supplied root (flag or env var)
+#   build -- download + build it under $TPL_PREFIX/<tpl> ("on demand")
+#   off   -- MOAB is configured without it
+ALL_TPLS="eigen3 hdf5 pnetcdf netcdf metis parmetis zoltan tempestremap"
+# The "E3SM TPL" stack: enabled by default (built on demand unless a root is
+# supplied). --without-e3sm-tpls turns the default for these to "off".
+# pnetcdf and zoltan are MPI-only and are always off under --serial-build.
+E3SM_TPLS="eigen3 pnetcdf zoltan tempestremap"
+WITH_E3SM_TPLS="${WITH_E3SM_TPLS:-yes}"
+DOWNLOAD_ALL="${DOWNLOAD_ALL:-no}"
+# Shared download cache (pre-seed it to build offline; safe to share between
+# concurrent invocations). Defaults to $BUILD_DIR/tpl-archives.
+TPL_ARCHIVES_DIR="${TPL_ARCHIVES_DIR:-}"
+EXTRA_HDF5_ARGS="${EXTRA_HDF5_ARGS:-}"
+EXTRA_NETCDF_ARGS="${EXTRA_NETCDF_ARGS:-}"
+EXTRA_PNETCDF_ARGS="${EXTRA_PNETCDF_ARGS:-}"
+EXTRA_METIS_ARGS="${EXTRA_METIS_ARGS:-}"
+EXTRA_PARMETIS_ARGS="${EXTRA_PARMETIS_ARGS:-}"
+
+# Environment variable stems for each TPL's root. Each stem is looked up as
+# <STEM>_PATH, <STEM>_DIR and <STEM>_ROOT; the first non-empty one wins, in
+# that order of precedence (*_PATH overrides *_DIR overrides *_ROOT). Besides
+# a path, each accepts the keywords download|build (build on demand) and
+# no|none|off (disable). A *_DIR that points at a CMake package-config dir
+# (e.g. <prefix>/lib/cmake/hdf5) is mapped back to its install prefix.
+tpl_env_stems() {
+    case "$1" in
+        eigen3)       printf '%s' "EIGEN EIGEN3" ;;
+        hdf5)         printf '%s' "HDF5" ;;
+        netcdf)       printf '%s' "NETCDF NETCDF_C" ;;     # NETCDF_C_PATH is CIME's name
+        pnetcdf)      printf '%s' "PNETCDF" ;;
+        metis)        printf '%s' "METIS" ;;
+        parmetis)     printf '%s' "PARMETIS" ;;
+        zoltan)       printf '%s' "ZOLTAN" ;;
+        tempestremap) printf '%s' "TEMPESTREMAP" ;;
+    esac
+}
+# All env names for a TPL, highest precedence first.
+tpl_env_names() {
+    local suf stem out=""
+    for suf in PATH DIR ROOT; do
+        for stem in $(tpl_env_stems "$1"); do out="$out ${stem}_${suf}"; done
+    done
+    [[ "$1" == "netcdf" ]] && out="$out NETCDFROOT"   # legacy spelling, lowest precedence
+    printf '%s' "${out# }"
+}
+# The canonical (documented) name, e.g. HDF5_ROOT.
+tpl_env_canonical() { printf '%s_ROOT' "$(tpl_env_stems "$1" | awk '{print $1}')"; }
+# TPLs that require MPI (forced off under --serial-build)
+# Script-managed install location of a TPL built on demand.
+tpl_install_dir()  { printf '%s/%s' "$TPL_PREFIX" "$1"; }
+tpl_needs_mpi() {
+    case "$1" in pnetcdf|parmetis|zoltan) return 0 ;; esac
+    return 1
+}
+tpl_version() {
+    case "$1" in
+        eigen3) printf '%s' "$EIGEN3_VERSION" ;;   hdf5)     printf '%s' "$HDF5_VERSION" ;;
+        netcdf) printf '%s' "$NETCDF_VERSION" ;;   pnetcdf)  printf '%s' "$PNETCDF_VERSION" ;;
+        metis)  printf '%s' "$METIS_VERSION" ;;    parmetis) printf '%s' "$PARMETIS_VERSION" ;;
+        zoltan) printf '%s' "$ZOLTAN_VERSION" ;;   tempestremap) printf '%s' "$TEMPESTREMAP_VERSION" ;;
+    esac
+}
+tpl_display_name() {
+    case "$1" in
+        eigen3) printf 'Eigen3' ;; hdf5) printf 'HDF5' ;; netcdf) printf 'NetCDF-C' ;;
+        pnetcdf) printf 'PnetCDF' ;; metis) printf 'METIS' ;; parmetis) printf 'ParMETIS' ;;
+        zoltan) printf 'Zoltan' ;; tempestremap) printf 'TempestRemap' ;;
+    esac
+}
+# Canonicalize a requested value: prints path|download|no|yes|"" (unset).
+_normalize_tpl_request() {
+    local v="$1"
+    case "$v" in
+        "")                                         printf '' ;;
+        download|DOWNLOAD|build|BUILD|Download)     printf 'download' ;;
+        no|NO|No|none|NONE|off|OFF|disable|false)   printf 'no' ;;
+        yes|YES|Yes|on|ON|enable|true)              printf 'yes' ;;
+        auto|AUTO|Auto)                             printf '' ;;
+        *)                                          printf '%s' "$v" ;;
+    esac
+}
+for _t in $ALL_TPLS; do printf -v "TPLREQ_$_t" '%s' ""; done; unset _t
+# Map user-facing TPL spellings to canonical catalog names.
+_canonical_tpl_name() {
+    case "$1" in
+        eigen|eigen3)                       printf 'eigen3' ;;
+        hdf5)                               printf 'hdf5' ;;
+        netcdf|netcdf-c|netcdf_c)           printf 'netcdf' ;;
+        pnetcdf|parallel-netcdf|pnetcdf-c)  printf 'pnetcdf' ;;
+        metis)                              printf 'metis' ;;
+        parmetis)                           printf 'parmetis' ;;
+        zoltan)                             printf 'zoltan' ;;
+        tempestremap|tempest|tempest-remap) printf 'tempestremap' ;;
+        *)                                  printf '' ;;
+    esac
+}
+# _set_tpl_request <tpl-spelling> <value> <original-flag>
+_set_tpl_request() {
+    local t; t="$(_canonical_tpl_name "$1")"
+    [[ -n "$t" ]] || die "unknown option: $3 (unknown TPL '$1'; known: $ALL_TPLS)" 1
+    local v="$2"
+    if [[ -z "$v" ]]; then
+        # e.g. --hdf5-root=$HDF5_ROOT with HDF5_ROOT unset in the caller's shell
+        warn "$3: empty value ignored (pass a path, 'download', or 'no')"
+        return 0
+    fi
+    # Relative paths are resolved against the invocation directory so they
+    # stay valid after the script cd's into build directories.
+    case "$v" in
+        download|DOWNLOAD|build|BUILD|Download|no|NO|No|none|NONE|off|OFF|disable|false|yes|YES|Yes|on|ON|enable|true|auto|AUTO|Auto|/*) ;;
+        "~")   v="$HOME" ;;
+        "~/"*) v="$HOME/${v#\~/}" ;;
+        *)     v="$PWD/$v" ;;
+    esac
+    printf -v "TPLREQ_$t" '%s' "$(_normalize_tpl_request "$v")"
+}
 
 #-----------------------------------------------------------------------------
 # Machine database
@@ -393,35 +521,68 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [options]
 
-Builds MOAB and its TPL stack (eigen3, zoltan, tempestremap) for E3SM.
-Each TPL is built standalone and then handed to MOAB as a pre-built
-dependency, so MOAB can be driven via either autotools or CMake.
+Builds MOAB and (on demand) its third-party libraries (TPLs). Each TPL is
+either taken from a pre-installed root you point at, built from source under
+\$TPL_PREFIX/<tpl>, or left out -- and then handed to MOAB explicitly, so MOAB
+can be driven via either autotools or CMake against exactly the same stack.
 
-Required environment variables (or flags), unless --serial-build is given:
-  PNETCDF_PATH      Parallel-NetCDF root         (--with-pnetcdf)
+MOAB build system (both drive the same TPL stack):
+  --build-system=autotools|cmake, or --autotools / --cmake   [default: autotools]
 
-Optional (paired) environment variables (or flags):
-  HDF5_ROOT         HDF5 install root (--with-hdf5 / --hdf5-root). In the
-                    default (parallel) mode, must be a parallel build --
-                    checked via \$HDF5_ROOT/lib/libhdf5.settings ("Parallel
-                    HDF5: yes"). Under --serial-build, must be a SERIAL build
-                    instead (the check is inverted).
-  NETCDF_C_PATH     NetCDF-C install root (--with-netcdf / --netcdf-root).
-                    Aliases NETCDF_PATH/NETCDF_DIR/NETCDF_ROOT/NETCDFROOT are
-                    used as a fallback if NETCDF_C_PATH itself isn't set.
-                    Requires HDF5_ROOT to also be set. Checked via
-                    \`nc-config --all\` for NetCDF-4 support, and -- unless
-                    --serial-build is given -- for parallel I/O support too
-                    (inverted under --serial-build: must be serial), plus
-                    cross-checked against HDF5_ROOT via \`nc-config --libs\`.
-  If neither is set, MOAB builds without HDF5/NetCDF-4 support and
-  TempestRemap builds library-only (no I/O tools) -- still linkable from MOAB.
+Third-party libraries:
+  TPL           env var stem(s)      default
+  ------------  -------------------  ------------------------------------
+  eigen3        EIGEN, EIGEN3        build  (E3SM TPL)
+  hdf5          HDF5                 off
+  netcdf        NETCDF, NETCDF_C     off
+  pnetcdf       PNETCDF              build  (E3SM TPL; MPI only)
+  metis         METIS                off
+  parmetis      PARMETIS             off    (MPI only)
+  zoltan        ZOLTAN               build  (E3SM TPL; MPI only)
+  tempestremap  TEMPESTREMAP         build  (E3SM TPL)
+  Each stem is read as <STEM>_PATH, <STEM>_DIR, <STEM>_ROOT: *_PATH overrides
+  *_DIR overrides *_ROOT (e.g. HDF5_PATH > HDF5_DIR > HDF5_ROOT; NETCDFROOT
+  is also accepted, last). A *_DIR pointing at a CMake config dir such as
+  <prefix>/lib/cmake/hdf5 is mapped back to <prefix>.
 
-  --serial-build    Build MOAB without MPI. PNETCDF_PATH and MPI_ROOT (if
-                    set) are ignored with a warning, Zoltan (MPI-based) is
-                    skipped entirely, and HDF5_ROOT/NETCDF_C_PATH (if given)
-                    must be SERIAL builds rather than parallel ones.
-                    TempestRemap and Eigen3 are still built as usual.
+  Per-TPL flags (<tpl> as above; also eigen, netcdf-c, parallel-netcdf):
+    --<tpl>-root=PATH         use the pre-installed copy at PATH
+    --with-<tpl>=PATH         same
+    --download-<tpl>          build it on demand (also: --with-<tpl>=download,
+                              or <TPL>_ROOT=download in the environment)
+    --without-<tpl>           leave it out (also: --with-<tpl>=no, <TPL>_ROOT=no)
+    --with-<tpl>              enable: use the env-var root if set, else build
+    --download-all            build every TPL that has no root given and is
+                              not disabled (MPI-only TPLs are skipped under
+                              --serial-build)
+    --without-e3sm-tpls       default eigen3/pnetcdf/zoltan/tempestremap to off
+                              (explicit roots/--download-* still honored)
+  Precedence: command-line flag > your environment > --profile=e3sm values
+  > default. A root that equals the script's own \$TPL_PREFIX/<tpl> stays
+  script-managed (rebuilt when its configuration changes).
+
+  Dependencies are resolved automatically:
+    * tempestremap needs eigen3 (built if not given; error if disabled)
+    * netcdf needs hdf5: a NetCDF build also builds HDF5 unless a root is given;
+      a pre-installed NetCDF needs HDF5_ROOT, or one derivable from nc-config
+    * parmetis needs metis: a ParMETIS build installs its bundled METIS
+    * zoltan is built against ParMETIS when ParMETIS is enabled
+    * tempestremap is built with NetCDF/HDF5 I/O when NetCDF is enabled
+  Pre-installed roots are validated (headers present; HDF5/NetCDF-C must be
+  parallel builds -- or serial ones under --serial-build -- as reported by
+  libhdf5.settings / nc-config or netcdf_meta.h). Script-built TPLs carry a fingerprint
+  (version, compilers, serial/parallel, shared/static, --extra-<tpl>, and the
+  TPLs they link against); any change triggers a clean rebuild of that TPL,
+  everything that depends on it, and MOAB.
+
+  On-demand versions: Eigen3 $EIGEN3_VERSION, HDF5 $HDF5_VERSION, NetCDF-C $NETCDF_VERSION,
+  PnetCDF $PNETCDF_VERSION, METIS $METIS_VERSION, ParMETIS $PARMETIS_VERSION, Zoltan $ZOLTAN_VERSION,
+  TempestRemap master. Building METIS/ParMETIS needs cmake on PATH.
+
+  --serial-build    Build MOAB without MPI, with plain (non-MPI) compilers.
+                    MPI_ROOT is ignored, PnetCDF/ParMETIS/Zoltan are skipped
+                    (with a warning if requested), and HDF5/NetCDF-C (given or
+                    built) are serial builds.
 
 Optional but recommended:
   MPI_ROOT          MPI installation root. If set, compiler wrappers are taken
@@ -444,13 +605,16 @@ Common options:
   --no-source-update    Skip git fetch+reset on the script-managed clone
   --jobs=N              Parallel make jobs           [JOBS=$JOBS]
   --build-system=BS     autotools | cmake            [BUILD_SYSTEM=$BUILD_SYSTEM]
+  --autotools, --cmake  Shortcuts for --build-system=autotools|cmake
   --mpi-root=PATH       MPI root
-  --hdf5-root=PATH      HDF5 root (optional; must be a parallel build)
-  --netcdf-root=PATH    NetCDF-C root (optional; requires --hdf5-root too)
-  --pnetcdf-root=PATH   Parallel-NetCDF root (required unless --serial-build)
-  --serial-build        Build without MPI: PNetCDF/MPI_ROOT ignored (warned),
-                        Zoltan skipped, HDF5/NetCDF-C (if given) must be
-                        serial builds instead of parallel ones.
+  --<tpl>-root=PATH, --with-<tpl>=..., --download-<tpl>, --without-<tpl>,
+  --download-all, --without-e3sm-tpls
+                        TPL selection (see "Third-party libraries" above)
+  --tpl-archives-dir=PATH
+                        Download cache for TPL tarballs [\$BUILD_DIR/tpl-archives].
+                        Pre-seed it to build offline; safe to share between
+                        concurrent runs. (env: TPL_ARCHIVES_DIR)
+  --serial-build        Build without MPI (see above)
   --cc=BIN              C compiler                   [CC=$CC_BIN]
   --cxx=BIN             C++ compiler                 [CXX=$CXX_BIN]
   --fc=BIN              Fortran compiler             [FC=$FC_BIN]
@@ -520,6 +684,10 @@ Common options:
                         Suitable for CI.
   --extra=ARGS          Extra args appended to MOAB invocation
   --extra-zoltan=ARGS   Extra args appended to Zoltan's configure (verbatim)
+  --extra-hdf5=ARGS, --extra-netcdf=ARGS, --extra-pnetcdf=ARGS
+                        Extra args appended to that TPL's configure (verbatim)
+  --extra-metis=ARGS, --extra-parmetis=ARGS
+                        Extra args appended to that TPL's cmake command
   --extra-tempestremap=ARGS
                         Extra args appended to TempestRemap's configure (verbatim).
                         Use this for site-specific BLAS/LAPACK selection, e.g.
@@ -544,7 +712,7 @@ Common options:
                         Changing this auto-triggers a rebuild.
 
 Resume behavior (default; opt out with --clean / --no-reuse-tpls / --reconfigure):
-  * TPLs whose install marker exists are skipped
+  * TPLs whose install marker exists AND whose fingerprint matches are skipped
   * MOAB is not re-configured if its build dir is already configured AND the
     fingerprint of the configure args matches the last successful run
   * make / cmake --build / make install run incrementally on every invocation,
@@ -558,6 +726,8 @@ Robustness knobs (env vars):
   EXTRA_MOAB_ARGS="..."                       Extra args appended to MOAB invocation
   EXTRA_ZOLTAN_ARGS="..."                     Extra args appended to Zoltan configure
   EXTRA_TEMPESTREMAP_ARGS="..."               Extra args appended to TempestRemap configure
+  EXTRA_{HDF5,NETCDF,PNETCDF,METIS,PARMETIS}_ARGS="..."  Same as --extra-<tpl>
+  TPL_ARCHIVES_DIR=PATH                       Same as --tpl-archives-dir
   BLASLAPACK_ROOT=PATH                        Same as --blaslapack-root
   TEMPESTREMAP_CPPFLAGS="..."                 Same as --cppflags
   TEMPESTREMAP_CXXFLAGS="..."                 Same as --cxxflags
@@ -574,7 +744,7 @@ EOF
 # parser below only handles the `=` form, so this rewrite makes both
 # work without duplicating cases. Boolean flags (--dry-run, --shared,
 # --list-machines, etc.) are not in the list and pass through unchanged.
-_VALUE_FLAGS_RE='^(--prefix|--tpl-prefix|--build-dir|--src-dir|--moab-repo|--moab-branch|--jobs|--build-system|--mpi-root|--hdf5-root|--netcdf-root|--pnetcdf-root|--cc|--cxx|--fc|--f77|--extra|--extra-zoltan|--extra-tempestremap|--blaslapack-root|--cppflags|--cxxflags|--machine|--compiler|--profile|--e3sm-root)$'
+_VALUE_FLAGS_RE='^(--prefix|--tpl-prefix|--build-dir|--src-dir|--moab-repo|--moab-branch|--jobs|--build-system|--mpi-root|--hdf5-root|--netcdf-root|--pnetcdf-root|--eigen-root|--eigen3-root|--zoltan-root|--tempestremap-root|--metis-root|--parmetis-root|--tpl-archives-dir|--cc|--cxx|--fc|--f77|--extra|--extra-zoltan|--extra-tempestremap|--extra-hdf5|--extra-netcdf|--extra-pnetcdf|--extra-metis|--extra-parmetis|--blaslapack-root|--cppflags|--cxxflags|--machine|--compiler|--profile|--e3sm-root)$'
 _NORMALIZED_ARGS=()
 while [[ $# -gt 0 ]]; do
     if [[ "$1" =~ $_VALUE_FLAGS_RE ]]; then
@@ -601,10 +771,36 @@ while [[ $# -gt 0 ]]; do
         --no-source-update) NO_SOURCE_UPDATE=yes ;;
         --jobs=*)          JOBS="${1#*=}" ;;
         --build-system=*)  BUILD_SYSTEM="${1#*=}" ;;
+        --autotools)       BUILD_SYSTEM=autotools ;;
+        --cmake)           BUILD_SYSTEM=cmake ;;
         --mpi-root=*)      MPI_ROOT="${1#*=}" ;;
-        --hdf5-root=*)     HDF5_ROOT="${1#*=}" ;;
-        --netcdf-root=*)   NETCDF_C_PATH="${1#*=}" ;;
-        --pnetcdf-root=*)  PNETCDF_PATH="${1#*=}" ;;
+        # Per-TPL selection. Last flag for a given TPL wins.
+        #   --<tpl>-root=PATH          use a pre-installed copy
+        #   --with-<tpl>=PATH|download|no
+        #   --with-<tpl>               enable (use env root if any, else build)
+        #   --download-<tpl>           build on demand under $TPL_PREFIX
+        #   --without-<tpl>            disable
+        # <tpl> accepts eigen/eigen3, netcdf/netcdf-c, pnetcdf/parallel-netcdf.
+        --hdf5-root=*|--netcdf-root=*|--pnetcdf-root=*|--eigen-root=*|--eigen3-root=*|--zoltan-root=*|--tempestremap-root=*|--metis-root=*|--parmetis-root=*)
+            _t="${1%%-root=*}"; _t="${_t#--}"
+            _set_tpl_request "$_t" "${1#*=}" "$1" ;;
+        --with-*=*)
+            _t="${1%%=*}"; _t="${_t#--with-}"
+            _set_tpl_request "$_t" "${1#*=}" "$1" ;;
+        --with-*)
+            _set_tpl_request "${1#--with-}" yes "$1" ;;
+        --without-e3sm-tpls|--no-e3sm-tpls) WITH_E3SM_TPLS=no ;;
+        --download-all)    DOWNLOAD_ALL=yes ;;
+        --download-*)
+            _set_tpl_request "${1#--download-}" download "$1" ;;
+        --without-*)
+            _set_tpl_request "${1#--without-}" no "$1" ;;
+        --tpl-archives-dir=*) TPL_ARCHIVES_DIR="${1#*=}" ;;
+        --extra-hdf5=*)      EXTRA_HDF5_ARGS="${1#*=}" ;;
+        --extra-netcdf=*)    EXTRA_NETCDF_ARGS="${1#*=}" ;;
+        --extra-pnetcdf=*)   EXTRA_PNETCDF_ARGS="${1#*=}" ;;
+        --extra-metis=*)     EXTRA_METIS_ARGS="${1#*=}" ;;
+        --extra-parmetis=*)  EXTRA_PARMETIS_ARGS="${1#*=}" ;;
         --cc=*)            CC_BIN="${1#*=}";  _FLAG_HAS_CC=yes ;;
         --cxx=*)           CXX_BIN="${1#*=}"; _FLAG_HAS_CXX=yes ;;
         --fc=*)            FC_BIN="${1#*=}";  _FLAG_HAS_FC=yes ;;
@@ -910,6 +1106,13 @@ adapt_e3sm_env_to_install_moab_vars() {
     if [[ -z "${HDF5_ROOT:-}" && -n "${CRAY_HDF5_PARALLEL_PREFIX:-}" ]]; then
         export HDF5_ROOT="$CRAY_HDF5_PARALLEL_PREFIX"
     fi
+    # Likewise cray-netcdf-hdf5parallel / cray-parallel-netcdf.
+    if [[ -z "${NETCDF_C_PATH:-}" && -n "${CRAY_NETCDF_HDF5PARALLEL_PREFIX:-}" ]]; then
+        export NETCDF_C_PATH="$CRAY_NETCDF_HDF5PARALLEL_PREFIX"
+    fi
+    if [[ -z "${PNETCDF_PATH:-}" && -n "${CRAY_PARALLEL_NETCDF_PREFIX:-}" ]]; then
+        export PNETCDF_PATH="$CRAY_PARALLEL_NETCDF_PREFIX"
+    fi
     # Cray libsci: cray-libsci provides BLAS+LAPACK on Perlmutter / Crux / etc.
     # Module sets CRAY_LIBSCI_PREFIX_DIR; the libraries live at
     # $CRAY_LIBSCI_PREFIX_DIR/lib/libsci_<compiler>_<thread>.{a,so}.
@@ -1068,7 +1271,20 @@ apply_e3sm_profile() {
     if ! python3 "$helper" "${helper_args[@]}" \
             > "$tmp_env" 2> >(while IFS= read -r line; do warn "$helper_kind: $line"; done); then
         warn "$helper_kind exited non-zero; see $tmp_env for partial output"
-        die "failed to derive E3SM environment for $MACHINE_META_E3SM_NAME / $COMPILER_FAMILY" 2
+        # The lazily-fetched tool tracks upstream CIME and can break when the
+        # two drift apart; the bundled helper only needs an E3SM checkout.
+        local bundled; bundled="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
+        if [[ "$helper_kind" == "query_machine_env" && -n "$E3SM_ROOT" && -f "$bundled" ]]; then
+            warn "falling back to the bundled scripts/e3sm_env.py (uses --e3sm-root=$E3SM_ROOT)"
+            helper="$bundled"; helper_kind="e3sm_env.py"
+            helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY" --e3sm-root="$E3SM_ROOT")
+            python3 "$helper" "${helper_args[@]}" \
+                > "$tmp_env" 2> >(while IFS= read -r line; do warn "$helper_kind: $line"; done) \
+                || die "failed to derive E3SM environment for $MACHINE_META_E3SM_NAME / $COMPILER_FAMILY (both query_machine_env and e3sm_env.py failed)" 2
+        else
+            [[ -z "$E3SM_ROOT" ]] && warn "pass --e3sm-root=PATH (an E3SM checkout) to let the script fall back to its bundled scripts/e3sm_env.py"
+            die "failed to derive E3SM environment for $MACHINE_META_E3SM_NAME / $COMPILER_FAMILY" 2
+        fi
     fi
 
     log "Sourcing E3SM env snippet: $tmp_env"
@@ -1120,9 +1336,9 @@ apply_e3sm_profile() {
             warn "    * 'Lmod has detected the following error' -- inspect $tmp_env"
             warn "      and try the failing module load by hand."
             warn ""
-            warn "  Continuing with whatever env vars did get exported."
-            warn "  Downstream HDF5_ROOT/NETCDF_C_PATH/PNETCDF_PATH validation"
-            warn "  will hard-error if required vars are missing."
+            warn "  Continuing with whatever env vars did get exported. TPL roots"
+            warn "  the profile failed to provide are built on demand (or pass"
+            warn "  --<tpl>-root=PATH); user-supplied roots are still validated."
             warn ""
         fi
     fi
@@ -1297,29 +1513,36 @@ confirm_e3sm_env() {
             ;;
     esac
 }
-apply_e3sm_profile
 
-# Normalize common NetCDF-C root env var aliases to NETCDF_C_PATH (this
-# script's canonical name). Many module systems / sites export NETCDF_PATH,
-# NETCDF_DIR, NETCDF_ROOT, or NETCDFROOT instead -- not just the e3sm
-# profile's config_machines.xml quirk (that's handled separately, above, via
-# adapt_e3sm_env_to_install_moab_vars). An explicit --netcdf-root flag or an
-# already-set NETCDF_C_PATH always wins; this only fills in when both are empty.
-if [[ -z "${NETCDF_C_PATH:-}" ]]; then
-    for _nc_alias in NETCDF_PATH NETCDF_DIR NETCDF_ROOT NETCDFROOT; do
-        if [[ -n "${!_nc_alias:-}" ]]; then
-            NETCDF_C_PATH="${!_nc_alias}"
-            log "NETCDF_C_PATH not set; using \$$_nc_alias=$NETCDF_C_PATH"
-            break
-        fi
-    done
-    unset _nc_alias
-fi
-
-# Recompute TPL_PREFIX default if --prefix changed and TPL_PREFIX wasn't set
+# Recompute TPL_PREFIX default if --prefix changed and TPL_PREFIX wasn't set.
+# (Done before the e3sm profile, whose query_machine_env cache lives under it.)
 if [[ "$TPL_PREFIX" == "$HOME/install/MOAB/tpls" && "$PREFIX_PATH" != "$HOME/install/MOAB" ]]; then
     TPL_PREFIX="$PREFIX_PATH/tpls"
 fi
+
+# Snapshot the user's own TPL root env vars before the e3sm profile sources
+# CIME's env, so an explicit user setting is not silently clobbered by the
+# profile (precedence: CLI flag > user env > e3sm profile > default).
+for _t in $ALL_TPLS; do
+    for _n in $(tpl_env_names "$_t"); do
+        printf -v "_USERENV_$_n" '%s' "${!_n:-}"
+    done
+done
+apply_e3sm_profile
+if [[ "$PROFILE" == "e3sm" ]]; then
+    for _t in $ALL_TPLS; do
+        for _n in $(tpl_env_names "$_t"); do
+            _u="_USERENV_$_n"
+            if [[ -n "${!_u}" && "${!_n:-}" != "${!_u}" ]]; then
+                warn "keeping your $_n=${!_u} (E3SM profile wanted '${!_n:-}'); unset it to use the profile's value"
+                printf -v "$_n" '%s' "${!_u}"
+            fi
+        done
+    done
+    unset _u
+fi
+unset _t _n
+
 
 # Resolve BUILD_DIR / MOAB_SRC_DIR defaults now that arg parsing is complete.
 # Two scenarios:
@@ -1337,6 +1560,23 @@ fi
 if [[ "${_USER_SET_MOAB_SRC:-no}" != "yes" ]]; then
     MOAB_SRC_DIR="$BUILD_DIR/moab-src"
 fi
+# Make every location absolute: configure scripts reject relative --prefix
+# values, and the script cd's into build directories.
+_abspath() {
+    case "$1" in
+        /*)    printf '%s' "$1" ;;
+        "~")   printf '%s' "$HOME" ;;
+        "~/"*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
+        *)     printf '%s/%s' "$PWD" "$1" ;;
+    esac
+}
+PREFIX_PATH="$(_abspath "$PREFIX_PATH")"
+TPL_PREFIX="$(_abspath "$TPL_PREFIX")"
+BUILD_DIR="$(_abspath "$BUILD_DIR")"
+MOAB_SRC_DIR="$(_abspath "$MOAB_SRC_DIR")"
+[[ -n "$TPL_ARCHIVES_DIR" ]] && TPL_ARCHIVES_DIR="$(_abspath "$TPL_ARCHIVES_DIR")"
+[[ -n "${MPI_ROOT:-}" ]] && MPI_ROOT="$(_abspath "$MPI_ROOT")"
+[[ -n "$BLASLAPACK_ROOT" ]] && BLASLAPACK_ROOT="$(_abspath "$BLASLAPACK_ROOT")"
 
 case "$BUILD_SYSTEM" in
     autotools|cmake) ;;
@@ -1352,39 +1592,20 @@ if [[ "$BUILD_SYSTEM" == "cmake" ]]; then
     command -v cmake >/dev/null 2>&1 || die "cmake not found on PATH (required by --build-system=cmake)" 2
 fi
 
-require_var() {
-    local name="$1"
-    local val="${!name:-}"
-    [[ -n "$val" ]] || die "required env var $name is not set (load the E3SM env first or pass via flag)" 2
-    [[ -d "$val" ]] || warn "$name=$val does not point to an existing directory"
-}
-PNETCDF_PATH="${PNETCDF_PATH:-}"
-if [[ "$SERIAL_BUILD" == "yes" ]]; then
-    if [[ -n "$PNETCDF_PATH" ]]; then
-        warn "--serial-build given; ignoring PNETCDF_PATH=$PNETCDF_PATH (PNetCDF requires MPI)"
-        PNETCDF_PATH=""
-    fi
-    if [[ -n "${MPI_ROOT:-}" ]]; then
-        warn "--serial-build given; ignoring MPI_ROOT=$MPI_ROOT (building without MPI)"
-        unset MPI_ROOT
-    fi
-    # eigen3 + tempestremap only; zoltan is MPI-based and skipped entirely.
-    TPL_LIST=( eigen3 tempestremap )
-else
-    require_var PNETCDF_PATH
-    TPL_LIST=( eigen3 zoltan tempestremap )
+if [[ "$SERIAL_BUILD" == "yes" && -n "${MPI_ROOT:-}" ]]; then
+    warn "--serial-build given; ignoring MPI_ROOT=$MPI_ROOT (building without MPI)"
+    unset MPI_ROOT
 fi
 
-# HDF5 / NetCDF-4 are OPTIONAL. In the default (parallel) mode, MOAB only
-# strictly needs MPI + PNetCDF; TempestRemap builds library-only (no I/O
-# tools) when NetCDF-4 isn't available, and is still linkable from MOAB.
+# HDF5 / NetCDF-4 are OPTIONAL (off unless a root is given or a download is
+# requested). TempestRemap builds library-only (no I/O tools) when NetCDF-4
+# isn't available, and is still linkable from MOAB.
 #
-#   * --hdf5-root, if given, must be a parallel HDF5 build (or, under
+#   * a user-supplied HDF5 root must be a parallel HDF5 build (or, under
 #     --serial-build, a SERIAL HDF5 build -- see validate_hdf5_dependency).
-#   * --netcdf-root, if given, requires --hdf5-root too (otherwise the
-#     "same HDF5" cross-check below has nothing to compare against), must be
-#     NetCDF-4 enabled, and must support parallel I/O (parallel HDF5 and/or
-#     PnetCDF).
+#   * a user-supplied NetCDF-C root requires an HDF5 root too (given, or
+#     derived from nc-config), must be NetCDF-4 enabled, and must support
+#     parallel I/O (parallel HDF5 and/or PnetCDF) unless --serial-build.
 #
 # Returns via stdout empty, or prints nothing; status: 0 = confirmed parallel,
 # 1 = confirmed serial, 2 = couldn't determine (no settings file found).
@@ -1448,7 +1669,28 @@ validate_netcdf4_dependency() {
     fi
 
     if [[ -z "$nc_config" ]]; then
-        warn "nc-config not found at $root/bin/nc-config or on PATH for NETCDF_C_PATH=$root"
+        # No nc-config (e.g. Debian/Ubuntu's libnetcdf-mpi-dev ships none):
+        # netcdf_meta.h records the same build facts as compile-time macros.
+        local meta="$root/include/netcdf_meta.h"
+        if [[ -f "$meta" ]]; then
+            local nc4 par
+            nc4="$(sed -n 's/^#define[[:space:]]*NC_HAS_NC4[[:space:]][[:space:]]*\([0-9]\).*/\1/p' "$meta" | head -1)"
+            par="$(sed -n 's/^#define[[:space:]]*NC_HAS_PARALLEL[[:space:]][[:space:]]*\([0-9]\).*/\1/p' "$meta" | head -1)"
+            [[ "$nc4" == "1" ]] \
+                || die "NETCDF_C_PATH=$root was not built with NetCDF-4/HDF5 support (NC_HAS_NC4 != 1 in netcdf_meta.h)" 2
+            if [[ "$SERIAL_BUILD" == "yes" ]]; then
+                [[ "$par" != "1" ]] \
+                    || die "NETCDF_C_PATH=$root supports parallel I/O (NC_HAS_PARALLEL=1 in netcdf_meta.h), but --serial-build was given; point --netcdf-root at a serial NetCDF-C install instead" 2
+                ok "NETCDF_C_PATH=$root: confirmed NetCDF-4 support (serial; netcdf_meta.h)"
+            else
+                [[ "$par" == "1" ]] \
+                    || die "NETCDF_C_PATH=$root does not support parallel I/O (NC_HAS_PARALLEL != 1 in netcdf_meta.h); rebuild netcdf-c against parallel HDF5 and/or PnetCDF (or pass --serial-build)" 2
+                ok "NETCDF_C_PATH=$root: confirmed NetCDF-4 + parallel I/O support (netcdf_meta.h)"
+            fi
+            log "  (no nc-config, so it could not be cross-checked against HDF5_ROOT=$hdf5_root)"
+            return 0
+        fi
+        warn "neither nc-config nor include/netcdf_meta.h found for NETCDF_C_PATH=$root"
         warn "  cannot automatically verify NetCDF-4 / parallel-I/O support or that it matches HDF5_ROOT=$hdf5_root"
         if [[ -f "$root/include/netcdf_par.h" ]]; then
             log "  found $root/include/netcdf_par.h -- heuristic suggests parallel I/O support is present"
@@ -1485,11 +1727,287 @@ validate_netcdf4_dependency() {
     fi
 }
 
-if [[ -n "${NETCDF_C_PATH:-}" && -z "${HDF5_ROOT:-}" ]]; then
-    die "--netcdf-root=$NETCDF_C_PATH was given without --hdf5-root; NetCDF-4 requires a matching HDF5 install -- pass --hdf5-root=PATH too" 2
-fi
-[[ -n "${HDF5_ROOT:-}" ]] && validate_hdf5_dependency "$HDF5_ROOT"
-[[ -n "${NETCDF_C_PATH:-}" ]] && validate_netcdf4_dependency "$NETCDF_C_PATH" "$HDF5_ROOT"
+#-----------------------------------------------------------------------------
+# TPL resolution: decide, for every TPL in $ALL_TPLS, whether to use a
+# pre-installed copy (path), build it on demand (build), or leave it out (off).
+#-----------------------------------------------------------------------------
+# Per-TPL results (dynamic globals, Bash 3.2-compatible):
+#   TPLMODE_<tpl>  off | path | build | bundled (metis provided by parmetis build)
+#   TPLROOT_<tpl>  install root (user path, or $TPL_PREFIX/<tpl> when built)
+#   TPLSRC_<tpl>   human-readable provenance (flag / $ENVVAR / default / dependency)
+tpl_mode() { local v="TPLMODE_$1"; printf '%s' "${!v:-off}"; }
+tpl_root() { local v="TPLROOT_$1"; printf '%s' "${!v:-}"; }
+tpl_src()  { local v="TPLSRC_$1";  printf '%s' "${!v:-}"; }
+tpl_on()   { [[ "$(tpl_mode "$1")" != "off" ]]; }
+_set_tpl() { printf -v "TPLMODE_$1" '%s' "$2"; printf -v "TPLROOT_$1" '%s' "$3"; printf -v "TPLSRC_$1" '%s' "$4"; }
+
+# Eigen3 is header-only and roots come in three layouts; print the directory
+# that contains Eigen/ (what MOAB's --with-eigen3 / EIGEN3_INCLUDE_DIR want).
+eigen3_include_dir() {
+    local r; r="$(tpl_root eigen3)"
+    if   [[ -f "$r/include/eigen3/Eigen/Dense" ]]; then printf '%s/include/eigen3' "$r"
+    elif [[ -f "$r/Eigen/Dense" ]];                then printf '%s' "$r"
+    elif [[ -f "$r/include/Eigen/Dense" ]];        then printf '%s/include' "$r"
+    else printf '%s/include/eigen3' "$r"   # layout of our own build
+    fi
+}
+
+# Directory holding Eigen3Config.cmake for the selected Eigen (MOAB's CMake
+# build on master uses find_package(Eigen3 CONFIG)). Empty if none found.
+eigen3_cmake_dir() {
+    local r inc d
+    r="$(tpl_root eigen3)"; inc="$(eigen3_include_dir)"
+    for d in "$r/share/eigen3/cmake" "$r/lib/cmake/eigen3" "$r/lib64/cmake/eigen3" "$r/share/cmake/eigen3" \
+             "${inc%/include/eigen3}/share/eigen3/cmake" "${inc%/eigen3}/../share/eigen3/cmake" \
+             "${inc%/include}/share/eigen3/cmake" "${inc%/include}/lib/cmake/eigen3"; do
+        [[ -f "$d/Eigen3Config.cmake" ]] && { (cd "$d" && pwd -P); return 0; }
+    done
+    # A root we will build ourselves gets Eigen's CMake install (see recipe)
+    if [[ "$(tpl_mode eigen3)" == "build" ]] && command -v cmake >/dev/null 2>&1; then
+        printf '%s/share/eigen3/cmake' "$r"
+    fi
+    return 0
+}
+
+# Header that must exist under a usable root (relative paths; any one wins).
+tpl_root_headers() {
+    case "$1" in
+        eigen3)       printf '%s\n' include/eigen3/Eigen/Dense Eigen/Dense include/Eigen/Dense ;;
+        hdf5)         printf '%s\n' include/hdf5.h ;;
+        netcdf)       printf '%s\n' include/netcdf.h ;;
+        pnetcdf)      printf '%s\n' include/pnetcdf.h ;;
+        metis)        printf '%s\n' include/metis.h ;;
+        parmetis)     printf '%s\n' include/parmetis.h ;;
+        zoltan)       printf '%s\n' include/zoltan.h ;;
+        tempestremap) printf '%s\n' include/TempestRemapAPI.h ;;
+    esac
+}
+tpl_root_looks_valid() {
+    local t="$1" r="$2" h
+    while IFS= read -r h; do
+        [[ -e "$r/$h" ]] && return 0
+    done < <(tpl_root_headers "$t")
+    return 1
+}
+
+# Look up a TPL's root in the environment. Sets _TPL_ENV_VAL / _TPL_ENV_SRC
+# (globals; not a $(...) helper so it can warn and set two values at once).
+_lookup_tpl_env() {
+    local t="$1" n v
+    _TPL_ENV_VAL=""; _TPL_ENV_SRC=""
+    for n in $(tpl_env_names "$t"); do
+        v="${!n:-}"
+        [[ -n "$v" ]] || continue
+        if [[ -z "$_TPL_ENV_VAL" ]]; then
+            _TPL_ENV_VAL="$v"; _TPL_ENV_SRC="\$$n"
+        elif [[ "$v" != "$_TPL_ENV_VAL" ]]; then
+            warn "$(tpl_display_name "$t"): $_TPL_ENV_SRC=$_TPL_ENV_VAL overrides \$$n=$v (precedence: *_PATH > *_DIR > *_ROOT)"
+        fi
+    done
+}
+
+# Try to find the HDF5 a user-supplied NetCDF-C was built against, from
+# nc-config's flags. Prints the root, or nothing.
+_derive_hdf5_root_from_nc_config() {
+    local nc="$1" ncc="" flags tok d
+    [[ -x "$nc/bin/nc-config" ]] && ncc="$nc/bin/nc-config"
+    [[ -n "$ncc" ]] || return 0
+    flags="$("$ncc" --cflags 2>/dev/null || true) $("$ncc" --libs 2>/dev/null || true) $("$ncc" --static 2>/dev/null || true)"
+    for tok in $flags; do
+        case "$tok" in
+            -I*) d="${tok#-I}"; d="${d%/}"; [[ -f "$d/hdf5.h" ]] && { printf '%s' "${d%/include}"; return 0; } ;;
+            -L*) d="${tok#-L}"; d="${d%/}"; [[ -f "${d%/*}/include/hdf5.h" ]] && { printf '%s' "${d%/*}"; return 0; } ;;
+        esac
+    done
+    return 0
+}
+
+_tpl_is_explicit() {
+    case "$(tpl_src "$1")" in flag*|\$*) return 0 ;; esac
+    return 1
+}
+
+resolve_all_tpls() {
+    local t req src managed real_req real_managed
+    for t in $ALL_TPLS; do
+        local rv="TPLREQ_$t"
+        req="${!rv:-}"; src="flag"
+        if [[ -z "$req" || "$req" == "yes" ]]; then
+            _lookup_tpl_env "$t"
+            local envreq; envreq="$(_normalize_tpl_request "$_TPL_ENV_VAL")"
+            if [[ "$req" == "yes" ]]; then
+                # bare --with-<tpl>: honor a path from the environment, else build
+                case "$envreq" in
+                    ""|yes|no|download) req=download ;;
+                    *) req="$envreq"; src="flag+$_TPL_ENV_SRC" ;;
+                esac
+            elif [[ -n "$envreq" ]]; then
+                req="$envreq"; src="$_TPL_ENV_SRC"
+                [[ "$req" == "yes" ]] && req=download
+            fi
+        fi
+        if [[ -z "$req" ]]; then
+            if [[ "$DOWNLOAD_ALL" == "yes" ]]; then
+                req=download; src="--download-all"
+            elif [[ "$WITH_E3SM_TPLS" == "yes" && " $E3SM_TPLS " == *" $t "* ]]; then
+                req=download; src="default (E3SM TPL)"
+            else
+                req=no; src="default"
+            fi
+        fi
+        if [[ "$SERIAL_BUILD" == "yes" ]] && tpl_needs_mpi "$t" && [[ "$req" != "no" ]]; then
+            case "$src" in
+                default*|--download-all) ;;
+                *) warn "--serial-build given; ignoring $(tpl_display_name "$t") request ($src=$req): it requires MPI" ;;
+            esac
+            req=no; src="serial build"
+        fi
+        case "$req" in
+            no)       _set_tpl "$t" off "" "$src" ;;
+            download) _set_tpl "$t" build "$(tpl_install_dir "$t")" "$src" ;;
+            *)
+                req="${req%/}"
+                # A *_DIR in CMake convention points at the package-config dir
+                # (<prefix>/lib/cmake/hdf5, <prefix>/share/eigen3/cmake); users
+                # also hand over <prefix>/lib or <prefix>/include. If the path
+                # isn't itself a usable root, walk up (at most 4 levels) to one.
+                if [[ -d "$req" ]] && ! tpl_root_looks_valid "$t" "$req"; then
+                    local up="$req" lvl
+                    for lvl in 1 2 3 4; do
+                        up="$(dirname "$up")"
+                        [[ "$up" == "/" ]] && break
+                        if tpl_root_looks_valid "$t" "$up"; then
+                            warn "$(tpl_display_name "$t"): $req ($src) is not an install root; using its prefix $up"
+                            req="$up"; break
+                        fi
+                    done
+                fi
+                # A root that IS our managed install dir (e.g. the user exported
+                # the ZOLTAN_ROOT we printed last time) stays script-managed, so
+                # it keeps being rebuilt when its configuration changes.
+                managed="$(tpl_install_dir "$t")"
+                real_req="$(cd "$req" 2>/dev/null && pwd -P || printf '%s' "${req%/}")"
+                real_managed="$(cd "$managed" 2>/dev/null && pwd -P || printf '%s' "$managed")"
+                if [[ "$real_req" == "$real_managed" ]]; then
+                    _set_tpl "$t" build "$managed" "$src (script-managed dir)"
+                else
+                    _set_tpl "$t" path "${req%/}" "$src"
+                fi
+                ;;
+        esac
+    done
+
+    if [[ "$PROFILE" == "e3sm" ]]; then
+        for t in pnetcdf netcdf hdf5; do
+            if [[ "$(tpl_mode "$t")" == "build" && "$(tpl_src "$t")" == default* ]]; then
+                warn "E3SM profile did not provide a $(tpl_display_name "$t") root (none of $(tpl_env_names "$t" | tr ' ' '/') set); building $(tpl_display_name "$t") $(tpl_version "$t") instead -- pass --$t-root=PATH to use the machine's install"
+            fi
+        done
+    fi
+
+    # ---- dependency propagation ----
+    # TempestRemap needs Eigen3 (MOAB only enables its TempestRemap interface
+    # alongside Eigen3).
+    if tpl_on tempestremap && ! tpl_on eigen3; then
+        _tpl_is_explicit eigen3 \
+            && die "TempestRemap is enabled but Eigen3 was disabled ($(tpl_src eigen3)); MOAB's TempestRemap support requires Eigen3 -- drop --without-eigen3 or also pass --without-tempestremap" 2
+        _set_tpl eigen3 build "$(tpl_install_dir eigen3)" "required by TempestRemap"
+    fi
+    # MOAB's CMake build only compiles its NetCDF reader layer when NetCDF-C
+    # is enabled, so PnetCDF alone fails to link there (autotools handles
+    # PnetCDF-only builds fine).
+    if [[ "$BUILD_SYSTEM" == "cmake" ]] && tpl_on pnetcdf && ! tpl_on netcdf; then
+        _tpl_is_explicit netcdf \
+            && die "MOAB's CMake build needs NetCDF-C when PnetCDF is enabled, but NetCDF-C was disabled ($(tpl_src netcdf)); also pass --without-pnetcdf, or use --build-system=autotools" 2
+        warn "MOAB's CMake build needs NetCDF-C alongside PnetCDF; building NetCDF-C $NETCDF_VERSION too (pass --netcdf-root=PATH to use an existing one, or --without-pnetcdf to skip both)"
+        _set_tpl netcdf build "$(tpl_install_dir netcdf)" "required by PnetCDF (CMake build)"
+    fi
+    # NetCDF-4 needs HDF5.
+    if tpl_on netcdf && ! tpl_on hdf5; then
+        _tpl_is_explicit hdf5 \
+            && die "NetCDF-C is enabled ($(tpl_src netcdf)) but HDF5 was disabled ($(tpl_src hdf5)); NetCDF-4 requires HDF5" 2
+        if [[ "$(tpl_mode netcdf)" == "build" ]]; then
+            _set_tpl hdf5 build "$(tpl_install_dir hdf5)" "required by NetCDF-C build"
+        else
+            local derived; derived="$(_derive_hdf5_root_from_nc_config "$(tpl_root netcdf)")"
+            if [[ -n "$derived" ]]; then
+                _set_tpl hdf5 path "$derived" "derived from NetCDF-C's nc-config"
+                log "HDF5 root derived from $(tpl_root netcdf)/bin/nc-config: $derived"
+            elif [[ "$DRY_RUN" == "yes" && ! -d "$(tpl_root netcdf)" ]]; then
+                # Previewing another machine's config (paths exist only there).
+                warn "NetCDF-C root $(tpl_root netcdf) does not exist here, so its HDF5 can't be derived; a real run needs --hdf5-root=PATH (or HDF5_ROOT) unless its nc-config names it"
+            else
+                die "NetCDF-C root $(tpl_root netcdf) was given ($(tpl_src netcdf)) without an HDF5 root, and none could be derived from its nc-config; NetCDF-4 requires the matching HDF5 install -- pass --hdf5-root=PATH (or HDF5_ROOT=PATH) too" 2
+            fi
+        fi
+    fi
+    # ParMETIS needs METIS. A ParMETIS build ships (and installs) the METIS it
+    # was built with, so reuse that rather than mixing two METIS builds.
+    if tpl_on parmetis; then
+        if [[ "$(tpl_mode metis)" == "off" ]] && _tpl_is_explicit metis; then
+            die "ParMETIS is enabled ($(tpl_src parmetis)) but METIS was disabled ($(tpl_src metis)); ParMETIS requires METIS" 2
+        fi
+        if [[ "$(tpl_mode parmetis)" == "build" ]]; then
+            case "$(tpl_mode metis)" in
+                off|build) _set_tpl metis bundled "$(tpl_root parmetis)" "bundled with ParMETIS build" ;;
+                path) warn "ParMETIS is built from source with its bundled METIS, but METIS root $(tpl_root metis) was also given; MOAB will see both (keep them the same version and IDXTYPEWIDTH)" ;;
+            esac
+        elif [[ "$(tpl_mode metis)" == "off" ]]; then
+            if tpl_root_looks_valid metis "$(tpl_root parmetis)"; then
+                _set_tpl metis path "$(tpl_root parmetis)" "found in ParMETIS root"
+            else
+                _set_tpl metis build "$(tpl_install_dir metis)" "required by ParMETIS"
+                warn "ParMETIS root $(tpl_root parmetis) has no include/metis.h; building METIS $METIS_VERSION (pass --metis-root=PATH to use the METIS your ParMETIS was built with)"
+            fi
+        fi
+    fi
+
+    # ---- validate user-supplied roots ----
+    for t in $ALL_TPLS; do
+        [[ "$(tpl_mode "$t")" == "path" ]] || continue
+        local r; r="$(tpl_root "$t")"
+        if [[ ! -d "$r" ]]; then
+            [[ "$DRY_RUN" == "yes" ]] && { warn "$(tpl_display_name "$t") root $r ($(tpl_src "$t")) does not exist"; continue; }
+            die "$(tpl_display_name "$t") root $r ($(tpl_src "$t")) does not exist; fix the path, or use --download-$t to build it, or --without-$t" 2
+        fi
+        if ! tpl_root_looks_valid "$t" "$r"; then
+            [[ "$DRY_RUN" == "yes" ]] && { warn "$(tpl_display_name "$t") root $r ($(tpl_src "$t")) has none of: $(tpl_root_headers "$t" | tr '\n' ' ')"; continue; }
+            die "$(tpl_display_name "$t") root $r ($(tpl_src "$t")) does not look like a $(tpl_display_name "$t") install (none of: $(tpl_root_headers "$t" | tr '\n' ' ')); fix the path, or use --download-$t to build it, or --without-$t" 2
+        fi
+    done
+    [[ "$(tpl_mode hdf5)" == "path" ]] && validate_hdf5_dependency "$(tpl_root hdf5)"
+    if [[ "$(tpl_mode netcdf)" == "path" ]]; then
+        validate_netcdf4_dependency "$(tpl_root netcdf)" "$(tpl_root hdf5)"
+    fi
+
+    # ---- export legacy/canonical names used by the rest of the script ----
+    # Keyword values (download/no/...) must not leak into child configure /
+    # cmake processes, which would read them as paths.
+    for t in $ALL_TPLS; do
+        local n
+        for n in $(tpl_env_names "$t"); do
+            case "$(_normalize_tpl_request "${!n:-}")" in
+                download|no|yes) unset "$n" ;;
+            esac
+        done
+    done
+    HDF5_ROOT="$(tpl_root hdf5)"
+    NETCDF_C_PATH="$(tpl_root netcdf)"
+    PNETCDF_PATH="$(tpl_root pnetcdf)"
+
+    TPL_LIST=()
+    for t in $ALL_TPLS; do
+        [[ "$(tpl_mode "$t")" == "build" ]] && TPL_LIST+=( "$t" )
+    done
+    if tpl_on metis || tpl_on parmetis; then
+        if [[ "$(tpl_mode metis)" == "build" || "$(tpl_mode parmetis)" == "build" ]]; then
+            command -v cmake >/dev/null 2>&1 \
+                || die "building METIS/ParMETIS requires cmake on PATH (or supply --metis-root/--parmetis-root)" 2
+        fi
+    fi
+    return 0
+}
+resolve_all_tpls
 
 # MPI_ROOT is OPTIONAL. On Cray PrgEnv (and similar) the wrappers are cc/CC/ftn
 # with no meaningful root. If MPI_ROOT is set, we use it to resolve the wrapper
@@ -1597,7 +2115,43 @@ detect_cray_env() {
 
 # Pick the search order. On Cray (without a user-supplied --mpi-root) the
 # canonical MPI wrappers are cc/CC/ftn, not mpicc/mpicxx/mpif90 -- prefer them.
-if detect_cray_env && [[ -z "${MPI_ROOT:-}" ]]; then
+# Serial build: plain (non-MPI) compilers. Priority: --cc flag > env CC >
+# PATH lookup. (MPI wrappers would still work for a --without-mpi build, but
+# they drag MPI into TPL builds -- e.g. HDF5 would detect it -- so avoid them.)
+resolve_serial_compiler() {
+    local var="$1" flag_set="$2" env_set="$3"; shift 3
+    local val c
+    if [[ "$flag_set" == "yes" || "$env_set" == "yes" ]]; then
+        val="${!var}"
+        if [[ "$val" == /* ]]; then
+            [[ -x "$val" ]] || die "$var=$val not executable" 2
+        elif command -v "$val" >/dev/null 2>&1; then
+            printf -v "$var" '%s' "$(command -v "$val")"
+        else
+            die "$var=$val not found on PATH" 2
+        fi
+        return 0
+    fi
+    for c in "$@"; do
+        if command -v "$c" >/dev/null 2>&1; then
+            printf -v "$var" '%s' "$(command -v "$c")"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if [[ "$SERIAL_BUILD" == "yes" ]]; then
+    resolve_serial_compiler CC_BIN  "${_FLAG_HAS_CC:-no}"  "${_ENV_HAS_CC:-no}"  cc gcc clang icx \
+        || die "could not find a C compiler (tried cc gcc clang icx); pass --cc=BIN" 2
+    resolve_serial_compiler CXX_BIN "${_FLAG_HAS_CXX:-no}" "${_ENV_HAS_CXX:-no}" c++ g++ clang++ icpx CC \
+        || die "could not find a C++ compiler (tried c++ g++ clang++ icpx CC); pass --cxx=BIN" 2
+    resolve_serial_compiler FC_BIN  "${_FLAG_HAS_FC:-no}"  "${_ENV_HAS_FC:-no}"  gfortran ftn ifx ifort flang nvfortran f95 \
+        || die "could not find a Fortran compiler (tried gfortran ftn ifx ifort flang nvfortran f95); pass --fc=BIN" 2
+    if ! resolve_serial_compiler F77_BIN "${_FLAG_HAS_F77:-no}" "${_ENV_HAS_F77:-no}" "$FC_BIN"; then
+        F77_BIN="$FC_BIN"
+    fi
+elif detect_cray_env && [[ -z "${MPI_ROOT:-}" ]]; then
     log "Cray PrgEnv detected (PE_ENV=${PE_ENV:-unset} CRAYPE_VERSION=${CRAYPE_VERSION:-unset}); preferring cc/CC/ftn wrappers"
     resolve_compiler CC_BIN  "${_FLAG_HAS_CC:-no}"  "${_ENV_HAS_CC:-no}"  cc   mpicc
     resolve_compiler CXX_BIN "${_FLAG_HAS_CXX:-no}" "${_ENV_HAS_CXX:-no}" CC   mpicxx mpic++ mpiCC
@@ -1791,7 +2345,7 @@ prepare_moab_source() {
             ;;
     esac
 
-    if [[ -d "$MOAB_SRC_DIR/.git" ]]; then
+    if [[ -e "$MOAB_SRC_DIR/.git" ]]; then
         local short="$(cd "$MOAB_SRC_DIR" && git rev-parse --short HEAD 2>/dev/null || echo unknown)"
         local subj="$(cd "$MOAB_SRC_DIR" && git log -1 --pretty=%s 2>/dev/null || echo '(no log)')"
         ok "MOAB source ready: HEAD=$short  ($subj)"
@@ -1802,7 +2356,7 @@ prepare_moab_source() {
 
 # Helper: short HEAD hash of MOAB src (or "no-git" if not a git checkout).
 moab_src_hash() {
-    if [[ -d "$MOAB_SRC_DIR/.git" ]]; then
+    if [[ -e "$MOAB_SRC_DIR/.git" ]]; then
         ( cd "$MOAB_SRC_DIR" && git rev-parse HEAD 2>/dev/null ) || printf 'unknown'
     else
         printf 'no-git'
@@ -1812,7 +2366,7 @@ moab_src_hash() {
 #-----------------------------------------------------------------------------
 # Layout
 #-----------------------------------------------------------------------------
-ARCHIVES_DIR="$BUILD_DIR/tpl-archives"
+ARCHIVES_DIR="${TPL_ARCHIVES_DIR:-$BUILD_DIR/tpl-archives}"
 TPL_WORK_DIR="$BUILD_DIR/tpl-work"
 TPL_LOG_DIR="$BUILD_DIR/tpl-logs"
 MOAB_BUILD_DIR="$BUILD_DIR/moab"
@@ -1827,6 +2381,11 @@ tpl_url() {
     case "$1" in
         eigen3)       printf '%s/eigen-3_4_0.tar.gz' "$TPL_MIRROR" ;;
         zoltan)       printf '%s/zoltan-3_9_1.tar.gz' "$TPL_MIRROR" ;;
+        hdf5)         printf '%s/hdf5-1_14_3.tar.gz' "$TPL_MIRROR" ;;
+        netcdf)       printf '%s/netcdf-c-4_9_2.tar.gz' "$TPL_MIRROR" ;;
+        pnetcdf)      printf '%s/pnetcdf-1_12_3.tar.gz' "$TPL_MIRROR" ;;
+        metis)        printf '%s/metis-5_1_0.tar.gz' "$TPL_MIRROR" ;;
+        parmetis)     printf '%s/parmetis-4_0_3.tar.gz' "$TPL_MIRROR" ;;
         tempestremap) printf 'https://github.com/E3SM-Project/tempestremap/archive/refs/heads/master.tar.gz' ;;
     esac
 }
@@ -1834,6 +2393,11 @@ tpl_fallback_url() {
     case "$1" in
         eigen3)       printf 'https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz' ;;
         zoltan)       printf 'https://github.com/sandialabs/Zoltan/archive/refs/tags/v3.901.tar.gz' ;;
+        hdf5)         printf 'https://support.hdfgroup.org/ftp/HDF5/releases/hdf5-1.14/hdf5-1.14.3/src/hdf5-1.14.3.tar.gz' ;;
+        netcdf)       printf 'https://downloads.unidata.ucar.edu/netcdf-c/4.9.2/netcdf-c-4.9.2.tar.gz' ;;
+        pnetcdf)      printf 'https://parallel-netcdf.github.io/Release/pnetcdf-1.12.3.tar.gz' ;;
+        metis)        printf '' ;;   # upstream (glaros.dtc.umn.edu) is gone; mirror only
+        parmetis)     printf '' ;;
         tempestremap) printf '' ;;   # only the GitHub source is allowed
     esac
 }
@@ -1849,7 +2413,6 @@ tpl_git_branch() {
         *)            printf '' ;;
     esac
 }
-tpl_install_dir()  { printf '%s/%s' "$TPL_PREFIX" "$1"; }
 tpl_src_dir()      { printf '%s/%s/src' "$TPL_WORK_DIR" "$1"; }
 tpl_build_dir()    { printf '%s/%s/build' "$TPL_WORK_DIR" "$1"; }
 tpl_log()          { printf '%s/%s_%s.log' "$TPL_LOG_DIR" "$2" "$1"; }   # tpl, phase
@@ -1860,6 +2423,12 @@ tpl_install_marker() {
         eigen3)       printf '%s/include/eigen3/Eigen/Dense' "$(tpl_install_dir eigen3)" ;;
         zoltan)       printf '%s/include/zoltan.h' "$(tpl_install_dir zoltan)" ;;
         tempestremap) printf '%s/include/TempestRemapAPI.h' "$(tpl_install_dir tempestremap)" ;;
+        hdf5)         printf '%s/include/hdf5.h' "$(tpl_install_dir hdf5)" ;;
+        netcdf)       printf '%s/include/netcdf.h' "$(tpl_install_dir netcdf)" ;;
+        pnetcdf)      printf '%s/include/pnetcdf.h' "$(tpl_install_dir pnetcdf)" ;;
+        metis)        printf '%s/include/metis.h' "$(tpl_install_dir metis)" ;;
+        # parmetis.h AND the bundled metis.h: both are installed by the recipe
+        parmetis)     printf '%s/include/parmetis.h' "$(tpl_install_dir parmetis)" ;;
     esac
 }
 
@@ -1879,11 +2448,16 @@ download_one() {
         curl_quiet="-s -S"   # silent + show-error
         wget_quiet="-q"
     fi
+    # Per-process .part name + atomic mv: concurrent invocations sharing one
+    # archive cache (--tpl-archives-dir) never see each other's partial files.
+    local part="$out.part.$$" rc=0
     if [[ "$DOWNLOADER" == "curl" ]]; then
-        curl $curl_quiet -fL --connect-timeout 30 -o "$out.part" "$url" && mv "$out.part" "$out"
+        curl $curl_quiet -fL --connect-timeout 30 -o "$part" "$url" && mv -f "$part" "$out" || rc=$?
     else
-        wget $wget_quiet -O "$out.part" "$url" && mv "$out.part" "$out"
+        wget $wget_quiet -O "$part" "$url" && mv -f "$part" "$out" || rc=$?
     fi
+    rm -f "$part"
+    return $rc
 }
 
 fetch_tpl_archive() {
@@ -1896,7 +2470,7 @@ fetch_tpl_archive() {
         log "$name: archive cached and valid ($archive)"
         printf '%s' "$archive"; return 0
     fi
-    rm -f "$archive" "$archive.part"
+    rm -f "$archive"
 
     [[ -n "$DOWNLOADER" ]] || { warn "no downloader (curl/wget) on PATH"; return 1; }
 
@@ -1908,7 +2482,7 @@ fetch_tpl_archive() {
             ok "$name: archive downloaded ($archive)"
             printf '%s' "$archive"; return 0
         fi
-        rm -f "$archive" "$archive.part"
+        rm -f "$archive"
         # Switch to fallback halfway through, only if a fallback exists
         if (( attempt == DOWNLOAD_RETRIES / 2 )) \
            && [[ -n "$fallback" && "$src_url" != "$fallback" ]]; then
@@ -1929,9 +2503,22 @@ extract_tpl_archive() {
         log "$name: removing stale/partial src dir before re-extraction"
         rm -rf "$srcdir"
     fi
-    mkdir -p "$srcdir"
     log "$name: extracting $archive into $srcdir"
-    tar -xzf "$archive" -C "$srcdir" --strip-components=1
+    # Don't assume the archive's layout: some tarballs have a "./" leading
+    # component (e.g. ./hdf5-1.14.3/...), which defeats --strip-components=1.
+    # Extract into a scratch dir and hoist the single top-level directory.
+    local tmp="$srcdir.extract.$$"
+    rm -rf "$tmp"; mkdir -p "$tmp"
+    tar -xzf "$archive" -C "$tmp" || { rm -rf "$tmp"; return 1; }
+    local entries=() e
+    for e in "$tmp"/* "$tmp"/.[!.]*; do [[ -e "$e" ]] && entries+=( "$e" ); done
+    if [[ ${#entries[@]} -eq 1 && -d "${entries[0]}" ]]; then
+        mkdir -p "$(dirname "$srcdir")"
+        mv "${entries[0]}" "$srcdir"
+        rm -rf "$tmp"
+    else
+        mv "$tmp" "$srcdir"
+    fi
 }
 
 # Shallow git clone with retries. Returns 0 on success.
@@ -2120,11 +2707,25 @@ run_phase() {
 #   4. on failure, classifies the log and retries up to TPL_MAX_ATTEMPTS
 
 #---------- Eigen3 (header-only) ----------
-eigen3_configure() { :; }   # no-op
-eigen3_build()     { :; }   # no-op
+# With cmake available, use Eigen's own CMake install: besides the headers it
+# installs share/eigen3/cmake/Eigen3Config.cmake, which MOAB's CMake build
+# (find_package(Eigen3 CONFIG)) requires. Without cmake, copy the headers --
+# enough for MOAB's autotools build.
+eigen3_configure() {
+    command -v cmake >/dev/null 2>&1 || return 0
+    cmake -S "$(tpl_src_dir eigen3)" -B "$(tpl_build_dir eigen3)" \
+        -DCMAKE_INSTALL_PREFIX="$(tpl_install_dir eigen3)" \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DBUILD_TESTING=OFF -DEIGEN_BUILD_DOC=OFF -DEIGEN_BUILD_PKGCONFIG=ON
+}
+eigen3_build() { :; }   # header-only
 eigen3_install() {
     local prefix="$(tpl_install_dir eigen3)"
     local srcdir="$(tpl_src_dir eigen3)"
+    if [[ -f "$(tpl_build_dir eigen3)/CMakeCache.txt" ]]; then
+        cmake --build "$(tpl_build_dir eigen3)" --target install && return 0
+        warn "eigen3: CMake install failed; falling back to copying headers"
+    fi
     mkdir -p "$prefix/include/eigen3"
     cp -R "$srcdir/Eigen"  "$prefix/include/eigen3/" \
         || { warn "eigen3: failed copying Eigen/ headers"; return 1; }
@@ -2148,8 +2749,11 @@ zoltan_configure() {
             || return 1
     fi
 
-    local cflags="$TPL_EXTRA_CFLAGS"
-    local cxxflags="$TPL_EXTRA_CXXFLAGS"
+    # Zoltan 3.9.1's configure ignores --with-pic/--enable-shared and only
+    # builds a static libzoltan.a; compile it position-independent so it can
+    # be linked into a shared libMOAB.
+    local cflags="-O2 -fPIC $TPL_EXTRA_CFLAGS"
+    local cxxflags="-O2 -fPIC $TPL_EXTRA_CXXFLAGS"
     local ldflags="$TPL_EXTRA_LDFLAGS"
     # User-supplied extras (--extra-zoltan / EXTRA_ZOLTAN_ARGS).
     # `eval` re-parses the string so embedded shell quoting is honored, e.g.
@@ -2157,14 +2761,21 @@ zoltan_configure() {
     # produces a single argv entry LIBS=-L/path -lopenblas -lgfortran.
     local extra_user=()
     [[ -n "$EXTRA_ZOLTAN_ARGS" ]] && eval "extra_user=( $EXTRA_ZOLTAN_ARGS )"
+    # When ParMETIS is part of this build, let Zoltan use it too (as MOAB's
+    # own --download-zoltan does).
+    local pm_args=()
+    if tpl_on parmetis; then
+        local pm="$(tpl_root parmetis)" me="$(tpl_root metis)"
+        pm_args=( "--with-parmetis"
+                  "--with-parmetis-incdir=$pm/include" "--with-parmetis-libdir=$(_tpl_libdir "$pm" parmetis)"
+                  "--with-metis-incdir=$me/include"    "--with-metis-libdir=$(_tpl_libdir "$me" metis)" )
+    fi
     ( cd "$build" && \
         "$srcdir/configure" \
             --prefix="$prefix" \
             --libdir="$prefix/lib" \
-            --with-pic=1 \
             --enable-mpi \
-            --enable-shared="$ENABLE_SHARED" \
-            --enable-static="$ENABLE_STATIC" \
+            ${pm_args[@]+"${pm_args[@]}"} \
             CC="$CC_BIN" CXX="$CXX_BIN" FC="$FC_BIN" F77="$F77_BIN" \
             ${cflags:+CFLAGS="$cflags"} \
             ${cxxflags:+CXXFLAGS="$cxxflags"} \
@@ -2180,6 +2791,220 @@ zoltan_build() {
 zoltan_install() {
     local build="$(tpl_build_dir zoltan)"
     make -C "$build" install
+}
+
+#---------- shared helpers for the on-demand TPL recipes ----------
+# lib vs lib64 for an install root (first one holding any lib<name>.*).
+_tpl_libdir() {
+    local root="$1" name="$2" d
+    for d in "$root/lib" "$root/lib64"; do
+        if compgen -G "$d/lib${name}.*" >/dev/null 2>&1; then printf '%s' "$d"; return 0; fi
+    done
+    printf '%s/lib' "$root"
+}
+# -Wl,-rpath for shared builds, so configure-time test programs and the
+# installed tools find the TPL's shared libs without LD_LIBRARY_PATH.
+_rpath_flag() {
+    [[ "$ENABLE_SHARED" == "yes" ]] || return 0
+    case "$(uname -s 2>/dev/null)" in
+        *) printf -- '-Wl,-rpath,%s' "$1" ;;
+    esac
+}
+# -L + rpath flags for every enabled TPL whose libraries live outside the
+# default linker/loader search path (e.g. distro HDF5 under
+# /usr/lib/<triplet>/hdf5/openmpi, or our own shared builds), so link steps
+# that only see -lfoo (TempestRemap's tools, MOAB's executables) and the
+# installed programs at run time both find them.
+_is_system_libdir() {
+    case "$1" in /usr/lib|/usr/lib64|/lib|/lib64|/usr/lib/*-linux-gnu|/lib/*-linux-gnu|/usr/local/lib) return 0 ;; esac
+    return 1
+}
+tpl_link_flags() {   # tpl_link_flags <tpl>...
+    local t d lib out=""
+    for t in "$@"; do
+        tpl_on "$t" || continue
+        case "$t" in eigen3) continue ;; tempestremap) lib=TempestRemap ;; *) lib="$t" ;; esac
+        d="$(_tpl_libdir "$(tpl_root "$t")" "$lib")"
+        [[ -d "$d" ]] || [[ "$(tpl_mode "$t")" == "build" ]] || continue
+        _is_system_libdir "$d" && continue
+        out="$out -L$d"
+        if [[ "$(tpl_mode "$t")" == "build" && "$ENABLE_SHARED" == "yes" ]] \
+           || compgen -G "$d/lib${lib}.so*" >/dev/null 2>&1 || compgen -G "$d/lib${lib}.dylib" >/dev/null 2>&1; then
+            out="$out -Wl,-rpath,$d"
+        fi
+    done
+    printf '%s' "${out# }"
+}
+
+# "Extra libraries" HDF5 was linked with (-lz -ldl -lm ...), from its
+# libhdf5.settings; needed to link a static libhdf5.a.
+_hdf5_extra_libs() {
+    local root="$1" f
+    for f in "$root/lib/libhdf5.settings" "$root/lib64/libhdf5.settings" "$root/share/libhdf5.settings"; do
+        [[ -f "$f" ]] || continue
+        sed -n 's/^[[:space:]]*Extra libraries:[[:space:]]*//p' "$f" | head -1
+        return 0
+    done
+}
+# Parse a user --extra-<tpl> string into the named array (honors quoting).
+_eval_extra() {
+    local __arr="$1" __str="$2"
+    [[ -n "$__str" ]] || { eval "$__arr=()"; return 0; }
+    eval "$__arr=( $__str )"
+}
+# CMake args common to the METIS/ParMETIS recipes. CMAKE_POLICY_VERSION_MINIMUM
+# keeps their 'cmake_minimum_required(VERSION 2.8)' working under CMake >= 4.
+_metis_family_cmake_args() {
+    local shared=0; [[ "$ENABLE_STATIC" == "no" ]] && shared=1
+    printf '%s\n' \
+        "-DCMAKE_BUILD_TYPE=Release" \
+        "-DCMAKE_C_COMPILER=$CC_BIN" \
+        "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" \
+        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" \
+        "-DSHARED=$shared"
+    [[ -n "$TPL_EXTRA_CFLAGS" ]] && printf '%s\n' "-DCMAKE_C_FLAGS=$TPL_EXTRA_CFLAGS"
+    return 0
+}
+
+#---------- HDF5 (autotools) ----------
+hdf5_configure() {
+    local prefix="$(tpl_install_dir hdf5)" srcdir="$(tpl_src_dir hdf5)" build="$(tpl_build_dir hdf5)"
+    mkdir -p "$build"
+    local par=() extra_user=()
+    [[ "$SERIAL_BUILD" != "yes" ]] && par=( --enable-parallel )
+    _eval_extra extra_user "$EXTRA_HDF5_ARGS"
+    local cflags="$TPL_EXTRA_CFLAGS" ldflags="$TPL_EXTRA_LDFLAGS"
+    ( cd "$build" && \
+        "$srcdir/configure" \
+            --prefix="$prefix" \
+            --libdir="$prefix/lib" \
+            --with-pic=1 \
+            --enable-hl \
+            --disable-fortran \
+            --disable-cxx \
+            --disable-tests \
+            --enable-build-mode=production \
+            --with-szlib=no \
+            --enable-shared="$ENABLE_SHARED" \
+            --enable-static="$ENABLE_STATIC" \
+            ${par[@]+"${par[@]}"} \
+            CC="$CC_BIN" \
+            ${cflags:+CFLAGS="$cflags"} \
+            ${ldflags:+LDFLAGS="$ldflags"} \
+            ${extra_user[@]+"${extra_user[@]}"} )
+}
+hdf5_build()   { make -C "$(tpl_build_dir hdf5)" -j"$JOBS"; }
+hdf5_install() { make -C "$(tpl_build_dir hdf5)" install; }
+
+#---------- NetCDF-C (autotools; NetCDF-4 on top of HDF5) ----------
+netcdf_configure() {
+    local prefix="$(tpl_install_dir netcdf)" srcdir="$(tpl_src_dir netcdf)" build="$(tpl_build_dir netcdf)"
+    mkdir -p "$build"
+    local h5="$(tpl_root hdf5)" h5lib
+    h5lib="$(_tpl_libdir "$h5" hdf5)"
+    local extra_user=()
+    _eval_extra extra_user "$EXTRA_NETCDF_ARGS"
+    local cppflags="-I$h5/include"
+    local ldflags="-L$h5lib $(_rpath_flag "$h5lib") $TPL_EXTRA_LDFLAGS"
+    # Spelled out so a static-only libhdf5.a links in configure's tests too.
+    local libs="-lhdf5_hl -lhdf5 $(_hdf5_extra_libs "$h5")"
+    local cflags="$TPL_EXTRA_CFLAGS"
+    # Everything that would pull in libcurl/libxml2/libzip or install plugins
+    # outside the prefix is disabled: MOAB only needs the NetCDF-3/4 C API.
+    ( cd "$build" && \
+        "$srcdir/configure" \
+            --prefix="$prefix" \
+            --libdir="$prefix/lib" \
+            --with-pic=1 \
+            --enable-netcdf-4 \
+            --disable-dap \
+            --disable-byterange \
+            --disable-nczarr \
+            --disable-libxml2 \
+            --disable-plugins \
+            --disable-filter-testing \
+            --disable-testsets \
+            --disable-doxygen \
+            --enable-shared="$ENABLE_SHARED" \
+            --enable-static="$ENABLE_STATIC" \
+            CC="$CC_BIN" \
+            CPPFLAGS="$cppflags" \
+            LDFLAGS="$ldflags" \
+            LIBS="$libs" \
+            ${cflags:+CFLAGS="$cflags"} \
+            ${extra_user[@]+"${extra_user[@]}"} )
+}
+netcdf_build()   { make -C "$(tpl_build_dir netcdf)" -j"$JOBS"; }
+netcdf_install() { make -C "$(tpl_build_dir netcdf)" install; }
+
+#---------- PnetCDF (autotools; C library only) ----------
+pnetcdf_configure() {
+    local prefix="$(tpl_install_dir pnetcdf)" srcdir="$(tpl_src_dir pnetcdf)" build="$(tpl_build_dir pnetcdf)"
+    mkdir -p "$build"
+    local extra_user=()
+    _eval_extra extra_user "$EXTRA_PNETCDF_ARGS"
+    local cflags="$TPL_EXTRA_CFLAGS" ldflags="$TPL_EXTRA_LDFLAGS"
+    # PnetCDF reads MPICC/MPICXX (it ignores CC). Fortran/C++ bindings are not
+    # used by MOAB; leaving them out avoids Fortran-MPI wrapper pitfalls.
+    ( cd "$build" && \
+        "$srcdir/configure" \
+            --prefix="$prefix" \
+            --libdir="$prefix/lib" \
+            --with-pic \
+            --disable-fortran \
+            --disable-cxx \
+            --enable-shared="$ENABLE_SHARED" \
+            --enable-static="$ENABLE_STATIC" \
+            MPICC="$CC_BIN" MPICXX="$CXX_BIN" \
+            ${cflags:+CFLAGS="$cflags"} \
+            ${ldflags:+LDFLAGS="$ldflags"} \
+            ${extra_user[@]+"${extra_user[@]}"} )
+}
+pnetcdf_build()   { make -C "$(tpl_build_dir pnetcdf)" -j"$JOBS"; }
+pnetcdf_install() { make -C "$(tpl_build_dir pnetcdf)" install; }
+
+#---------- METIS (CMake) ----------
+metis_configure() {
+    local prefix="$(tpl_install_dir metis)" srcdir="$(tpl_src_dir metis)" build="$(tpl_build_dir metis)"
+    local args=() a extra_user=()
+    while IFS= read -r a; do args+=( "$a" ); done < <(_metis_family_cmake_args)
+    _eval_extra extra_user "$EXTRA_METIS_ARGS"
+    cmake -S "$srcdir" -B "$build" \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DGKLIB_PATH="$srcdir/GKlib" \
+        "${args[@]}" ${extra_user[@]+"${extra_user[@]}"}
+}
+metis_build()   { cmake --build "$(tpl_build_dir metis)" -- -j"$JOBS"; }
+metis_install() { cmake --build "$(tpl_build_dir metis)" --target install; }
+
+#---------- ParMETIS (CMake; also installs its bundled METIS) ----------
+parmetis_configure() {
+    local prefix="$(tpl_install_dir parmetis)" srcdir="$(tpl_src_dir parmetis)" build="$(tpl_build_dir parmetis)"
+    local args=() a extra_user=()
+    while IFS= read -r a; do args+=( "$a" ); done < <(_metis_family_cmake_args)
+    _eval_extra extra_user "$EXTRA_PARMETIS_ARGS"
+    # 1. the METIS that ships inside the ParMETIS tarball, into the same prefix
+    cmake -S "$srcdir/metis" -B "$build/metis" \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DGKLIB_PATH="$srcdir/metis/GKlib" \
+        "${args[@]}" || return 1
+    # 2. ParMETIS itself (CC is the MPI wrapper; its CMake doesn't FindMPI).
+    #    It symlinks ./metis in the cwd, so run from the build dir.
+    mkdir -p "$build/parmetis"
+    ( cd "$build/parmetis" && cmake -S "$srcdir" -B . \
+        -DCMAKE_INSTALL_PREFIX="$prefix" \
+        -DCMAKE_CXX_COMPILER="$CXX_BIN" \
+        -DGKLIB_PATH="$srcdir/metis/GKlib" \
+        -DMETIS_PATH="$srcdir/metis" \
+        "${args[@]}" ${extra_user[@]+"${extra_user[@]}"} )
+}
+parmetis_build() {
+    cmake --build "$(tpl_build_dir parmetis)/metis" -- -j"$JOBS" \
+        && cmake --build "$(tpl_build_dir parmetis)/parmetis" -- -j"$JOBS"
+}
+parmetis_install() {
+    cmake --build "$(tpl_build_dir parmetis)/metis" --target install \
+        && cmake --build "$(tpl_build_dir parmetis)/parmetis" --target install
 }
 
 #---------- TempestRemap (autotools) ----------
@@ -2215,8 +3040,13 @@ tempestremap_configure() {
     # to get library-only mode, since configure still probes default system
     # paths and dies if it finds a header it can't link against.
     local netcdf_args=()
-    if [[ -n "${NETCDF_C_PATH:-}" ]]; then
-        netcdf_args=( "--with-netcdf=$NETCDF_C_PATH" "--with-hdf5=$HDF5_ROOT" )
+    if tpl_on netcdf; then
+        netcdf_args=( "--with-netcdf=$(tpl_root netcdf)" "--with-hdf5=$(tpl_root hdf5)" )
+        # TempestRemap's tool executables link -lnetcdf -lhdf5 without HDF5's
+        # -L (seen with distro HDF5 in a non-default lib dir), and need the
+        # shared libs at run time.
+        ldflags="$ldflags $(tpl_link_flags netcdf hdf5)"
+        ldflags="${ldflags# }"
     else
         netcdf_args=( "--disable-netcdf" )
     fi
@@ -2276,6 +3106,11 @@ tempestremap_install() {
 tpl_extra_args() {
     case "$1" in
         zoltan)       printf '%s' "$EXTRA_ZOLTAN_ARGS" ;;
+        hdf5)         printf '%s' "$EXTRA_HDF5_ARGS" ;;
+        netcdf)       printf '%s' "$EXTRA_NETCDF_ARGS" ;;
+        pnetcdf)      printf '%s' "$EXTRA_PNETCDF_ARGS" ;;
+        metis)        printf '%s' "$EXTRA_METIS_ARGS" ;;
+        parmetis)     printf '%s' "$EXTRA_PARMETIS_ARGS" ;;
         # Fold --blaslapack-root / --cppflags / --cxxflags into the same
         # change-detection fingerprint as --extra-tempestremap, so changing
         # any of them between runs also triggers a rebuild.
@@ -2284,10 +3119,59 @@ tpl_extra_args() {
     esac
 }
 
-# Path to the per-TPL extras stamp. Lives inside the install prefix so it
-# disappears with --clean-tpls and survives a bare `rm <install-marker>`.
+# Bumped whenever a recipe changes how a TPL is built, so existing installs
+# made by an older install-moab.sh get rebuilt.
+tpl_recipe_rev() {
+    case "$1" in
+        eigen3) printf '2' ;;        # CMake install (Eigen3Config.cmake)
+        zoltan) printf '2' ;;        # -fPIC
+        tempestremap) printf '2' ;;  # -L/rpath for NetCDF/HDF5
+        hdf5) printf '2' ;;          # --with-szlib=no
+        *) printf '1' ;;
+    esac
+}
+
+# TPLs whose install a given TPL's build depends on.
+tpl_build_deps() {
+    case "$1" in
+        netcdf)       printf '%s' "hdf5" ;;
+        zoltan)       tpl_on parmetis && printf '%s' "parmetis metis" ;;
+        tempestremap) tpl_on netcdf && printf '%s' "netcdf hdf5" ;;
+    esac
+    return 0
+}
+
+_hash_stdin() {
+    if   command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'
+    elif command -v shasum    >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
+    else cksum | awk '{print $1"-"$2}'
+    fi
+}
+
+# Everything that affects the bits of a script-built TPL: version, compilers,
+# serial/parallel, shared/static, user extras, and (recursively) the
+# identity of the TPLs it links against. A change triggers a clean rebuild.
+tpl_fingerprint() {
+    local t="$1" d
+    {
+        printf 'tpl=%s v=%s recipe=%s\n' "$t" "$(tpl_version "$t")" "$(tpl_recipe_rev "$t")"
+        printf 'cc=%s cxx=%s fc=%s f77=%s\n' "$CC_BIN" "$CXX_BIN" "$FC_BIN" "$F77_BIN"
+        printf 'serial=%s shared=%s static=%s\n' "$SERIAL_BUILD" "$ENABLE_SHARED" "$ENABLE_STATIC"
+        printf 'extra=%s\n' "$(tpl_extra_args "$t")"
+        for d in $(tpl_build_deps "$t"); do
+            if [[ "$(tpl_mode "$d")" == "build" ]]; then
+                printf 'dep %s=build:%s\n' "$d" "$(tpl_fingerprint "$d")"
+            else
+                printf 'dep %s=%s:%s\n' "$d" "$(tpl_mode "$d")" "$(tpl_root "$d")"
+            fi
+        done
+    } | _hash_stdin
+}
+
+# Path to the per-TPL fingerprint stamp. Lives inside the install prefix so
+# it disappears with --clean-tpls and survives a bare `rm <install-marker>`.
 tpl_extras_stamp() {
-    printf '%s/.install-moab.extra_args' "$(tpl_install_dir "$1")"
+    printf '%s/.install-moab.fingerprint' "$(tpl_install_dir "$1")"
 }
 
 #-----------------------------------------------------------------------------
@@ -2297,19 +3181,25 @@ build_tpl_with_retries() {
     local tpl="$1"
     section "TPL: $tpl"
 
-    if [[ "$REUSE_TPLS" == "yes" && -e "$(tpl_install_marker "$tpl")" ]]; then
-        # If the user passed --extra-<tpl> and it differs from the args used to
-        # produce the existing install, force a rebuild (otherwise we'd silently
-        # reuse a stale install configured with the wrong BLAS/LAPACK args).
-        local want_extras have_extras=""
-        want_extras="$(tpl_extra_args "$tpl")"
-        [[ -f "$(tpl_extras_stamp "$tpl")" ]] && have_extras="$(cat "$(tpl_extras_stamp "$tpl")")"
-        if [[ "$want_extras" != "$have_extras" ]]; then
-            warn "$tpl: --extra-$tpl changed since last install (have='$have_extras' want='$want_extras'); rebuilding"
-        else
+    local want_fp; want_fp="$(tpl_fingerprint "$tpl")"
+    if [[ -e "$(tpl_install_marker "$tpl")" ]]; then
+        # If anything that shapes the build (compilers, serial/parallel,
+        # shared/static, --extra-<tpl>, the TPLs it links against) differs
+        # from what produced the existing install, rebuild it from scratch --
+        # otherwise we'd silently reuse a stale install (e.g. a parallel HDF5
+        # under --serial-build, or wrong BLAS/LAPACK args).
+        local have_fp=""
+        [[ -f "$(tpl_extras_stamp "$tpl")" ]] && have_fp="$(cat "$(tpl_extras_stamp "$tpl")")"
+        if [[ "$REUSE_TPLS" == "yes" && "$want_fp" == "$have_fp" ]]; then
             ok "$tpl: already installed at $(tpl_install_dir "$tpl") (skipping; --no-reuse-tpls to force)"
             return 0
         fi
+        if [[ "$REUSE_TPLS" == "yes" ]]; then
+            warn "$tpl: configuration changed since it was installed (fingerprint ${have_fp:0:12}${have_fp:+...}${have_fp:-none} -> ${want_fp:0:12}...); rebuilding"
+        fi
+        # Script-managed dir: wipe so stale files from the old configuration
+        # (headers, a lib flavor no longer built) can't linger.
+        rm -rf "$(tpl_install_dir "$tpl")"
     fi
 
     reset_tpl_remediations
@@ -2321,10 +3211,9 @@ build_tpl_with_retries() {
         prepare_tpl_source "$tpl" \
             || { warn "$tpl: source preparation failed"; (( attempt++ )); continue; }
 
-        # Wipe build dir on retry to start clean
-        if (( attempt > 1 )); then
-            rm -rf "$(tpl_build_dir "$tpl")"
-        fi
+        # Every attempt starts from a clean build dir: a leftover tree from an
+        # interrupted earlier run (or a previous attempt) can poison configure.
+        rm -rf "$(tpl_build_dir "$tpl")"
 
         local rc=0
         run_phase "$tpl" config  "${tpl}_configure" || rc=$?
@@ -2332,9 +3221,9 @@ build_tpl_with_retries() {
         if (( rc == 0 )); then run_phase "$tpl" install "${tpl}_install" || rc=$?; fi
 
         if (( rc == 0 )) && [[ -e "$(tpl_install_marker "$tpl")" ]]; then
-            # Record the user-supplied extras so a future run can detect a change.
+            # Record the build fingerprint so a future run can detect a change.
             mkdir -p "$(tpl_install_dir "$tpl")"
-            printf '%s' "$(tpl_extra_args "$tpl")" > "$(tpl_extras_stamp "$tpl")"
+            printf '%s' "$want_fp" > "$(tpl_extras_stamp "$tpl")"
             ok "$tpl: installed at $(tpl_install_dir "$tpl")"
             return 0
         fi
@@ -2372,33 +3261,45 @@ toggle() {
 moab_autotools_args() {
     local args=()
     if [[ "$SERIAL_BUILD" == "yes" ]]; then
-        args+=( "--without-mpi" )
+        # Deliberately no --without-mpi: MOAB's config/compiler.m4 matches
+        # "xno" with its catch-all "*)" first, so --without-mpi ENABLES MPI
+        # (and configure then dies on a missing mpi.h). MPI is off by default.
+        :
     else
         local with_mpi="--with-mpi"
         [[ -n "${MPI_ROOT:-}" ]] && with_mpi="--with-mpi=$MPI_ROOT"
         args+=( "$with_mpi" )
     fi
     args+=( "CC=$CC_BIN" "CXX=$CXX_BIN" "FC=$FC_BIN" "F77=$F77_BIN" )
-    # HDF5/NetCDF are optional (see require_var section); explicit
-    # --without-* when unset rather than relying on MOAB's own autodetection.
-    if [[ -n "${HDF5_ROOT:-}" ]]; then
-        args+=( "--with-hdf5=$HDF5_ROOT" )
+    # Every TPL is passed explicitly (--with-X=ROOT or --without-X) rather
+    # than relying on MOAB's own autodetection.
+    local t opt
+    for t in hdf5 netcdf pnetcdf metis parmetis zoltan tempestremap; do
+        opt="$t"
+        if tpl_on "$t"; then
+            args+=( "--with-$opt=$(tpl_root "$t")" )
+        else
+            args+=( "--without-$opt" )
+        fi
+    done
+    if tpl_on eigen3; then
+        args+=( "--with-eigen3=$(eigen3_include_dir)" )
     else
-        args+=( "--without-hdf5" )
+        args+=( "--without-eigen3" )
     fi
-    if [[ -n "${NETCDF_C_PATH:-}" ]]; then
-        args+=( "--with-netcdf=$NETCDF_C_PATH" )
-    else
-        args+=( "--without-netcdf" )
-    fi
-    if [[ "$SERIAL_BUILD" == "yes" ]]; then
-        args+=( "--without-pnetcdf" "--without-zoltan" )
-    else
-        args+=( "--with-pnetcdf=$PNETCDF_PATH" "--with-zoltan=$(tpl_install_dir zoltan)" )
+    local lf; lf="$(tpl_link_flags hdf5 netcdf pnetcdf metis parmetis zoltan tempestremap)"
+    [[ -n "$lf" ]] && args+=( "LDFLAGS=$lf" )
+    # MOAB's configure links a static-only libhdf5.a without the libraries
+    # HDF5 itself needs (e.g. -lsz when built with szip/libaec); add them.
+    if tpl_on hdf5 && [[ "$(tpl_mode hdf5)" == "path" ]]; then
+        local h5r h5l h5x
+        h5r="$(tpl_root hdf5)"; h5l="$(_tpl_libdir "$h5r" hdf5)"
+        if [[ -f "$h5l/libhdf5.a" ]] && ! compgen -G "$h5l/libhdf5.so*" >/dev/null && ! compgen -G "$h5l/libhdf5.*dylib" >/dev/null; then
+            h5x="$(_hdf5_extra_libs "$h5r")"; h5x="${h5x%% }"
+            [[ -n "$h5x" ]] && args+=( "LIBS=$h5x" )
+        fi
     fi
     args+=(
-        "--with-eigen3=$(tpl_install_dir eigen3)/include/eigen3"
-        "--with-tempestremap=$(tpl_install_dir tempestremap)"
         "$(toggle optimize "$ENABLE_OPTIMIZE")"
         "$(toggle debug    "$ENABLE_DEBUG")"
         "$(toggle shared   "$ENABLE_SHARED")"
@@ -2428,35 +3329,64 @@ moab_cmake_args() {
         "-DCMAKE_CXX_COMPILER=$CXX_BIN"
         "-DCMAKE_Fortran_COMPILER=$FC_BIN"
     )
+    # Installed executables/libs keep finding shared TPLs outside the default
+    # loader path (our shared builds, distro libs in per-flavor dirs).
+    args+=( "-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON" )
+    # MOAB's CMake builds every test executable by default (~10 GB of build
+    # tree with all TPLs); only build them when --check will run them.
+    if [[ "$RUN_CHECK" == "yes" ]]; then args+=( "-DENABLE_TESTING=ON" ); else args+=( "-DENABLE_TESTING=OFF" ); fi
     if [[ "$SERIAL_BUILD" == "yes" ]]; then
-        args+=( "-DENABLE_MPI=OFF" "-DENABLE_PNETCDF=OFF" )
+        args+=( "-DENABLE_MPI=OFF" )
     else
         args+=( "-DENABLE_MPI=ON" )
         [[ -n "${MPI_ROOT:-}" ]] && args+=( "-DMPI_HOME=$MPI_ROOT" )
-        args+=( "-DENABLE_PNETCDF=ON" "-DPNETCDF_DIR=$PNETCDF_PATH" )
     fi
-    # HDF5/NetCDF are optional (see require_var section).
-    if [[ -n "${HDF5_ROOT:-}" ]]; then
-        args+=( "-DENABLE_HDF5=ON" "-DHDF5_ROOT=$HDF5_ROOT" )
+    if tpl_on hdf5; then
+        args+=( "-DENABLE_HDF5=ON" "-DHDF5_ROOT=$(tpl_root hdf5)" )
     else
         args+=( "-DENABLE_HDF5=OFF" )
     fi
-    if [[ -n "${NETCDF_C_PATH:-}" ]]; then
-        args+=( "-DENABLE_NETCDF=ON" "-DNETCDF_DIR=$NETCDF_C_PATH" )
+    if tpl_on netcdf; then
+        args+=( "-DENABLE_NETCDF=ON" "-DNETCDF_DIR=$(tpl_root netcdf)" )
     else
         args+=( "-DENABLE_NETCDF=OFF" )
     fi
-    args+=(
-        "-DENABLE_EIGEN3=ON"
-        "-DEIGEN3_DIR=$(tpl_install_dir eigen3)/include/eigen3"
-        "-DEIGEN3_INCLUDE_DIR=$(tpl_install_dir eigen3)/include/eigen3"
-        "-DENABLE_TEMPESTREMAP=ON"
-        "-DTEMPESTREMAP_DIR=$(tpl_install_dir tempestremap)"
-    )
-    if [[ "$SERIAL_BUILD" == "yes" ]]; then
-        args+=( "-DENABLE_ZOLTAN=OFF" )
+    if tpl_on pnetcdf; then
+        args+=( "-DENABLE_PNETCDF=ON" "-DPNETCDF_DIR=$(tpl_root pnetcdf)" )
     else
-        args+=( "-DENABLE_ZOLTAN=ON" "-DZOLTAN_DIR=$(tpl_install_dir zoltan)" )
+        args+=( "-DENABLE_PNETCDF=OFF" )
+    fi
+    if tpl_on metis; then
+        args+=( "-DENABLE_METIS=ON" "-DMETIS_DIR=$(tpl_root metis)" )
+    else
+        args+=( "-DENABLE_METIS=OFF" )
+    fi
+    if tpl_on parmetis; then
+        args+=( "-DENABLE_PARMETIS=ON" "-DPARMETIS_DIR=$(tpl_root parmetis)" )
+    else
+        args+=( "-DENABLE_PARMETIS=OFF" )
+    fi
+    # MOAB master spells it ENABLE_EIGEN and needs Eigen3Config.cmake
+    # (Eigen3_DIR); older MOAB used ENABLE_EIGEN3 + EIGEN3_DIR. Pass both so
+    # either branch works (CMake only warns about the unused ones).
+    if tpl_on eigen3; then
+        args+=( "-DENABLE_EIGEN=ON" "-DENABLE_EIGEN3=ON"
+                "-DEIGEN3_DIR=$(eigen3_include_dir)"
+                "-DEIGEN3_INCLUDE_DIR=$(eigen3_include_dir)" )
+        local ecd; ecd="$(eigen3_cmake_dir)"
+        [[ -n "$ecd" ]] && args+=( "-DEigen3_DIR=$ecd" )
+    else
+        args+=( "-DENABLE_EIGEN=OFF" "-DENABLE_EIGEN3=OFF" )
+    fi
+    if tpl_on tempestremap; then
+        args+=( "-DENABLE_TEMPESTREMAP=ON" "-DTEMPESTREMAP_DIR=$(tpl_root tempestremap)" )
+    else
+        args+=( "-DENABLE_TEMPESTREMAP=OFF" )
+    fi
+    if tpl_on zoltan; then
+        args+=( "-DENABLE_ZOLTAN=ON" "-DZOLTAN_DIR=$(tpl_root zoltan)" )
+    else
+        args+=( "-DENABLE_ZOLTAN=OFF" )
     fi
     if [[ -n "$EXTRA_MOAB_ARGS" ]]; then
         local extra=()
@@ -2520,19 +3450,22 @@ print_spack_spec() {
     # HDF5/NetCDF are optional -- only claim the variant/dependency when
     # actually enabled, so the emitted spec matches what's really being built.
     # MPI/PNetCDF/Zoltan are skipped entirely under --serial-build.
-    local hdf5_mpi_variant="+mpi" deps=()
-    local variants="+tempestremap +eigen"
-    deps+=( "^tempest-remap@master" "^eigen" )
+    local hdf5_mpi_variant="+mpi" deps=() variants=""
     if [[ "$SERIAL_BUILD" == "yes" ]]; then
         hdf5_mpi_variant="~mpi"
+        variants="~mpi"
     else
-        variants="+mpi $variants"
-        deps=( "^${mpi_lib}" "${deps[@]}" )
-        variants="$variants +parallel-netcdf +zoltan"
-        deps+=( "^parallel-netcdf" "^zoltan" )
+        variants="+mpi"
+        deps+=( "^${mpi_lib}" )
     fi
-    [[ -n "${HDF5_ROOT:-}" ]] && { variants="$variants +hdf5"; deps+=( "^hdf5${hdf5_mpi_variant}" ); }
-    [[ -n "${NETCDF_C_PATH:-}" ]] && { variants="$variants +netcdf"; deps+=( "^netcdf-c${hdf5_mpi_variant}" ); }
+    tpl_on tempestremap && { variants="$variants +tempestremap"; deps+=( "^tempest-remap@master" ); }
+    tpl_on eigen3       && { variants="$variants +eigen";        deps+=( "^eigen" ); }
+    tpl_on pnetcdf      && { variants="$variants +parallel-netcdf"; deps+=( "^parallel-netcdf" ); }
+    tpl_on zoltan       && { variants="$variants +zoltan";       deps+=( "^zoltan" ); }
+    tpl_on metis        && { variants="$variants +metis";        deps+=( "^metis" ); }
+    tpl_on parmetis     && { variants="$variants +parmetis";     deps+=( "^parmetis" ); }
+    tpl_on hdf5         && { variants="$variants +hdf5";   deps+=( "^hdf5${hdf5_mpi_variant}" ); }
+    tpl_on netcdf       && { variants="$variants +netcdf"; deps+=( "^netcdf-c${hdf5_mpi_variant}" ); }
 
     cat <<EOF
 # Spack spec for MOAB matching this $PROFILE-profile / --machine=$MACHINE_NAME / --compiler=$COMPILER_FAMILY config.
@@ -2546,42 +3479,48 @@ print_spack_spec() {
 #     spec += " ^hdf5@1.12.3 ^openmpi@4.1.8"
 #
 EOF
-    printf 'moab @master %s \\\n    %%%s \\\n' "$variants" "$spack_compiler"
+    # Compiler constraint only when known (no machine detected -> no family)
+    local cline=""; [[ -n "$spack_compiler" ]] && cline="%$spack_compiler"
+    local lines=( "moab @master $variants" )
+    [[ -n "$cline" ]] && lines+=( "$cline" )
+    lines+=( ${deps[@]+"${deps[@]}"} )
+    printf '%s' "${lines[0]}"
+    local k
+    for (( k = 1; k < ${#lines[@]}; k++ )); do printf ' \\\n    %s' "${lines[$k]}"; done
+    printf '\n'
+    deps=()
     local i last=$(( ${#deps[@]} - 1 ))
-    for i in "${!deps[@]}"; do
+    for i in ${deps[@]+"${!deps[@]}"}; do
         if (( i == last )); then
             printf '    %s\n' "${deps[$i]}"
         else
             printf '    %s \\\n' "${deps[$i]}"
         fi
     done
-    local zoltan_line=""
-    [[ "$SERIAL_BUILD" != "yes" ]] && zoltan_line="#   zoltan       ${ZOLTAN_VERSION}
-"
-    cat <<EOF
-#
-# install-moab.sh's pinned TPL versions (for reference; spack package
-# versioning may differ -- e.g. spack zoltan@3.901 == upstream v3.9.1):
-#   eigen3       ${EIGEN3_VERSION}
-${zoltan_line}#   tempestremap ${TEMPESTREMAP_VERSION} (master / develop)
-EOF
+    printf '#\n'
+    printf "# install-moab.sh's pinned TPL versions (for reference; spack package\n"
+    printf '# versioning may differ -- e.g. spack zoltan@3.901 == upstream v3.9.1):\n'
+    local t
+    for t in $ALL_TPLS; do
+        tpl_on "$t" && printf '#   %-12s %s\n' "$t" "$(tpl_version "$t")"
+    done
+    return 0
 }
 
 # Hash the planned configure args so we can detect when the user changed flags
 # between runs and force a re-configure even with --reconfigure not set.
 moab_args_fingerprint() {
-    local payload
+    local payload t
     case "$BUILD_SYSTEM" in
         autotools) payload="autotools|src=$(moab_src_hash)|$(moab_autotools_args)" ;;
         cmake)     payload="cmake|src=$(moab_src_hash)|$(moab_cmake_args)" ;;
     esac
-    if   command -v sha256sum >/dev/null 2>&1; then
-        printf '%s' "$payload" | sha256sum | awk '{print $1}'
-    elif command -v shasum     >/dev/null 2>&1; then
-        printf '%s' "$payload" | shasum -a 256 | awk '{print $1}'
-    else
-        printf '%s' "$payload" | cksum | awk '{print $1"-"$2}'
-    fi
+    # A rebuilt TPL (same path, different bits) must also force MOAB to
+    # reconfigure + rebuild from scratch.
+    for t in $ALL_TPLS; do
+        [[ "$(tpl_mode "$t")" == "build" ]] && payload="$payload|$t=$(tpl_fingerprint "$t")"
+    done
+    printf '%s' "$payload" | _hash_stdin
 }
 
 moab_already_configured() {
@@ -2671,24 +3610,34 @@ verify_install() {
         warn "  missing all of: $*"; ok_all=no
     }
     log "TPLs:"
-    must_exist "$(tpl_install_dir eigen3)/include/eigen3/Eigen/Dense"
-    if [[ "$SERIAL_BUILD" != "yes" ]]; then
-        must_exist "$(tpl_install_dir zoltan)/include/zoltan.h"
-        any_exist  "$(tpl_install_dir zoltan)/lib/libzoltan.a" \
-                   "$(tpl_install_dir zoltan)/lib/libzoltan.so" \
-                   "$(tpl_install_dir zoltan)/lib/libzoltan.dylib"
-    fi
-    must_exist "$(tpl_install_dir tempestremap)/include/TempestRemapAPI.h"
-    any_exist  "$(tpl_install_dir tempestremap)/lib/libTempestRemap.a" \
-               "$(tpl_install_dir tempestremap)/lib/libTempestRemap.so" \
-               "$(tpl_install_dir tempestremap)/lib/libTempestRemap.dylib"
+    local t r lib
+    for t in $ALL_TPLS; do
+        tpl_on "$t" || continue
+        r="$(tpl_root "$t")"
+        any_exist $(tpl_root_headers "$t" | sed "s|^|$r/|")
+        case "$t" in
+            eigen3) continue ;;
+            hdf5) lib=hdf5 ;; netcdf) lib=netcdf ;; pnetcdf) lib=pnetcdf ;;
+            metis) lib=metis ;; parmetis) lib=parmetis ;; zoltan) lib=zoltan ;;
+            tempestremap) lib=TempestRemap ;;
+        esac
+        # lib/, lib64/, or a multiarch dir (a root of /usr has its libs in
+        # /usr/lib/x86_64-linux-gnu); first match of each pattern, if any
+        any_exist $(compgen -G "$r/lib/lib$lib.*" | head -1) $(compgen -G "$r/lib64/lib$lib.*" | head -1) \
+                  $(compgen -G "$r/lib/*-linux-gnu/lib$lib.*" | head -1) "$r/lib/lib$lib.a"
+    done
     log "MOAB:"
     must_exist "$PREFIX_PATH/include/moab/Core.hpp"
     any_exist  "$PREFIX_PATH/lib/libMOAB.a" \
                "$PREFIX_PATH/lib/libMOAB.so" \
-               "$PREFIX_PATH/lib/libMOAB.dylib"
-    [[ "$ok_all" == "yes" ]] && ok "verification PASSED" \
-                             || warn "verification flagged missing artifacts"
+               "$PREFIX_PATH/lib/libMOAB.dylib" \
+               "$PREFIX_PATH/lib64/libMOAB.a" \
+               "$PREFIX_PATH/lib64/libMOAB.so"
+    if [[ "$ok_all" == "yes" ]]; then
+        ok "verification PASSED"
+    else
+        die "verification flagged missing artifacts (see warnings above)" 3
+    fi
 }
 
 #-----------------------------------------------------------------------------
@@ -2715,14 +3664,20 @@ log "Build system    : $BUILD_SYSTEM"
 log "Parallel jobs   : $JOBS"
 log "Compilers       : CC=$CC_BIN CXX=$CXX_BIN FC=$FC_BIN F77=$F77_BIN"
 if [[ "$SERIAL_BUILD" == "yes" ]]; then
-    log "Build mode      : serial (--serial-build; MPI/PNetCDF/Zoltan skipped)"
+    log "Build mode      : serial (--serial-build; MPI, PnetCDF, ParMETIS, Zoltan skipped)"
 else
-    log "Build mode      : parallel (MPI + PNetCDF required; Zoltan built)"
+    log "Build mode      : parallel"
     log "MPI_ROOT        : ${MPI_ROOT:-(unset; using PATH-based MPI wrappers)}"
-    log "PNETCDF_PATH    : $PNETCDF_PATH"
 fi
-log "HDF5_ROOT       : ${HDF5_ROOT:-(not set; building without HDF5)}"
-log "NETCDF_C_PATH   : ${NETCDF_C_PATH:-(not set; building without NetCDF-4)}"
+log "E3SM TPL set    : $WITH_E3SM_TPLS${DOWNLOAD_ALL:+ (download-all: $DOWNLOAD_ALL)}"
+for _t in $ALL_TPLS; do
+    case "$(tpl_mode "$_t")" in
+        off)     log "$(printf '%-16s' "$(tpl_display_name "$_t")"): off [$(tpl_src "$_t")]" ;;
+        path)    log "$(printf '%-16s' "$(tpl_display_name "$_t")"): $(tpl_root "$_t") [$(tpl_src "$_t")]" ;;
+        build)   log "$(printf '%-16s' "$(tpl_display_name "$_t")"): build $(tpl_version "$_t") -> $(tpl_root "$_t") [$(tpl_src "$_t")]" ;;
+        bundled) log "$(printf '%-16s' "$(tpl_display_name "$_t")"): from ParMETIS build -> $(tpl_root "$_t")" ;;
+    esac
+done; unset _t
 [[ -n "${BLASLAPACK_ROOT:-}" ]] && log "BLASLAPACK_ROOT : $BLASLAPACK_ROOT"
 log "TPL mirror      : $TPL_MIRROR"
 log "Downloader      : ${DOWNLOADER:-none-found}"
@@ -2733,19 +3688,29 @@ log "Per-TPL retries : $TPL_MAX_ATTEMPTS  (download retries: $DOWNLOAD_RETRIES)"
 report_state() {
     section "Resume state"
     local tpl
-    for tpl in "${TPL_LIST[@]}"; do
-        if [[ -e "$(tpl_install_marker "$tpl")" ]]; then
-            local want_extras have_extras=""
-            want_extras="$(tpl_extra_args "$tpl")"
-            [[ -f "$(tpl_extras_stamp "$tpl")" ]] && have_extras="$(cat "$(tpl_extras_stamp "$tpl")")"
-            if [[ "$want_extras" != "$have_extras" ]]; then
-                log "  $tpl: installed but --extra-$tpl changed (have='$have_extras' want='$want_extras') -- WILL REBUILD"
-            else
-                log "  $tpl: installed at $(tpl_install_dir "$tpl") -- WILL SKIP"
-            fi
-        else
-            log "  $tpl: not installed -- WILL BUILD"
-        fi
+    for tpl in $ALL_TPLS; do
+        local line
+        case "$(tpl_mode "$tpl")" in
+            off)     line="disabled [$(tpl_src "$tpl")]" ;;
+            path)    line="pre-installed at $(tpl_root "$tpl") [$(tpl_src "$tpl")]" ;;
+            bundled) line="provided by the ParMETIS build at $(tpl_root "$tpl")" ;;
+            build)
+                if [[ -e "$(tpl_install_marker "$tpl")" ]]; then
+                    local have_fp=""
+                    [[ -f "$(tpl_extras_stamp "$tpl")" ]] && have_fp="$(cat "$(tpl_extras_stamp "$tpl")")"
+                    if [[ "$REUSE_TPLS" != "yes" ]]; then
+                        line="installed, --no-reuse-tpls -- WILL REBUILD [$(tpl_src "$tpl")]"
+                    elif [[ "$(tpl_fingerprint "$tpl")" != "$have_fp" ]]; then
+                        line="installed but configuration changed -- WILL REBUILD [$(tpl_src "$tpl")]"
+                    else
+                        line="installed at $(tpl_install_dir "$tpl") -- WILL SKIP [$(tpl_src "$tpl")]"
+                    fi
+                else
+                    line="not installed -- WILL BUILD $(tpl_display_name "$tpl") $(tpl_version "$tpl") [$(tpl_src "$tpl")]"
+                fi
+                ;;
+        esac
+        log "  $(printf '%-13s' "$tpl"): $line"
     done
     if moab_already_configured; then
         if [[ "$RECONFIGURE" == "yes" ]]; then
@@ -2778,7 +3743,7 @@ if [[ "$DRY_RUN" == "yes" ]]; then
     report_state
     log ""
     log "Per-TPL recipes (would run, in order):"
-    for tpl in "${TPL_LIST[@]}"; do
+    for tpl in ${TPL_LIST[@]+"${TPL_LIST[@]}"}; do
         if [[ -n "$(tpl_git_repo "$tpl")" ]]; then
             src_desc="git --depth 1 $(tpl_git_repo "$tpl")@$(tpl_git_branch "$tpl")"
         else
@@ -2809,7 +3774,7 @@ prepare_moab_source
 report_state
 
 # Build TPLs in order
-for tpl in "${TPL_LIST[@]}"; do
+for tpl in ${TPL_LIST[@]+"${TPL_LIST[@]}"}; do
     build_tpl_with_retries "$tpl" \
         || die "$tpl build failed; logs at $TPL_LOG_DIR/{config,build,install}_${tpl}.log" 3
 done
@@ -2827,6 +3792,8 @@ log "Add the following to your environment for downstream use:"
 log "  export MOAB_ROOT=$PREFIX_PATH"
 log "  export PATH=\$MOAB_ROOT/bin:\$PATH"
 log "  export PKG_CONFIG_PATH=\$MOAB_ROOT/lib/pkgconfig:\${PKG_CONFIG_PATH:-}"
-[[ "$SERIAL_BUILD" != "yes" ]] && log "  export ZOLTAN_DIR=$(tpl_install_dir zoltan)"
-log "  export TEMPESTREMAP_DIR=$(tpl_install_dir tempestremap)"
-log "  export EIGEN3_DIR=$(tpl_install_dir eigen3)/include/eigen3"
+tpl_on eigen3 && log "  export EIGEN_ROOT=$(tpl_root eigen3)"
+for _t in hdf5 netcdf pnetcdf metis parmetis zoltan tempestremap; do
+    tpl_on "$_t" && log "  export $(tpl_env_canonical "$_t")=$(tpl_root "$_t")"
+done; unset _t
+exit 0

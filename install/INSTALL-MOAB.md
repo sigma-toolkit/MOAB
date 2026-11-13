@@ -32,6 +32,7 @@ cascade.
 
 1. [What the script does](#what-the-script-does)
 2. [Prerequisites](#prerequisites)
+   - [Third-party libraries (TPLs)](#third-party-libraries-tpls)
 3. [Standalone distribution (no MOAB checkout required)](#standalone-distribution-no-moab-checkout-required)
 4. [Quick start](#quick-start)
 5. [Machine database](#machine-database)
@@ -99,19 +100,102 @@ done and only rebuilds what changed (see [Resume behavior](#resume-behavior)).
 
 ### Required environment
 
+Nothing beyond a working compiler toolchain (MPI wrappers unless
+`--serial-build`). Every third-party library (TPL) is either taken from a
+pre-installed root you point at, **built on demand** under
+`$TPL_PREFIX/<tpl>`, or left out. See
+[Third-party libraries (TPLs)](#third-party-libraries-tpls).
+
 | Variable | Required? | What for |
 |---|---|---|
-| `PNETCDF_PATH` | yes, unless `--serial-build` | Parallel-NetCDF install root (passed to MOAB) |
-| `HDF5_ROOT` | optional (paired) | HDF5 install root (passed to MOAB and TempestRemap). In the default (parallel) mode must be a parallel build; under `--serial-build` must be a serial build instead -- checked via `$HDF5_ROOT/lib/libhdf5.settings`. |
-| `NETCDF_C_PATH` | optional (paired) | NetCDF-C install root (passed to MOAB and TempestRemap). Requires `HDF5_ROOT` too. Checked via `nc-config --all` for NetCDF-4 support, and for parallel I/O support in the default mode (serial I/O under `--serial-build`), cross-checked against `HDF5_ROOT`. Aliases `NETCDF_PATH`/`NETCDF_DIR`/`NETCDF_ROOT`/`NETCDFROOT` are used as a fallback. |
 | `MPI_ROOT` | optional | MPI install root. If set, `$MPI_ROOT/bin/mpicc` etc. are preferred. If not set, the script falls back to PATH or, on Cray, `cc/CC/ftn`. Ignored (with a warning) under `--serial-build`. |
+| `<TPL>_PATH`, `<TPL>_DIR`, `<TPL>_ROOT` for `EIGEN`/`EIGEN3`, `HDF5`, `NETCDF`/`NETCDF_C`, `PNETCDF`, `METIS`, `PARMETIS`, `ZOLTAN`, `TEMPESTREMAP` | optional | Pre-installed TPL roots, or the keywords `download` / `no`. `*_PATH` overrides `*_DIR` overrides `*_ROOT`. |
 
-MOAB only strictly requires MPI + PNetCDF, unless `--serial-build` is given,
-in which case MPI/PNetCDF are skipped entirely and Zoltan (an MPI-based TPL)
-is not built -- only Eigen3 and TempestRemap are. If `HDF5_ROOT`/`NETCDF_C_PATH`
-are omitted, MOAB builds without HDF5/NetCDF-4 support and TempestRemap builds
-library-only (no I/O tools), still linkable from MOAB. The HDF5 / NetCDF /
-PNetCDF installs must already exist; this script does not build them.
+## Third-party libraries (TPLs)
+
+| TPL | Env var stem(s) | Default | Built on demand |
+|---|---|---|---|
+| `eigen3` | `EIGEN`, `EIGEN3` | build (E3SM TPL) | Eigen 3.4.0 (headers + `Eigen3Config.cmake`) |
+| `hdf5` | `HDF5` | off | HDF5 1.14.3 (parallel unless `--serial-build`, with HL, no szip) |
+| `netcdf` | `NETCDF`, `NETCDF_C` (+ legacy `NETCDFROOT`) | off (on for CMake + PnetCDF) | NetCDF-C 4.9.2 (NetCDF-4 on HDF5; DAP/NCZarr/plugins off) |
+| `pnetcdf` | `PNETCDF` | build (E3SM TPL, MPI only) | PnetCDF 1.12.3 (C library) |
+| `metis` | `METIS` | off | METIS 5.1.0 (CMake) |
+| `parmetis` | `PARMETIS` | off (MPI only) | ParMETIS 4.0.3 + its bundled METIS (CMake) |
+| `zoltan` | `ZOLTAN` | build (E3SM TPL, MPI only) | Zoltan 3.9.1 (PIC; with ParMETIS when enabled) |
+| `tempestremap` | `TEMPESTREMAP` | build (E3SM TPL) | TempestRemap master (with NetCDF I/O when NetCDF is enabled) |
+
+Each stem is read from the environment as `<STEM>_PATH`, `<STEM>_DIR` and
+`<STEM>_ROOT`, and **`*_PATH` overrides `*_DIR` overrides `*_ROOT`** (e.g.
+`HDF5_PATH` > `HDF5_DIR` > `HDF5_ROOT`; for NetCDF, `NETCDF_PATH` >
+`NETCDF_C_PATH` > `NETCDF_DIR` > ... > `NETCDF_ROOT` > `NETCDF_C_ROOT` >
+`NETCDFROOT`). When more than one is set, the winner is reported. A value that
+is not itself an install root, such as a CMake-style `HDF5_DIR=<prefix>/lib/cmake/hdf5`
+or `<prefix>/lib`, is mapped back to the install prefix (up to four levels up).
+
+MOAB itself can be built with either build system against the same TPLs:
+`--build-system=autotools` (default) or `--build-system=cmake`, or the
+shortcuts `--autotools` / `--cmake` (env: `BUILD_SYSTEM`).
+
+Per-TPL flags (`<tpl>` as above; `eigen`, `netcdf-c`, `parallel-netcdf` also accepted):
+
+| Flag | Meaning |
+|---|---|
+| `--<tpl>-root=PATH`, `--with-<tpl>=PATH` | use the pre-installed copy at `PATH` |
+| `--download-<tpl>`, `--with-<tpl>=download`, env `<TPL>_ROOT=download` | build it on demand |
+| `--without-<tpl>`, `--with-<tpl>=no`, env `<TPL>_ROOT=no` | leave it out |
+| `--with-<tpl>` | enable: use the env-var root if one is set, otherwise build |
+| `--download-all` | build every TPL that has no root and isn't disabled (MPI-only TPLs are skipped under `--serial-build`) |
+| `--without-e3sm-tpls` | default `eigen3`/`pnetcdf`/`zoltan`/`tempestremap` to off (explicit roots / `--download-*` still win) |
+| `--tpl-archives-dir=PATH` | tarball cache (default `$BUILD_DIR/tpl-archives`); pre-seed it to build offline; safe to share between concurrent runs |
+| `--extra-<tpl>=ARGS` | extra configure (or, for METIS/ParMETIS, cmake) args for that TPL's on-demand build |
+
+**Precedence:** command-line flag > your environment > `--profile=e3sm`
+values > default. Under `--profile=e3sm`, a root you exported yourself is
+kept even if the E3SM environment sets a different one (with a warning).
+A root that equals the script's own `$TPL_PREFIX/<tpl>` stays
+script-managed, so it keeps being rebuilt when its configuration changes.
+
+**Dependencies are resolved automatically:**
+
+- `tempestremap` needs `eigen3`: Eigen3 is built if not given; disabling it explicitly is an error.
+- `netcdf` needs `hdf5`: building NetCDF also builds HDF5 unless an HDF5 root
+  is given; a pre-installed NetCDF needs `HDF5_ROOT`, or one derivable from its
+  `nc-config`.
+- `parmetis` needs `metis`: a ParMETIS build installs its bundled METIS 5.1.0 in
+  the same prefix; a pre-installed ParMETIS root that contains `metis.h`
+  provides METIS too, otherwise METIS is built.
+- `zoltan` is built against ParMETIS when ParMETIS is enabled, and
+  `tempestremap` with NetCDF/HDF5 I/O when NetCDF is enabled.
+
+**Validation:** user-supplied roots must exist and contain the TPL's header
+(e.g. `include/hdf5.h`; for Eigen any of `include/eigen3/Eigen/Dense`,
+`Eigen/Dense`, `include/Eigen/Dense`); HDF5/NetCDF-C must be parallel builds
+(serial ones under `--serial-build`) as reported by `libhdf5.settings` /
+`nc-config` (or `include/netcdf_meta.h` when an install ships no `nc-config`,
+as Debian/Ubuntu's MPI NetCDF packages do). `--dry-run` / `--print` only warn, so you can preview another
+machine's configuration.
+
+**Rebuild on change:** each on-demand TPL records a fingerprint of its
+version, compilers, serial/parallel mode, shared/static choice,
+`--extra-<tpl>` args and the TPLs it links against. If any of that changes,
+the TPL is wiped and rebuilt, and so is everything built on top of it,
+including MOAB.
+
+Examples:
+
+```bash
+# Everything from source (no modules needed beyond MPI)
+./install/install-moab.sh --download-all
+
+# Site HDF5/NetCDF/PnetCDF, everything else built
+HDF5_ROOT=/opt/hdf5 NETCDF_ROOT=/opt/netcdf PNETCDF_ROOT=/opt/pnetcdf ./install/install-moab.sh
+
+# Site HDF5, but build a matching NetCDF-C on top of it, plus ParMETIS
+./install/install-moab.sh --hdf5-root=/opt/hdf5 --download-netcdf --download-parmetis
+
+# Bare MOAB (no TPLs at all), serial
+./install/install-moab.sh --serial-build --without-e3sm-tpls
+```
 
 ---
 
@@ -127,8 +211,10 @@ on first run. Required on the user's side:
   unlocks the preferred `query_machine_env` tier (see
   [E3SM env resolution](#e3sm-env-resolution)). Not needed for
   `--profile=standalone`.
-- A working MPI + HDF5 + NetCDF + PNetCDF stack (the script doesn't build
-  these; user must have them via modules / Spack / system packages)
+- A working compiler + MPI toolchain. HDF5 / NetCDF / PnetCDF / METIS /
+  ParMETIS can come from modules / Spack / system packages, or be built on
+  demand (`--download-<tpl>`, `--download-all`); building METIS/ParMETIS needs
+  `cmake`.
 
 ### Four ways to hand off
 
@@ -297,9 +383,12 @@ On a user's machine that has nothing but the `install/` directory:
    (override the URL with `--moab-repo=URL` or branch with `--moab-branch=NAME`).
 2. **Bootstraps autotools**: runs `autoreconf -fi` if `configure` is missing
    (some clones may need this).
-3. **Downloads + builds the three TPLs** (Eigen3, Zoltan, TempestRemap) into
-   `$TPL_PREFIX/<tpl>/`. TPL tarballs are cached in `$BUILD_DIR/tpl-archives/`
-   and re-used across runs.
+3. **Downloads + builds the TPLs it needs** into `$TPL_PREFIX/<tpl>/`: by
+   default the E3SM stack (Eigen3, PnetCDF, Zoltan, TempestRemap), plus any
+   you request with `--download-<tpl>` / `--download-all` (HDF5, NetCDF-C,
+   METIS, ParMETIS), skipping every TPL you supply a root for. TPL tarballs
+   are cached in `$BUILD_DIR/tpl-archives/` (or `--tpl-archives-dir`) and
+   re-used across runs.
 4. **Configures + builds + installs MOAB** into `$PREFIX_PATH`.
 
 The user never has to clone MOAB by hand or know the TPL versions.
@@ -835,7 +924,7 @@ $HOME/install/MOAB/                              PREFIX_PATH
 
 | Flag | Default | Description |
 |---|---|---|
-| `--build-system=BS` | `autotools` | `autotools` or `cmake` |
+| `--build-system=BS` (`--autotools`, `--cmake`) | `autotools` | Build MOAB with autotools or CMake; the TPL stack is the same either way |
 | `--jobs=N` | nprocs | Parallel make jobs |
 | `--shared` | off | Build shared libs |
 | `--no-static` | off | Disable static (implies `--shared`) |
@@ -850,9 +939,8 @@ $HOME/install/MOAB/                              PREFIX_PATH
 | Flag | Description |
 |---|---|
 | `--mpi-root=PATH` | MPI install root. If set, `$MPI_ROOT/bin/mpi*` is preferred, and `--with-mpi=$MPI_ROOT` is passed to MOAB. Ignored (with a warning) under `--serial-build`. |
-| `--pnetcdf-root=PATH` | Required (or via `PNETCDF_PATH`), unless `--serial-build`. Parallel-NetCDF install root. |
-| `--hdf5-root=PATH` | Optional, paired with `--netcdf-root` (or via `HDF5_ROOT`). Must be a parallel HDF5 build in the default mode, or a serial HDF5 build under `--serial-build`. |
-| `--netcdf-root=PATH` | Optional, requires `--hdf5-root` (or via `NETCDF_C_PATH`, with `NETCDF_PATH`/`NETCDF_DIR`/`NETCDF_ROOT`/`NETCDFROOT` as fallback aliases). Must support NetCDF-4 + parallel I/O in the default mode, or NetCDF-4 + serial I/O under `--serial-build`. If neither `--hdf5-root` nor `--netcdf-root` is given, MOAB builds without HDF5/NetCDF-4 and TempestRemap builds library-only. |
+| `--<tpl>-root=PATH` | Pre-installed root for `eigen`, `hdf5`, `netcdf`, `pnetcdf`, `metis`, `parmetis`, `zoltan`, `tempestremap` (or the env vars in [Third-party libraries](#third-party-libraries-tpls)). Without one, E3SM TPLs (eigen3, pnetcdf, zoltan, tempestremap) are built on demand and the rest are off. |
+| `--download-<tpl>` / `--without-<tpl>` / `--with-<tpl>=PATH\|download\|no` | Build on demand / disable / either. `--download-all` and `--without-e3sm-tpls` change the defaults. |
 | `--blaslapack-root=PATH` | BLAS/LAPACK install root for TempestRemap (or via `BLASLAPACK_ROOT`). Tries `PATH`, `PATH/lib`, `PATH/lib64`, `PATH/lib/intel64`, `PATH/lib/intel64_lin` for `libblas.a`/`liblapack.a` (or MKL / Cray-libsci equivalents). Use when the compiler doesn't supply BLAS/LAPACK automatically. Ignored if `--extra-tempestremap` already sets `--with-blas`/`--with-lapack`. |
 | `--cppflags=ARGS` | Extra `CPPFLAGS` appended to TempestRemap's configure (or via `TEMPESTREMAP_CPPFLAGS`), e.g. `-I` paths for a nonstandard BLAS/LAPACK header location. |
 | `--cxxflags=ARGS` | Extra `CXXFLAGS` appended to TempestRemap's configure (or via `TEMPESTREMAP_CXXFLAGS`). |
@@ -899,7 +987,7 @@ $HOME/install/MOAB/                              PREFIX_PATH
 |---|---|---|
 | `--check` | off | Run `make check` (autotools) or `ctest` (CMake) after build |
 | `--skip-mpi-validation` | off | Skip the MPI compile-and-link sanity test (only if you can't compile on the host, e.g. a login node with no compiler license) |
-| `--serial-build` | off | Build without MPI: `PNETCDF_PATH`/`MPI_ROOT` are ignored (with a warning), Zoltan is skipped, and MPI validation is skipped. Eigen3 and TempestRemap still build. `HDF5_ROOT`/`NETCDF_C_PATH`, if given, must be serial builds instead of parallel ones. |
+| `--serial-build` | off | Build without MPI using plain (non-MPI) compilers: `MPI_ROOT` is ignored (with a warning), PnetCDF/ParMETIS/Zoltan are skipped (with a warning if requested), and MPI validation is skipped. HDF5/NetCDF-C, given or built, are serial builds. |
 | `--no-tail` | off | Suppress live tail of TPL build logs |
 | `--dry-run` | off | Print all planned commands and resume state, but do not execute |
 | `-h`, `--help` | — | Show help and exit |
@@ -920,13 +1008,19 @@ flags override them.
 | `MOAB_REPO_URL` | `--moab-repo` | |
 | `MOAB_BRANCH` | `--moab-branch` | |
 | `NO_SOURCE_UPDATE` | `--no-source-update` | `yes`/`no` |
-| `BUILD_SYSTEM` | `--build-system` | `autotools` / `cmake` |
+| `BUILD_SYSTEM` | `--build-system`, `--autotools`, `--cmake` | `autotools` / `cmake` |
 | `JOBS` | `--jobs` | |
 | `MPI_ROOT` | `--mpi-root` | Empty value (e.g. `--mpi-root=$MPI_ROOT` where the var is unset) is detected, warned about, and treated as unset. Ignored (with a warning) under `--serial-build`. |
-| `PNETCDF_PATH` | `--pnetcdf-root` | Required, unless `--serial-build` (then ignored, with a warning, and Zoltan is skipped). |
-| `HDF5_ROOT` | `--hdf5-root` | Optional, paired with netcdf. Must be a parallel build in the default mode, or a serial build under `--serial-build`. |
-| `NETCDF_C_PATH` | `--netcdf-root` | Optional, requires `HDF5_ROOT`. Falls back to `NETCDF_PATH`/`NETCDF_DIR`/`NETCDF_ROOT`/`NETCDFROOT` if unset. Must support NetCDF-4 + parallel I/O in the default mode, or NetCDF-4 + serial I/O under `--serial-build`. |
-| `SERIAL_BUILD` | `--serial-build` | `yes`/`no`, default `no`. Builds without MPI: skips Zoltan and MPI validation, ignores `PNETCDF_PATH`/`MPI_ROOT`, and requires HDF5/NetCDF-C (if given) to be serial builds. |
+| `EIGEN_{PATH,DIR,ROOT}`, `EIGEN3_{PATH,DIR,ROOT}` | `--eigen-root` | Path, `download`, or `no`. `*_PATH` > `*_DIR` > `*_ROOT` for every TPL. |
+| `HDF5_{PATH,DIR,ROOT}` | `--hdf5-root` | Path, `download`, or `no`. A path must be a parallel build (serial under `--serial-build`). |
+| `NETCDF_{PATH,DIR,ROOT}`, `NETCDF_C_{PATH,DIR,ROOT}`, `NETCDFROOT` | `--netcdf-root` | Path, `download`, or `no`. A path needs an HDF5 root too (given or derivable from its `nc-config`) and must support NetCDF-4 + parallel I/O (serial under `--serial-build`). |
+| `PNETCDF_{PATH,DIR,ROOT}` | `--pnetcdf-root` | Path, `download`, or `no`. Ignored under `--serial-build`. |
+| `METIS_*`, `PARMETIS_*`, `ZOLTAN_*`, `TEMPESTREMAP_*` (`_PATH`, `_DIR`, `_ROOT`) | `--<tpl>-root` | Path, `download`, or `no`. ParMETIS/Zoltan are ignored under `--serial-build`. |
+| `DOWNLOAD_ALL` | `--download-all` | `yes`/`no` |
+| `WITH_E3SM_TPLS` | `--without-e3sm-tpls` | `yes`/`no`, default `yes` |
+| `TPL_ARCHIVES_DIR` | `--tpl-archives-dir` | |
+| `EXTRA_{HDF5,NETCDF,PNETCDF,METIS,PARMETIS}_ARGS` | `--extra-<tpl>` | |
+| `SERIAL_BUILD` | `--serial-build` | `yes`/`no`, default `no`. |
 | `BLASLAPACK_ROOT` | `--blaslapack-root` | Optional. BLAS/LAPACK root for TempestRemap. |
 | `TEMPESTREMAP_CPPFLAGS` | `--cppflags` | Optional. Extra CPPFLAGS for TempestRemap's configure. |
 | `TEMPESTREMAP_CXXFLAGS` | `--cxxflags` | Optional. Extra CXXFLAGS for TempestRemap's configure. |
