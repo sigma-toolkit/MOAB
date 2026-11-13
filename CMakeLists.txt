@@ -692,10 +692,21 @@ list (REVERSE MOAB_LIBRARIES)
 list (REMOVE_DUPLICATES MOAB_LIBRARIES)
 list (REVERSE MOAB_LIBRARIES)
 
-set(tmp_incs ${MOAB_INCLUDES})
-string(REPLACE ";" " " tmp_incs "${MOAB_INCLUDES}")
+# MOAB_INCLUDES collects bare directories; RESOLVE_INCLUDES parses "-I<dir>"
+# tokens, so hand it a compile line (it used to get bare paths and always
+# returned an empty list).
+set(tmp_incs "")
+foreach(_moab_inc IN LISTS MOAB_INCLUDES)
+  if(_moab_inc MATCHES "^-I")
+    string(APPEND tmp_incs " ${_moab_inc}")
+  elseif(NOT _moab_inc STREQUAL "")
+    string(APPEND tmp_incs " -I${_moab_inc}")
+  endif()
+endforeach()
 RESOLVE_INCLUDES(MOAB_INCLUDES "${tmp_incs}")
-list (REMOVE_DUPLICATES MOAB_INCLUDES)
+if(MOAB_INCLUDES)
+  list (REMOVE_DUPLICATES MOAB_INCLUDES)
+endif()
 
 # Strip our custom flags
 string(STRIP "${CMAKE_EXE_LINKER_FLAGS} " CMAKE_EXE_LINKER_FLAGS)
@@ -953,10 +964,73 @@ endif(CLANG_TIDY_EXE)
 #  OUTPUT_FILE MOABConfig.cmake2.h.in
 #  OUTPUT_STRIP_TRAILING_WHITESPACE
 #  )
+################################################################################
+# What downstream consumers need, shared by moab.make, MOAB.pc and
+# MOABConfig.cmake so that a CMake-built MOAB is consumed exactly like an
+# autotools-built one: MOAB's own include/library dirs plus every TPL include
+# dir, compile definition and library MOAB was built with. Lists for
+# MOABConfig.cmake; space-separated flags for moab.make and MOAB.pc (CMake
+# lists pasted into those files would be ';'-separated).
+################################################################################
+set(MOAB_TPL_INCLUDE_DIRS "")
+foreach(_moab_dir IN LISTS MOAB_INCLUDES)
+  if(_moab_dir AND IS_DIRECTORY "${_moab_dir}")
+    list(APPEND MOAB_TPL_INCLUDE_DIRS "${_moab_dir}")
+  endif()
+endforeach()
+if(MOAB_TPL_INCLUDE_DIRS)
+  list(REMOVE_DUPLICATES MOAB_TPL_INCLUDE_DIRS)
+endif()
+set(MOAB_TPL_DEFINITIONS "")
+if(MOAB_HAVE_TEMPESTREMAP)
+  # TempestRemap's installed headers only expose their NetCDF API when
+  # consumers define this (same as MOAB itself is compiled with).
+  list(APPEND MOAB_TPL_DEFINITIONS HAVE_TEMPEST_CONFIG_H)
+endif()
+set(MOAB_TPL_LINK_LIBRARIES "")
+foreach(_moab_lib IN LISTS MOAB_LIBRARIES)
+  if(_moab_lib STREQUAL "" OR _moab_lib MATCHES "::" OR _moab_lib MATCHES "^\\$<")
+    continue() # imported targets / generator expressions mean nothing to make
+  elseif(_moab_lib MATCHES "^[-/]" OR _moab_lib MATCHES "^[A-Za-z]:")
+    list(APPEND MOAB_TPL_LINK_LIBRARIES "${_moab_lib}")
+  else()
+    list(APPEND MOAB_TPL_LINK_LIBRARIES "-l${_moab_lib}")  # bare library name
+  endif()
+endforeach()
+set(MOAB_TPL_INCLUDE_FLAGS "")
+foreach(_moab_dir IN LISTS MOAB_TPL_INCLUDE_DIRS)
+  string(APPEND MOAB_TPL_INCLUDE_FLAGS " -I${_moab_dir}")
+endforeach()
+foreach(_moab_def IN LISTS MOAB_TPL_DEFINITIONS)
+  string(APPEND MOAB_TPL_INCLUDE_FLAGS " -D${_moab_def}")
+endforeach()
+string(STRIP "${MOAB_TPL_INCLUDE_FLAGS}" MOAB_TPL_INCLUDE_FLAGS)
+list(JOIN MOAB_TPL_LINK_LIBRARIES " " MOAB_TPL_LINK_FLAGS)
+# Feature flags in moab.make read yes/no, as in the autotools moab.make.
+foreach(_moab_feat MPI HDF5 NETCDF PNETCDF TEMPESTREMAP METIS PARMETIS ZOLTAN)
+  if(MOAB_HAVE_${_moab_feat})
+    set(MOAB_MAKE_${_moab_feat}_ENABLED yes)
+  else()
+    set(MOAB_MAKE_${_moab_feat}_ENABLED no)
+  endif()
+endforeach()
+if(ENABLE_FORTRAN)
+  set(MOAB_MAKE_FORTRAN_ENABLED yes)
+else()
+  set(MOAB_MAKE_FORTRAN_ENABLED no)
+endif()
+
 CONFIGURE_FILE(config/MOABConfig.cmake.h.in "${PROJECT_BINARY_DIR}/src/moab/MOABConfig.h" @ONLY)
 CONFIGURE_FILE(config/MOABConfig.cmake.cmake "${PROJECT_BINARY_DIR}/MOABConfig.cmake" @ONLY)
 CONFIGURE_FILE(config/MOABConfigVersion.cmake.cmake "${PROJECT_BINARY_DIR}/MOABConfigVersion.cmake" @ONLY)
+# moab.make twice: one for using MOAB from this build tree, one with the
+# install locations for the installed copy.
+set(MOAB_MAKE_LIBDIR "${PROJECT_BINARY_DIR}/lib")
+set(MOAB_MAKE_INCLUDES "-I${PROJECT_SOURCE_DIR}/src -I${PROJECT_BINARY_DIR}/src -I${PROJECT_SOURCE_DIR}/src/oldinc -I${PROJECT_SOURCE_DIR}/src/verdict -I${PROJECT_SOURCE_DIR}/src/parallel -I${PROJECT_BINARY_DIR}/src/parallel -I${PROJECT_SOURCE_DIR}/src/LocalDiscretization -I${PROJECT_SOURCE_DIR}/src/RefineMesh")
 CONFIGURE_FILE(moab.make.cmake "${PROJECT_BINARY_DIR}/lib/moab.make" @ONLY)
+set(MOAB_MAKE_LIBDIR "${CMAKE_INSTALL_FULL_LIBDIR}")
+set(MOAB_MAKE_INCLUDES "-I${CMAKE_INSTALL_FULL_INCLUDEDIR}")
+CONFIGURE_FILE(moab.make.cmake "${PROJECT_BINARY_DIR}/install-files/moab.make" @ONLY)
 CONFIGURE_FILE(config/MOAB.pc.cmake.in "${PROJECT_BINARY_DIR}/MOAB.pc" @ONLY)
 
 # Install the CMake configuration files
@@ -966,17 +1040,11 @@ set(MOABPKGCONFIG_LOCATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 
 # Skip installing the make and pkgconfig files if SKBUILD is set
 if(NOT SKBUILD)
-  install(FILES "${PROJECT_BINARY_DIR}/lib/moab.make"
+  install(FILES "${PROJECT_BINARY_DIR}/install-files/moab.make"
     DESTINATION ${MOABMakeLocation}
     )
   install(FILES ${PROJECT_BINARY_DIR}/MOAB.pc
     DESTINATION ${MOABPKGCONFIG_LOCATION}
-    )
-  install(CODE
-    "file(APPEND  ${CMAKE_INSTALL_LIBDIR}/moab.make MOAB_LIBDIR=${CMAKE_INSTALL_FULL_LIBDIR}\\n )"
-    )
-  install(CODE
-    "file(APPEND  ${CMAKE_INSTALL_LIBDIR}/moab.make MOAB_INCLUDES=-I${CMAKE_INSTALL_FULL_INCLUDEDIR}\\n )"
     )
 else()
   set(MOABConfigLocation ${SKBUILD_DATA_DIR}/${MOABConfigLocation})

@@ -1,52 +1,41 @@
-# The values below are for a copy of MOAB used directly
-# from its build directory. These values will be overridden below
-# for installed copies of MOAB.
+# Makefile fragment describing how to compile and link against MOAB:
+#   include /path/to/moab.make
+#   app: app.cpp
+#   	$(MOAB_CXX) $(MOAB_CXXFLAGS) $(MOAB_CPPFLAGS) $(MOAB_INCLUDES) -o $@ $< $(MOAB_LIBS_LINK)
 
-# Feature list
-MOAB_MPI_ENABLED = @MOAB_HAVE_MPI@
-MOAB_FORTRAN_ENABLED = @ENABLE_FORTRAN@
-MOAB_HDF5_ENABLED = @MOAB_HAVE_HDF5@
-MOAB_NETCDF_ENABLED = @MOAB_HAVE_NETCDF@
-MOAB_PNETCDF_ENABLED = @MOAB_HAVE_PNETCDF@
-MOAB_TEMPESTREMAP_ENABLED = @MOAB_HAVE_TEMPESTREMAP@
-MOAB_METIS_ENABLED = @MOAB_HAVE_METIS@
-MOAB_PARMETIS_ENABLED = @MOAB_HAVE_PARMETIS@
-MOAB_ZOLTAN_ENABLED = @MOAB_HAVE_ZOLTAN@
+# Feature list (yes/no, as in the autotools-generated moab.make)
+MOAB_MPI_ENABLED = @MOAB_MAKE_MPI_ENABLED@
+MOAB_FORTRAN_ENABLED = @MOAB_MAKE_FORTRAN_ENABLED@
+MOAB_HDF5_ENABLED = @MOAB_MAKE_HDF5_ENABLED@
+MOAB_NETCDF_ENABLED = @MOAB_MAKE_NETCDF_ENABLED@
+MOAB_PNETCDF_ENABLED = @MOAB_MAKE_PNETCDF_ENABLED@
+MOAB_TEMPESTREMAP_ENABLED = @MOAB_MAKE_TEMPESTREMAP_ENABLED@
+MOAB_METIS_ENABLED = @MOAB_MAKE_METIS_ENABLED@
+MOAB_PARMETIS_ENABLED = @MOAB_MAKE_PARMETIS_ENABLED@
+MOAB_ZOLTAN_ENABLED = @MOAB_MAKE_ZOLTAN_ENABLED@
 
-# Library and Include paths
-MOAB_LIBDIR = @abs_builddir@/lib
-MOAB_INCLUDES = -I@abs_srcdir@/src \
-                -I@abs_builddir@/src \
-                -I@abs_srcdir@/src/oldinc \
-                -I@abs_srcdir@/src/verdict \
-                -I@abs_srcdir@/src/parallel \
-                -I@abs_builddir@/src/parallel \
-                -I@abs_srcdir@/src/LocalDiscretization \
-                -I@abs_srcdir@/src/RefineMesh
+# Library and include paths. This file is generated twice: the copy in the
+# build tree points at the build/source trees, the installed copy at the
+# install prefix.
+MOAB_LIBDIR = @MOAB_MAKE_LIBDIR@
+# Include dirs and compile definitions of the TPLs MOAB was built with; their
+# headers are reached through MOAB's own public headers.
+MOAB_TPL_INCLUDES = @MOAB_TPL_INCLUDE_FLAGS@
+MOAB_INCLUDES = @MOAB_MAKE_INCLUDES@ $(MOAB_TPL_INCLUDES)
 
-MOAB_INCLUDES += -I@ZOLTAN_INCLUDES@ -I@NETCDF_INCLUDES@ -I@PNETCDF_INCLUDES@ -I@HDF5_INCLUDES@
-
-MOAB_CPPFLAGS = @CPPFLAGS@ 
-MOAB_CXXFLAGS = @CXXFLAGS@ 
-MOAB_CFLAGS = @CFLAGS@ 
+MOAB_CPPFLAGS = @CPPFLAGS@
+MOAB_CXXFLAGS = @CXXFLAGS@
+MOAB_CFLAGS = @CFLAGS@
 MOAB_FFLAGS = @FFLAGS@
-MOAB_FCFLAGS = @FCFLAGS@
+MOAB_FCFLAGS = @FFLAGS@
 MOAB_LDFLAGS = @EXPORT_LDFLAGS@ @CXX_LDFLAGS@ @LDFLAGS@
 
-# missing support for DAMSEL, CCMIO
-# PROBABLY FORMATTED INCORRECTLY
-MOAB_EXT_LIBS = @NETCDF_LIBRARIES@ @PNETCDF_LIBRARIES@ @CGNS_LIBRARIESS@ @HDF5_LIBRARIES@ \
-                @TEMPESTREMAP_LIBRARIES@ @ZOLTAN_LIBRARIES@ @PARMETIS_LIBRARIES@ \
-                @METIS_LIBRARIES@ @HYPRE_LIBRARIES@ @LAPACK_LIBRARIES@ @BLAS_LIBRARIES@ @LIBS@ 
-MOAB_LIBS_LINK = ${MOAB_LDFLAGS} -L${MOAB_LIBDIR} -lMOAB $(MOAB_EXT_LIBS) 
+# Libraries MOAB depends on (absolute paths and -l flags)
+MOAB_EXT_LIBS = @MOAB_TPL_LINK_FLAGS@
+MOAB_LIBS_LINK = ${MOAB_LDFLAGS} -L${MOAB_LIBDIR} -lMOAB $(MOAB_EXT_LIBS)
 DAGMC_LIBS_LINK = ${MOAB_LDFLAGS} -L${MOAB_LIBDIR} @DAGMC_LIBS@ -lMOAB $(MOAB_EXT_LIBS)
 
 MOAB_CXX = @CXX@
 MOAB_CC  = @CC@
 MOAB_FC  = @FC@
 MOAB_F77  = @F77@
-
-# Override MOAB_LIBDIR and MOAB_INCLUDES from above with the correct
-# values for the installed MOAB.
-
-# NEED TO ADD SOMETHING TO MODIFY THIS FILE AT INSTALL TIME (OR FIX ISSUE #30)
