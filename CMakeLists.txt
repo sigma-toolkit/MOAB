@@ -1066,6 +1066,11 @@ CONFIGURE_FILE(config/MOABConfig.cmake.cmake "${PROJECT_BINARY_DIR}/MOABConfig.c
 CONFIGURE_FILE(config/MOABConfigVersion.cmake.cmake "${PROJECT_BINARY_DIR}/MOABConfigVersion.cmake" @ONLY)
 # moab.make twice: one for using MOAB from this build tree, one with the
 # install locations for the installed copy.
+if(BUILD_SHARED_LIBS AND NOT WIN32)
+  set(MOAB_MAKE_RPATH "-Wl,-rpath,$(MOAB_LIBDIR)")   # a make reference, resolved by make
+else()
+  set(MOAB_MAKE_RPATH "")
+endif()
 set(MOAB_MAKE_LIBDIR "${PROJECT_BINARY_DIR}/lib")
 set(MOAB_MAKE_INCLUDES "-I${PROJECT_SOURCE_DIR}/src -I${PROJECT_BINARY_DIR}/src -I${PROJECT_SOURCE_DIR}/src/oldinc -I${PROJECT_SOURCE_DIR}/src/verdict -I${PROJECT_SOURCE_DIR}/src/parallel -I${PROJECT_BINARY_DIR}/src/parallel -I${PROJECT_SOURCE_DIR}/src/LocalDiscretization -I${PROJECT_SOURCE_DIR}/src/RefineMesh")
 CONFIGURE_FILE(moab.make.cmake "${PROJECT_BINARY_DIR}/lib/moab.make" @ONLY)
