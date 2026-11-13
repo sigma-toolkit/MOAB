@@ -266,7 +266,19 @@ run_config() {
     desc="$(cfg_field "$c" 2)"; args="$(cfg_field "$c" 3)"; expect="$(cfg_field "$c" 4)"
     [[ -n "$desc" ]] || { log "unknown config $c"; printf '%s\tUNKNOWN\t0\t\n' "$c" >> "$RESULTS"; return 1; }
     local cdir="$WORKDIR/$c"
-    rm -rf "$cdir"; mkdir -p "$cdir"
+    # Resumable across interruptions (container restarts): a config with a
+    # recorded result is skipped (RERUN=yes forces it); an interrupted one is
+    # re-run in place, so install-moab.sh resumes its finished TPLs instead
+    # of starting over. Results are still only recorded for complete runs.
+    if [[ "${RERUN:-no}" != "yes" ]] && awk -F'\t' -v c="$c" '$1==c {f=1} END {exit !f}' "$RESULTS"; then
+        log "=== $c: already has a result in $RESULTS (RERUN=yes to repeat)"; return 0
+    fi
+    if [[ "${RERUN:-no}" == "yes" || ! -d "$cdir" || "$args" == *@RESUME:* ]]; then
+        rm -rf "$cdir"
+    else
+        log "=== $c: resuming interrupted run in $cdir"
+    fi
+    mkdir -p "$cdir"
     local logf="$cdir/install.log" prefix="$cdir/prefix"
     local -a envs=() extra=()
     local mpiexec="mpiexec" src_args=( "--src-dir=$SRC_DIR" "--build-dir=$cdir/build" )
