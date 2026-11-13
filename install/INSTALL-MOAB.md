@@ -158,6 +158,9 @@ script-managed, so it keeps being rebuilt when its configuration changes.
 **Dependencies are resolved automatically:**
 
 - `tempestremap` needs `eigen3`: Eigen3 is built if not given; disabling it explicitly is an error.
+- with `--build-system=cmake`, `pnetcdf` needs `netcdf` (MOAB's CMake build
+  only compiles its NetCDF reader layer when NetCDF-C is enabled); NetCDF-C is
+  built with a warning unless it was disabled explicitly, which is an error.
 - `netcdf` needs `hdf5`: building NetCDF also builds HDF5 unless an HDF5 root
   is given; a pre-installed NetCDF needs `HDF5_ROOT`, or one derivable from its
   `nc-config`.
