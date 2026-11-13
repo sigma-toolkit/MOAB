@@ -154,11 +154,17 @@ PARMETIS_VERSION="4.0.3"
 #   build -- download + build it under $TPL_PREFIX/<tpl> ("on demand")
 #   off   -- MOAB is configured without it
 ALL_TPLS="eigen3 hdf5 pnetcdf netcdf metis parmetis zoltan tempestremap"
-# The "E3SM TPL" stack: enabled by default (built on demand unless a root is
-# supplied). --without-e3sm-tpls turns the default for these to "off".
-# pnetcdf and zoltan are MPI-only and are always off under --serial-build.
+# TPLs built on demand when nothing else is said about them depend on the
+# profile: a standalone build gets HDF5 (MOAB's native I/O), METIS and Eigen3;
+# --profile=e3sm gets the E3SM stack (Eigen3, PnetCDF, Zoltan, TempestRemap;
+# HDF5/NetCDF normally come from the machine's modules there). Everything
+# else is opt-in. --with-e3sm-tpls / --without-e3sm-tpls add / remove the
+# E3SM stack from those defaults; --without-default-tpls builds none.
+# pnetcdf, parmetis and zoltan are MPI-only (always off under --serial-build).
+STANDALONE_DEFAULT_TPLS="eigen3 hdf5 metis"
 E3SM_TPLS="eigen3 pnetcdf zoltan tempestremap"
-WITH_E3SM_TPLS="${WITH_E3SM_TPLS:-yes}"
+WITH_E3SM_TPLS="${WITH_E3SM_TPLS:-}"          # yes | no | "" (profile decides)
+WITH_DEFAULT_TPLS="${WITH_DEFAULT_TPLS:-yes}"
 DOWNLOAD_ALL="${DOWNLOAD_ALL:-no}"
 # Shared download cache (pre-seed it to build offline; safe to share between
 # concurrent invocations). Defaults to $BUILD_DIR/tpl-archives.
@@ -531,16 +537,19 @@ MOAB build system (both drive the same TPL stack):
   --build-system=autotools|cmake, or --autotools / --cmake   [default: autotools]
 
 Third-party libraries:
-  TPL           env var stem(s)      default
-  ------------  -------------------  ------------------------------------
-  eigen3        EIGEN, EIGEN3        build  (E3SM TPL)
-  hdf5          HDF5                 off
-  netcdf        NETCDF, NETCDF_C     off
-  pnetcdf       PNETCDF              build  (E3SM TPL; MPI only)
-  metis         METIS                off
-  parmetis      PARMETIS             off    (MPI only)
-  zoltan        ZOLTAN               build  (E3SM TPL; MPI only)
-  tempestremap  TEMPESTREMAP         build  (E3SM TPL)
+  TPL           env var stem(s)      built by default with profile
+                                     standalone       e3sm
+  ------------  -------------------  ---------------  ---------------
+  eigen3        EIGEN, EIGEN3        yes              yes
+  hdf5          HDF5                 yes              no (from modules)
+  netcdf        NETCDF, NETCDF_C     no               no (from modules)
+  pnetcdf       PNETCDF              no               yes  (MPI only)
+  metis         METIS                yes              no
+  parmetis      PARMETIS             no               no   (MPI only)
+  zoltan        ZOLTAN               no               yes  (MPI only)
+  tempestremap  TEMPESTREMAP         no               yes
+  "yes" means: built on demand unless a root is given or it is disabled;
+  "no" means: left out unless a root is given or it is requested.
   Each stem is read as <STEM>_PATH, <STEM>_DIR, <STEM>_ROOT: *_PATH overrides
   *_DIR overrides *_ROOT (e.g. HDF5_PATH > HDF5_DIR > HDF5_ROOT; NETCDFROOT
   is also accepted, last). A *_DIR pointing at a CMake config dir such as
@@ -556,8 +565,11 @@ Third-party libraries:
     --download-all            build every TPL that has no root given and is
                               not disabled (MPI-only TPLs are skipped under
                               --serial-build)
-    --without-e3sm-tpls       default eigen3/pnetcdf/zoltan/tempestremap to off
-                              (explicit roots/--download-* still honored)
+    --with-e3sm-tpls          also build the E3SM stack (eigen3, pnetcdf,
+                              zoltan, tempestremap) by default (standalone)
+    --without-e3sm-tpls       don't build the E3SM stack by default
+    --without-default-tpls    build no TPL by default (bare MOAB, plus any
+                              roots / --download-* given explicitly)
   Precedence: command-line flag > your environment > --profile=e3sm values
   > default. A root that equals the script's own \$TPL_PREFIX/<tpl> stays
   script-managed (rebuilt when its configuration changes).
@@ -609,7 +621,7 @@ Common options:
   --autotools, --cmake  Shortcuts for --build-system=autotools|cmake
   --mpi-root=PATH       MPI root
   --<tpl>-root=PATH, --with-<tpl>=..., --download-<tpl>, --without-<tpl>,
-  --download-all, --without-e3sm-tpls
+  --download-all, --with-e3sm-tpls, --without-e3sm-tpls, --without-default-tpls
                         TPL selection (see "Third-party libraries" above)
   --tpl-archives-dir=PATH
                         Download cache for TPL tarballs [\$BUILD_DIR/tpl-archives].
@@ -788,6 +800,9 @@ while [[ $# -gt 0 ]]; do
         --hdf5-root=*|--netcdf-root=*|--pnetcdf-root=*|--eigen-root=*|--eigen3-root=*|--zoltan-root=*|--tempestremap-root=*|--metis-root=*|--parmetis-root=*)
             _t="${1%%-root=*}"; _t="${_t#--}"
             _set_tpl_request "$_t" "${1#*=}" "$1" ;;
+        # (before the generic --with-<tpl> / --without-<tpl> patterns)
+        --with-e3sm-tpls)  WITH_E3SM_TPLS=yes ;;
+        --without-default-tpls|--no-default-tpls) WITH_DEFAULT_TPLS=no ;;
         --with-*=*)
             _t="${1%%=*}"; _t="${_t#--with-}"
             _set_tpl_request "$_t" "${1#*=}" "$1" ;;
@@ -1082,16 +1097,15 @@ apply_machine_defaults
 #-----------------------------------------------------------------------------
 # Profile resolution + E3SM environment loading
 #-----------------------------------------------------------------------------
-# --profile=e3sm        (default) Source modules + env vars from
+# --profile=standalone  (default) Trust whatever environment the user already
+#                       has loaded. No CIME interaction; suitable for MOAB
+#                       downstream users who don't have an E3SM checkout.
+# --profile=e3sm        Source modules + env vars from
 #                       $E3SM_ROOT/cime_config/machines/config_machines.xml
 #                       for the resolved machine + compiler. Requires that
 #                       --e3sm-root or $E3SM_ROOT be set, and that
 #                       MACHINE_META_E3SM_NAME is non-empty for the chosen
 #                       machine entry.
-# --profile=standalone  Trust whatever environment the user already has
-#                       loaded. No CIME interaction. Same behavior as Push 1
-#                       and prior, suitable for MOAB downstream users who
-#                       don't have an E3SM checkout.
 case "$PROFILE" in
     e3sm|standalone) ;;
     *) die "--profile must be one of: e3sm, standalone (got: $PROFILE)" 1 ;;
@@ -1832,6 +1846,32 @@ _tpl_is_explicit() {
     return 1
 }
 
+# The TPLs built on demand by default for this profile and these flags.
+default_tpl_set() {
+    [[ "$WITH_DEFAULT_TPLS" == "yes" ]] || return 0
+    local base t out=""
+    if [[ "$PROFILE" == "e3sm" ]]; then base="$E3SM_TPLS"; else base="$STANDALONE_DEFAULT_TPLS"; fi
+    for t in $ALL_TPLS; do
+        local in_base=no in_e3sm=no
+        [[ " $base " == *" $t "* ]] && in_base=yes
+        [[ " $E3SM_TPLS " == *" $t "* ]] && in_e3sm=yes
+        case "$WITH_E3SM_TPLS" in
+            yes) [[ $in_base == yes || $in_e3sm == yes ]] && out="$out $t" ;;
+            no)  [[ $in_base == yes && $in_e3sm == no ]] && out="$out $t" ;;
+            *)   [[ $in_base == yes ]] && out="$out $t" ;;
+        esac
+    done
+    printf '%s' "${out# }"
+}
+default_tpl_label() {
+    if [[ "$WITH_E3SM_TPLS" == "yes" && " $E3SM_TPLS " == *" $1 "* && "$PROFILE" != "e3sm" \
+          && " $STANDALONE_DEFAULT_TPLS " != *" $1 "* ]]; then
+        printf 'default (--with-e3sm-tpls)'
+    else
+        printf 'default (%s profile)' "$PROFILE"
+    fi
+}
+
 resolve_all_tpls() {
     local t req src managed real_req real_managed
     for t in $ALL_TPLS; do
@@ -1854,8 +1894,8 @@ resolve_all_tpls() {
         if [[ -z "$req" ]]; then
             if [[ "$DOWNLOAD_ALL" == "yes" ]]; then
                 req=download; src="--download-all"
-            elif [[ "$WITH_E3SM_TPLS" == "yes" && " $E3SM_TPLS " == *" $t "* ]]; then
-                req=download; src="default (E3SM TPL)"
+            elif [[ " $(default_tpl_set) " == *" $t "* ]]; then
+                req=download; src="$(default_tpl_label "$t")"
             else
                 req=no; src="default"
             fi
@@ -1927,9 +1967,13 @@ resolve_all_tpls() {
         warn "MOAB's CMake build needs NetCDF-C alongside PnetCDF; building NetCDF-C $NETCDF_VERSION too (pass --netcdf-root=PATH to use an existing one, or --without-pnetcdf to skip both)"
         _set_tpl netcdf build "$(tpl_install_dir netcdf)" "required by PnetCDF (CMake build)"
     fi
-    # NetCDF-4 needs HDF5.
-    if tpl_on netcdf && ! tpl_on hdf5; then
-        _tpl_is_explicit hdf5 \
+    # NetCDF-4 needs HDF5 -- the HDF5 it was built with. An HDF5 that is only
+    # on by default (or --download-all) yields to a user-supplied NetCDF:
+    # building a second HDF5 next to the one that NetCDF links would mix them.
+    local h5_soft=no
+    [[ "$(tpl_mode hdf5)" == "build" ]] && ! _tpl_is_explicit hdf5 && h5_soft=yes
+    if tpl_on netcdf && { ! tpl_on hdf5 || [[ "$(tpl_mode netcdf)" == "path" && "$h5_soft" == "yes" ]]; }; then
+        [[ "$(tpl_mode hdf5)" == "off" ]] && _tpl_is_explicit hdf5 \
             && die "NetCDF-C is enabled ($(tpl_src netcdf)) but HDF5 was disabled ($(tpl_src hdf5)); NetCDF-4 requires HDF5" 2
         if [[ "$(tpl_mode netcdf)" == "build" ]]; then
             _set_tpl hdf5 build "$(tpl_install_dir hdf5)" "required by NetCDF-C build"
@@ -1957,9 +2001,14 @@ resolve_all_tpls() {
                 off|build) _set_tpl metis bundled "$(tpl_root parmetis)" "bundled with ParMETIS build" ;;
                 path) warn "ParMETIS is built from source with its bundled METIS, but METIS root $(tpl_root metis) was also given; MOAB will see both (keep them the same version and IDXTYPEWIDTH)" ;;
             esac
-        elif [[ "$(tpl_mode metis)" == "off" ]]; then
+        elif [[ "$(tpl_mode metis)" == "off" ]] \
+             || { [[ "$(tpl_mode metis)" == "build" ]] && ! _tpl_is_explicit metis; }; then
+            # a pre-installed ParMETIS: prefer the METIS it ships with over a
+            # METIS that is only built by default
             if tpl_root_looks_valid metis "$(tpl_root parmetis)"; then
                 _set_tpl metis path "$(tpl_root parmetis)" "found in ParMETIS root"
+            elif [[ "$(tpl_mode metis)" == "build" ]]; then
+                warn "ParMETIS root $(tpl_root parmetis) has no include/metis.h; using the METIS $METIS_VERSION built by default (pass --metis-root=PATH to use the METIS your ParMETIS was built with)"
             else
                 _set_tpl metis build "$(tpl_install_dir metis)" "required by ParMETIS"
                 warn "ParMETIS root $(tpl_root parmetis) has no include/metis.h; building METIS $METIS_VERSION (pass --metis-root=PATH to use the METIS your ParMETIS was built with)"
@@ -2720,7 +2769,7 @@ eigen3_configure() {
     command -v cmake >/dev/null 2>&1 || return 0
     cmake -S "$(tpl_src_dir eigen3)" -B "$(tpl_build_dir eigen3)" \
         -DCMAKE_INSTALL_PREFIX="$(tpl_install_dir eigen3)" \
-        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON \
         -DBUILD_TESTING=OFF -DEIGEN_BUILD_DOC=OFF -DEIGEN_BUILD_PKGCONFIG=ON
 }
 eigen3_build() { :; }   # header-only
@@ -2866,6 +2915,7 @@ _metis_family_cmake_args() {
         "-DCMAKE_C_COMPILER=$CC_BIN" \
         "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" \
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" \
+        "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON" \
         "-DSHARED=$shared"
     [[ -n "$TPL_EXTRA_CFLAGS" ]] && printf '%s\n' "-DCMAKE_C_FLAGS=$TPL_EXTRA_CFLAGS"
     return 0
@@ -3128,7 +3178,7 @@ tpl_extra_args() {
 # made by an older install-moab.sh get rebuilt.
 tpl_recipe_rev() {
     case "$1" in
-        eigen3) printf '2' ;;        # CMake install (Eigen3Config.cmake)
+        eigen3) printf '3' ;;        # CMake install (Eigen3Config.cmake), no package registry
         zoltan) printf '2' ;;        # -fPIC
         tempestremap) printf '2' ;;  # -L/rpath for NetCDF/HDF5
         hdf5) printf '2' ;;          # --with-szlib=no
@@ -3706,7 +3756,7 @@ else
     log "Build mode      : parallel"
     log "MPI_ROOT        : ${MPI_ROOT:-(unset; using PATH-based MPI wrappers)}"
 fi
-log "E3SM TPL set    : $WITH_E3SM_TPLS${DOWNLOAD_ALL:+ (download-all: $DOWNLOAD_ALL)}"
+log "Default TPLs    : $(default_tpl_set) ($PROFILE profile)${DOWNLOAD_ALL:+; --download-all: $DOWNLOAD_ALL}"
 for _t in $ALL_TPLS; do
     case "$(tpl_mode "$_t")" in
         off)     log "$(printf '%-16s' "$(tpl_display_name "$_t")"): off [$(tpl_src "$_t")]" ;;
@@ -3800,7 +3850,8 @@ if [[ "$PRINT_PLAN" == "yes" ]]; then
     _pl src_managed "$([[ "${_USER_SET_MOAB_SRC:-no}" == "yes" ]] && echo no || echo yes)"
     _pl moab_repo "$MOAB_REPO_URL"; _pl moab_branch "$MOAB_BRANCH"
     _pl tpl_mirror "$TPL_MIRROR"
-    _pl with_e3sm_tpls "$WITH_E3SM_TPLS"; _pl download_all "$DOWNLOAD_ALL"
+    _pl with_e3sm_tpls "${WITH_E3SM_TPLS:-profile}"; _pl download_all "$DOWNLOAD_ALL"
+    _pl default_tpls "$(default_tpl_set)"
     for _t in $ALL_TPLS; do
         _u=""
         [[ "$(tpl_mode "$_t")" == "build" ]] && { _u="$(tpl_git_repo "$_t")"; [[ -n "$_u" ]] || _u="$(tpl_url "$_t")"; }

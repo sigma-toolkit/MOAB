@@ -3,7 +3,8 @@
 
 Drives `install-moab.sh --print` over many combinations of per-TPL requests
 (pre-installed root via flag or env var, --download-*, --without-*, default),
-serial/parallel, autotools/cmake, --without-e3sm-tpls and --download-all, and
+serial/parallel, autotools/cmake, the default-TPL flags (--with-e3sm-tpls,
+--without-e3sm-tpls, --without-default-tpls) and --download-all, and
 checks the emitted MOAB configure/cmake command against an independent model
 of the resolution rules. Pre-installed roots are small fake install trees
 (headers, libhdf5.settings, an nc-config stub) so nothing is compiled.
@@ -30,6 +31,13 @@ DEFAULT_SCRIPT = os.path.join(os.path.dirname(HERE), "install-moab.sh")
 
 TPLS = ["eigen3", "hdf5", "pnetcdf", "netcdf", "metis", "parmetis", "zoltan", "tempestremap"]
 E3SM_TPLS = {"eigen3", "pnetcdf", "zoltan", "tempestremap"}
+STANDALONE_DEFAULTS = {"eigen3", "hdf5", "metis"}     # default (standalone) profile
+DEFAULT_MODES = {  # mode -> (flag, default set under the standalone profile)
+    "profile": (None, STANDALONE_DEFAULTS),
+    "with_e3sm": ("--with-e3sm-tpls", STANDALONE_DEFAULTS | E3SM_TPLS),
+    "without_e3sm": ("--without-e3sm-tpls", STANDALONE_DEFAULTS - E3SM_TPLS),
+    "none": ("--without-default-tpls", set()),
+}
 NEEDS_MPI = {"pnetcdf", "parmetis", "zoltan"}
 ENV_NAME = {  # canonical env var per TPL (aliases are tested separately)
     "eigen3": "EIGEN_ROOT", "hdf5": "HDF5_ROOT", "netcdf": "NETCDF_ROOT",
@@ -142,7 +150,7 @@ def model(case, fakes, tpl_prefix):
         if req is None:
             if case["download_all"]:
                 req = ("download",)
-            elif case["e3sm_tpls"] and t in E3SM_TPLS:
+            elif t in DEFAULT_MODES[case["defaults"]][1]:
                 req = ("download",)
             else:
                 req = ("no",)
@@ -162,8 +170,9 @@ def model(case, fakes, tpl_prefix):
         if explicit["netcdf"]:
             return None, "needs NetCDF-C when PnetCDF is enabled"
         res["netcdf"] = ("build", os.path.join(tpl_prefix, "netcdf"))
-    if res["netcdf"][0] != "off" and res["hdf5"][0] == "off":
-        if explicit["hdf5"]:
+    h5_soft = res["hdf5"][0] == "build" and not explicit["hdf5"]
+    if res["netcdf"][0] != "off" and (res["hdf5"][0] == "off" or (res["netcdf"][0] == "path" and h5_soft)):
+        if res["hdf5"][0] == "off" and explicit["hdf5"]:
             return None, "NetCDF-4 requires HDF5"
         if res["netcdf"][0] == "build":
             res["hdf5"] = ("build", os.path.join(tpl_prefix, "hdf5"))
@@ -177,7 +186,7 @@ def model(case, fakes, tpl_prefix):
         if res["parmetis"][0] == "build":
             if res["metis"][0] in ("off", "build"):
                 res["metis"] = ("bundled", res["parmetis"][1])
-        elif res["metis"][0] == "off":
+        elif res["metis"][0] == "off" or (res["metis"][0] == "build" and not explicit["metis"]):
             if os.path.exists(os.path.join(res["parmetis"][1], "include/metis.h")):
                 res["metis"] = ("path", res["parmetis"][1])
             else:
@@ -257,8 +266,8 @@ def run_case(case, script, fakes, workroot):
         env = base_env()
         if case["serial"]:
             args.append("--serial-build")
-        if not case["e3sm_tpls"]:
-            args.append("--without-e3sm-tpls")
+        if DEFAULT_MODES[case["defaults"]][0]:
+            args.append(DEFAULT_MODES[case["defaults"]][0])
         if case["download_all"]:
             args.append("--download-all")
         for t, req in case["req"].items():
@@ -308,7 +317,7 @@ def run_case(case, script, fakes, workroot):
 def random_case(rng, i, fakes, src):
     serial = rng.random() < 0.35
     case = {"id": f"R{i}", "serial": serial, "build_system": rng.choice(["autotools", "cmake"]),
-            "e3sm_tpls": rng.random() < 0.6, "download_all": rng.random() < 0.2,
+            "defaults": rng.choice(list(DEFAULT_MODES)), "download_all": rng.random() < 0.2,
             "req": {}, "channel": {}, "flagstyle": {}, "src": src}
     for t in TPLS:
         r = rng.random()
@@ -338,13 +347,13 @@ def exhaustive_single_cases(fakes, src):
     cases, n = [], 0
     for serial in (False, True):
         for bs in ("autotools", "cmake"):
-            for e3sm in (True, False):
+            for dmode in ("profile", "none"):
                 for t in TPLS:
                     for kind in ("path", "download", "no"):
                         for ch in ("flag", "env"):
                             req = ("path", fake_path_for(t, serial, fakes)) if kind == "path" else (kind,)
                             cases.append({"id": f"S{n}", "serial": serial, "build_system": bs,
-                                          "e3sm_tpls": e3sm, "download_all": False,
+                                          "defaults": dmode, "download_all": False,
                                           "req": {t: req}, "channel": {t: ch}, "flagstyle": {t: "root"},
                                           "src": src})
                             n += 1
@@ -364,8 +373,15 @@ def scenarios(script, fakes, src, workroot):
         S.append((name, args, env or {}, ok, list(out_has), list(err_has), list(out_not)))
 
     P = ["--print", "--src-dir=" + src]
-    add("default parallel = E3SM TPLs built", P,
-        out_has=["--with-pnetcdf=", "--with-zoltan=", "--with-tempestremap=", "--without-hdf5", "--without-metis"])
+    add("default (standalone) = HDF5, METIS, Eigen3 built; the rest off", P,
+        out_has=["/tpls/hdf5", "/tpls/metis", "/tpls/eigen3", "--without-pnetcdf", "--without-zoltan",
+                 "--without-tempestremap", "--without-netcdf", "--without-parmetis"])
+    add("--with-e3sm-tpls adds Eigen3/PnetCDF/Zoltan/TempestRemap", P + ["--with-e3sm-tpls"],
+        out_has=["/tpls/hdf5", "/tpls/metis", "/tpls/pnetcdf", "/tpls/zoltan", "/tpls/tempestremap"])
+    add("--without-e3sm-tpls drops Eigen3 from the standalone defaults", P + ["--without-e3sm-tpls"],
+        out_has=["/tpls/hdf5", "/tpls/metis", "--without-eigen3", "--without-tempestremap"])
+    add("default TPLs are labeled by profile", ["--dry-run", "--verbose", "--src-dir=" + src],
+        err_has=["[default (standalone profile)]"])
     add("cli beats env", P + ["--hdf5-root=" + F["hdf5_par"]], {"HDF5_ROOT": F["hdf5_ser"]},
         out_has=["--with-hdf5=" + F["hdf5_par"]])
     add("env keyword download", P, {"HDF5_ROOT": "download"}, out_has=["/tpls/hdf5"])
@@ -410,7 +426,8 @@ def scenarios(script, fakes, src, workroot):
         err_has=["is a serial HDF5 build"])
     add("serial netcdf rejected under parallel", P + ["--netcdf-root=" + F["netcdf_ser"], "--hdf5-root=" + F["hdf5_par"]],
         ok=False, err_has=["does not support parallel I/O"])
-    add("tempestremap without eigen is an error", P + ["--without-eigen3"], ok=False, err_has=["requires Eigen3"])
+    add("tempestremap without eigen is an error", P + ["--download-tempestremap", "--without-eigen3"], ok=False,
+        err_has=["requires Eigen3"])
     add("no tempestremap allows no eigen", P + ["--without-eigen3", "--without-tempestremap"],
         out_has=["--without-eigen3", "--without-tempestremap"])
     add("netcdf download pulls hdf5", P + ["--download-netcdf"], out_has=["/tpls/netcdf", "/tpls/hdf5"])
@@ -433,11 +450,15 @@ def scenarios(script, fakes, src, workroot):
         out_has=["--with-parmetis=", "--with-metis="], out_not=["/tpls/metis"])
     add("parmetis path provides metis", P + ["--parmetis-root=" + F["parmetis"]],
         out_has=["--with-metis=" + F["parmetis"]])
-    add("parmetis path w/o metis builds metis", P + ["--parmetis-root=" + F["parmetis_nometis"]],
+    add("parmetis path w/o metis builds metis", P + ["--without-default-tpls", "--parmetis-root=" + F["parmetis_nometis"]],
         out_has=["/tpls/metis"], err_has=["building METIS"])
+    add("parmetis path w/o metis keeps the default-built METIS", P + ["--parmetis-root=" + F["parmetis_nometis"]],
+        out_has=["/tpls/metis"], err_has=["built by default"])
+    add("user NetCDF overrides the default-built HDF5 with its own", P + ["--netcdf-root=" + F["netcdf_par"]],
+        out_has=["--with-hdf5=" + F["hdf5_par"]], out_not=["/tpls/hdf5"])
     add("parmetis with metis disabled is an error", P + ["--download-parmetis", "--without-metis"], ok=False,
         err_has=["ParMETIS requires METIS"])
-    add("without-e3sm-tpls -> bare MOAB", P + ["--without-e3sm-tpls"],
+    add("--without-default-tpls -> bare MOAB", P + ["--without-default-tpls"],
         out_has=["--without-pnetcdf", "--without-zoltan", "--without-tempestremap", "--without-eigen3",
                  "--without-hdf5", "--without-netcdf", "--without-metis", "--without-parmetis"])
     add("download-all parallel", P + ["--download-all"],
@@ -457,7 +478,7 @@ def scenarios(script, fakes, src, workroot):
         ok=False, err_has=["does not look like a Zoltan install"])
     add("unknown TPL flag", P + ["--download-foo"], ok=False, err_has=["unknown TPL 'foo'"])
     add("unknown option still rejected", P + ["--bogus"], ok=False, err_has=["unknown option"])
-    add("empty root flag ignored", P + ["--hdf5-root="], out_has=["--without-hdf5"], err_has=["empty value ignored"])
+    add("empty root flag ignored", P + ["--hdf5-root="], out_has=["/tpls/hdf5"], err_has=["empty value ignored"])
     add("space-separated root flag", P + ["--metis-root", F["metis"]], out_has=["--with-metis=" + F["metis"]])
     add("aliases eigen / netcdf-c / parallel-netcdf", P + ["--download-eigen", "--with-netcdf-c=download", "--without-parallel-netcdf"],
         out_has=["/tpls/eigen3/include/eigen3", "/tpls/netcdf", "--without-pnetcdf"])
@@ -470,8 +491,9 @@ def scenarios(script, fakes, src, workroot):
         out_has=["moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +parmetis +tempest", "^hdf5+mpi"],
         out_not=["+tempestremap", "parallel-netcdf +", "tempest-remap"])
     add("spack spec: no +tempest without NetCDF (Spack's moab requires +hdf5 +netcdf)",
-        ["--print-spack-spec", "--src-dir=" + src], out_has=["~netcdf", "NOTE: TempestRemap left out"], out_not=["~parmetis +tempest"])
-    add("spack spec (bare serial)", ["--print-spack-spec", "--src-dir=" + src, "--serial-build", "--without-e3sm-tpls"],
+        ["--print-spack-spec", "--src-dir=" + src, "--with-e3sm-tpls"], out_has=["~netcdf", "NOTE: TempestRemap left out"],
+        out_not=["~parmetis +tempest"])
+    add("spack spec (bare serial)", ["--print-spack-spec", "--src-dir=" + src, "--serial-build", "--without-default-tpls"],
         out_has=["~mpi"], out_not=["+zoltan", "    ^", "    %\n"])
     add("dry-run lists every TPL", ["--dry-run", "--verbose", "--src-dir=" + src, "--download-all"],
         err_has=["WILL BUILD HDF5", "WILL BUILD NetCDF-C", "WILL BUILD ParMETIS", "provided by the ParMETIS build"])

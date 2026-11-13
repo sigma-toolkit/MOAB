@@ -40,26 +40,26 @@ JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 # --------------------------------------------------------------------------
 config_table() {
 cat <<'EOF'
-C01|autotools, parallel, default E3SM TPLs|--build-system=autotools|MPI PNETCDF ZOLTAN TEMPESTREMAP EIGEN3
-C02|cmake, parallel, default E3SM TPLs (+NetCDF/HDF5, required by PnetCDF under CMake)|--build-system=cmake|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF ZOLTAN TEMPESTREMAP EIGEN3
+C01|autotools, parallel, standalone defaults (HDF5, METIS, Eigen3)|--build-system=autotools|MPI HDF5 HDF5_PARALLEL METIS EIGEN3
+C02|cmake, parallel, defaults + --with-e3sm-tpls (NetCDF pulled in by PnetCDF under CMake)|--build-system=cmake --with-e3sm-tpls|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS ZOLTAN TEMPESTREMAP EIGEN3
 C03|autotools, parallel, --download-all|--build-system=autotools --download-all|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C04|cmake, parallel, --download-all|--build-system=cmake --download-all|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
-C05|autotools, serial, HDF5+NetCDF+METIS on demand|--build-system=autotools --serial-build --download-hdf5 --download-netcdf --download-metis|HDF5 NETCDF METIS TEMPESTREMAP EIGEN3
+C05|autotools, serial, defaults + NetCDF on demand|--build-system=autotools --serial-build --download-netcdf|HDF5 NETCDF METIS EIGEN3
 C06|cmake, serial, --download-all|--build-system=cmake --serial-build --download-all|HDF5 NETCDF METIS TEMPESTREMAP EIGEN3
-C07|autotools, parallel, no TPLs (--without-e3sm-tpls)|--build-system=autotools --without-e3sm-tpls|MPI
-C08|cmake, serial, no TPLs|--build-system=cmake --serial-build --without-e3sm-tpls|
+C07|autotools, parallel, no TPLs (--without-default-tpls)|--build-system=autotools --without-default-tpls|MPI
+C08|cmake, serial, no TPLs|--build-system=cmake --serial-build --without-default-tpls|
 C09|autotools, every TPL from *_ROOT env vars (TPLs of C04)|--build-system=autotools @ROOTS_FROM:C04@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C09c|cmake, every TPL from --<tpl>-root flags (TPLs of C04)|--build-system=cmake @ROOTFLAGS_FROM:C04@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
-C10|autotools, distro HDF5/NetCDF/PnetCDF/METIS/ParMETIS/Eigen via *_ROOT, Zoltan+TempestRemap built|--build-system=autotools @SYS@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
-C10c|cmake, same distro roots as C10|--build-system=cmake @SYS@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
+C10|autotools, distro HDF5/NetCDF/PnetCDF/METIS/ParMETIS/Eigen via *_ROOT, Zoltan+TempestRemap built|--build-system=autotools --with-e3sm-tpls @SYS@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
+C10c|cmake, same distro roots as C10|--build-system=cmake --with-e3sm-tpls @SYS@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C11|autotools, MPICH, shared-only, --download-all|--build-system=autotools --no-static --download-all @MPICH@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
-C12|cmake, shared+static, default TPLs + HDF5 on demand|--build-system=cmake --shared --download-hdf5|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF ZOLTAN TEMPESTREMAP EIGEN3
+C12|cmake, shared+static, standalone defaults|--build-system=cmake --shared|MPI HDF5 HDF5_PARALLEL METIS EIGEN3
 C13|autotools, GCC 14 toolchain, --download-all|--build-system=autotools --download-all @GCC14@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
-C14|cmake (CMake 4.x), METIS+ParMETIS on demand + defaults|--build-system=cmake --download-metis --download-parmetis @CMAKE4@|MPI HDF5 HDF5_PARALLEL NETCDF METIS PARMETIS PNETCDF ZOLTAN TEMPESTREMAP EIGEN3
-C15|resume/incremental sequence on top of C01|@RESUME:C01@|MPI HDF5 HDF5_PARALLEL PNETCDF ZOLTAN TEMPESTREMAP EIGEN3
-C16|script-managed git clone of MOAB master, no TPLs|--build-system=autotools --without-e3sm-tpls @CLONE@|MPI
+C14|cmake (CMake 4.x), defaults + ParMETIS on demand (METIS from its build)|--build-system=cmake --download-parmetis @CMAKE4@|MPI HDF5 HDF5_PARALLEL METIS PARMETIS EIGEN3
+C15|resume/incremental sequence on top of C01 (rebuild cascades HDF5 -> NetCDF)|@RESUME:C01@|MPI HDF5 HDF5_PARALLEL NETCDF METIS EIGEN3
+C16|script-managed git clone of MOAB master, no TPLs|--build-system=autotools --without-default-tpls @CLONE@|MPI
 C17|autotools, clang/clang++ via MPI wrappers, --download-all|--build-system=autotools --download-all @CLANG@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
-C18|autotools, serial, distro serial HDF5/NetCDF via env + METIS env|--build-system=autotools --serial-build @SYSSERIAL@|HDF5 NETCDF METIS TEMPESTREMAP EIGEN3
+C18|autotools, serial, distro serial HDF5/NetCDF via env + METIS env|--build-system=autotools --serial-build @SYSSERIAL@|HDF5 NETCDF METIS EIGEN3
 EOF
 }
 
@@ -340,26 +340,30 @@ run_config() {
         result=SKIP
     elif [[ "$args" == *@RESUME:* ]]; then
         # Incremental sequence in one build tree:
-        #   1. default build; 2. identical re-run must skip every TPL and MOAB configure;
-        #   3. add --download-hdf5: HDF5 built, nothing else rebuilt, MOAB reconfigured;
-        #   4. rebuild-on-change: --extra-zoltan changes -> only Zoltan rebuilt.
+        #   1. default build (Eigen3, HDF5, METIS);
+        #   2. identical re-run must skip every TPL and MOAB configure;
+        #   3. add --download-netcdf: NetCDF built, nothing else rebuilt, MOAB reconfigured;
+        #   4. rebuild cascade: changing --extra-hdf5 rebuilds HDF5 *and* NetCDF
+        #      (built against it), not Eigen3/METIS.
         local base=( "${src_args[@]}" "--prefix=$prefix" "--tpl-archives-dir=$ARCHIVES" "--jobs=$JOBS" )
         result=PASS
         run_install "$logf.1" "${base[@]}" || { result=FAIL; detail="step1 initial build failed"; }
         if [[ $result == PASS ]]; then
             run_install "$logf.2" "${base[@]}" || { result=FAIL; detail="step2 re-run failed"; }
-            [[ $result == PASS ]] && { [[ $(grep -c "already installed" "$logf.2") -eq 4 ]] && grep -q "already configured" "$logf.2"; } \
-                || { [[ $result == PASS ]] && result=FAIL && detail="step2 did not skip all 4 TPLs + MOAB configure"; }
+            [[ $result == PASS ]] && { [[ $(grep -c "already installed" "$logf.2") -eq 3 ]] && grep -q "already configured" "$logf.2"; } \
+                || { [[ $result == PASS ]] && result=FAIL && detail="step2 did not skip all 3 TPLs + MOAB configure"; }
         fi
         if [[ $result == PASS ]]; then
-            run_install "$logf.3" "${base[@]}" --download-hdf5 || { result=FAIL; detail="step3 (+hdf5) failed"; }
-            [[ $result == PASS ]] && { grep -q "hdf5: installed at" "$logf.3" && [[ $(grep -c "already installed" "$logf.3") -eq 4 ]] && ! grep -q "already configured" "$logf.3"; } \
-                || { [[ $result == PASS ]] && result=FAIL && detail="step3 expected only HDF5 built + MOAB reconfigured"; }
+            run_install "$logf.3" "${base[@]}" --download-netcdf || { result=FAIL; detail="step3 (+netcdf) failed"; }
+            [[ $result == PASS ]] && { grep -q "netcdf: installed at" "$logf.3" && [[ $(grep -c "already installed" "$logf.3") -eq 3 ]] && ! grep -q "already configured" "$logf.3"; } \
+                || { [[ $result == PASS ]] && result=FAIL && detail="step3 expected only NetCDF built + MOAB reconfigured"; }
         fi
         if [[ $result == PASS ]]; then
-            run_install "$logf.4" "${base[@]}" --download-hdf5 "--extra-zoltan=--disable-f90interface" || { result=FAIL; detail="step4 (zoltan extras) failed"; }
-            [[ $result == PASS ]] && { grep -q "zoltan: configuration changed" "$logf.4" && grep -q "zoltan: installed at" "$logf.4" && [[ $(grep -c "already installed" "$logf.4") -eq 4 ]]; } \
-                || { [[ $result == PASS ]] && result=FAIL && detail="step4 expected exactly Zoltan rebuilt"; }
+            run_install "$logf.4" "${base[@]}" --download-netcdf "--extra-hdf5=--enable-deprecated-symbols" || { result=FAIL; detail="step4 (hdf5 extras) failed"; }
+            [[ $result == PASS ]] && { grep -q "hdf5: configuration changed" "$logf.4" && grep -q "hdf5: installed at" "$logf.4" \
+                && grep -q "netcdf: configuration changed" "$logf.4" && grep -q "netcdf: installed at" "$logf.4" \
+                && [[ $(grep -c "already installed" "$logf.4") -eq 2 ]]; } \
+                || { [[ $result == PASS ]] && result=FAIL && detail="step4 expected HDF5 and NetCDF rebuilt, Eigen3/METIS kept"; }
         fi
         cat "$logf".[1-4] > "$logf" 2>/dev/null
     else

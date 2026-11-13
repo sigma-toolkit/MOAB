@@ -113,16 +113,22 @@ pre-installed root you point at, **built on demand** under
 
 ## Third-party libraries (TPLs)
 
-| TPL | Env var stem(s) | Default | Built on demand |
-|---|---|---|---|
-| `eigen3` | `EIGEN`, `EIGEN3` | build (E3SM TPL) | Eigen 3.4.0 (headers + `Eigen3Config.cmake`) |
-| `hdf5` | `HDF5` | off | HDF5 1.14.3 (parallel unless `--serial-build`, with HL, no szip) |
-| `netcdf` | `NETCDF`, `NETCDF_C` (+ legacy `NETCDFROOT`) | off (on for CMake + PnetCDF) | NetCDF-C 4.9.2 (NetCDF-4 on HDF5; DAP/NCZarr/plugins off) |
-| `pnetcdf` | `PNETCDF` | build (E3SM TPL, MPI only) | PnetCDF 1.12.3 (C library) |
-| `metis` | `METIS` | off | METIS 5.1.0 (CMake) |
-| `parmetis` | `PARMETIS` | off (MPI only) | ParMETIS 4.0.3 + its bundled METIS (CMake) |
-| `zoltan` | `ZOLTAN` | build (E3SM TPL, MPI only) | Zoltan 3.9.1 (PIC; with ParMETIS when enabled) |
-| `tempestremap` | `TEMPESTREMAP` | build (E3SM TPL) | TempestRemap master (with NetCDF I/O when NetCDF is enabled) |
+| TPL | Env var stem(s) | Built by default: `standalone` | `e3sm` profile | Built on demand |
+|---|---|---|---|---|
+| `eigen3` | `EIGEN`, `EIGEN3` | yes | yes | Eigen 3.4.0 (headers + `Eigen3Config.cmake`) |
+| `hdf5` | `HDF5` | yes | no (machine modules) | HDF5 1.14.3 (parallel unless `--serial-build`, with HL, no szip) |
+| `netcdf` | `NETCDF`, `NETCDF_C` (+ legacy `NETCDFROOT`) | no | no (machine modules) | NetCDF-C 4.9.2 (NetCDF-4 on HDF5; DAP/NCZarr/plugins off) |
+| `pnetcdf` | `PNETCDF` | no | yes (MPI only) | PnetCDF 1.12.3 (C library) |
+| `metis` | `METIS` | yes | no | METIS 5.1.0 (CMake) |
+| `parmetis` | `PARMETIS` | no | no | ParMETIS 4.0.3 + its bundled METIS (CMake) |
+| `zoltan` | `ZOLTAN` | no | yes (MPI only) | Zoltan 3.9.1 (PIC; with ParMETIS when enabled) |
+| `tempestremap` | `TEMPESTREMAP` | no | yes | TempestRemap master (with NetCDF I/O when NetCDF is enabled) |
+
+"Built by default" means built on demand unless a root is given or the TPL is
+disabled; every other TPL is optional and only used when you give a root or
+request it. A default build yields to what you supply: with your own NetCDF,
+its own HDF5 is used (derived from its `nc-config`), and with your own
+ParMETIS, the METIS inside its root.
 
 Each stem is read from the environment as `<STEM>_PATH`, `<STEM>_DIR` and
 `<STEM>_ROOT`, and **`*_PATH` overrides `*_DIR` overrides `*_ROOT`** (e.g.
@@ -145,7 +151,9 @@ Per-TPL flags (`<tpl>` as above; `eigen`, `netcdf-c`, `parallel-netcdf` also acc
 | `--without-<tpl>`, `--with-<tpl>=no`, env `<TPL>_ROOT=no` | leave it out |
 | `--with-<tpl>` | enable: use the env-var root if one is set, otherwise build |
 | `--download-all` | build every TPL that has no root and isn't disabled (MPI-only TPLs are skipped under `--serial-build`) |
-| `--without-e3sm-tpls` | default `eigen3`/`pnetcdf`/`zoltan`/`tempestremap` to off (explicit roots / `--download-*` still win) |
+| `--with-e3sm-tpls` | also build the E3SM stack (`eigen3`, `pnetcdf`, `zoltan`, `tempestremap`) by default under the standalone profile |
+| `--without-e3sm-tpls` | don't build the E3SM stack by default |
+| `--without-default-tpls` | build no TPL by default: bare MOAB plus whatever roots / `--download-*` you give |
 | `--tpl-archives-dir=PATH` | tarball cache (default `$BUILD_DIR/tpl-archives`); pre-seed it to build offline; safe to share between concurrent runs |
 | `--extra-<tpl>=ARGS` | extra configure (or, for METIS/ParMETIS, cmake) args for that TPL's on-demand build |
 
@@ -197,7 +205,7 @@ HDF5_ROOT=/opt/hdf5 NETCDF_ROOT=/opt/netcdf PNETCDF_ROOT=/opt/pnetcdf ./install/
 ./install/install-moab.sh --hdf5-root=/opt/hdf5 --download-netcdf --download-parmetis
 
 # Bare MOAB (no TPLs at all), serial
-./install/install-moab.sh --serial-build --without-e3sm-tpls
+./install/install-moab.sh --serial-build --without-default-tpls
 ```
 
 ---
@@ -387,7 +395,8 @@ On a user's machine that has nothing but the `install/` directory:
 2. **Bootstraps autotools**: runs `autoreconf -fi` if `configure` is missing
    (some clones may need this).
 3. **Downloads + builds the TPLs it needs** into `$TPL_PREFIX/<tpl>/`: by
-   default the E3SM stack (Eigen3, PnetCDF, Zoltan, TempestRemap), plus any
+   default HDF5, METIS and Eigen3 (the E3SM stack -- Eigen3, PnetCDF, Zoltan,
+   TempestRemap -- under `--profile=e3sm` or with `--with-e3sm-tpls`), plus any
    you request with `--download-<tpl>` / `--download-all` (HDF5, NetCDF-C,
    METIS, ParMETIS), skipping every TPL you supply a root for. TPL tarballs
    are cached in `$BUILD_DIR/tpl-archives/` (or `--tpl-archives-dir`) and
@@ -942,8 +951,8 @@ $HOME/install/MOAB/                              PREFIX_PATH
 | Flag | Description |
 |---|---|
 | `--mpi-root=PATH` | MPI install root. If set, `$MPI_ROOT/bin/mpi*` is preferred, and `--with-mpi=$MPI_ROOT` is passed to MOAB. Ignored (with a warning) under `--serial-build`. |
-| `--<tpl>-root=PATH` | Pre-installed root for `eigen`, `hdf5`, `netcdf`, `pnetcdf`, `metis`, `parmetis`, `zoltan`, `tempestremap` (or the env vars in [Third-party libraries](#third-party-libraries-tpls)). Without one, E3SM TPLs (eigen3, pnetcdf, zoltan, tempestremap) are built on demand and the rest are off. |
-| `--download-<tpl>` / `--without-<tpl>` / `--with-<tpl>=PATH\|download\|no` | Build on demand / disable / either. `--download-all` and `--without-e3sm-tpls` change the defaults. |
+| `--<tpl>-root=PATH` | Pre-installed root for `eigen`, `hdf5`, `netcdf`, `pnetcdf`, `metis`, `parmetis`, `zoltan`, `tempestremap` (or the env vars in [Third-party libraries](#third-party-libraries-tpls)). Without one, the profile's default TPLs are built on demand (standalone: hdf5, metis, eigen3; e3sm: eigen3, pnetcdf, zoltan, tempestremap) and the rest are off. |
+| `--download-<tpl>` / `--without-<tpl>` / `--with-<tpl>=PATH\|download\|no` | Build on demand / disable / either. `--download-all`, `--with-e3sm-tpls`, `--without-e3sm-tpls` and `--without-default-tpls` change the defaults. |
 | `--blaslapack-root=PATH` | BLAS/LAPACK install root for TempestRemap (or via `BLASLAPACK_ROOT`). Tries `PATH`, `PATH/lib`, `PATH/lib64`, `PATH/lib/intel64`, `PATH/lib/intel64_lin` for `libblas.a`/`liblapack.a` (or MKL / Cray-libsci equivalents). Use when the compiler doesn't supply BLAS/LAPACK automatically. Ignored if `--extra-tempestremap` already sets `--with-blas`/`--with-lapack`. |
 | `--cppflags=ARGS` | Extra `CPPFLAGS` appended to TempestRemap's configure (or via `TEMPESTREMAP_CPPFLAGS`), e.g. `-I` paths for a nonstandard BLAS/LAPACK header location. |
 | `--cxxflags=ARGS` | Extra `CXXFLAGS` appended to TempestRemap's configure (or via `TEMPESTREMAP_CXXFLAGS`). |
@@ -1020,7 +1029,8 @@ flags override them.
 | `PNETCDF_{PATH,DIR,ROOT}` | `--pnetcdf-root` | Path, `download`, or `no`. Ignored under `--serial-build`. |
 | `METIS_*`, `PARMETIS_*`, `ZOLTAN_*`, `TEMPESTREMAP_*` (`_PATH`, `_DIR`, `_ROOT`) | `--<tpl>-root` | Path, `download`, or `no`. ParMETIS/Zoltan are ignored under `--serial-build`. |
 | `DOWNLOAD_ALL` | `--download-all` | `yes`/`no` |
-| `WITH_E3SM_TPLS` | `--without-e3sm-tpls` | `yes`/`no`, default `yes` |
+| `WITH_E3SM_TPLS` | `--with-e3sm-tpls`, `--without-e3sm-tpls` | `yes`/`no`; unset = the profile decides |
+| `WITH_DEFAULT_TPLS` | `--without-default-tpls` | `yes`/`no`, default `yes` |
 | `TPL_ARCHIVES_DIR` | `--tpl-archives-dir` | |
 | `EXTRA_{HDF5,NETCDF,PNETCDF,METIS,PARMETIS}_ARGS` | `--extra-<tpl>` | |
 | `SERIAL_BUILD` | `--serial-build` | `yes`/`no`, default `no`. |

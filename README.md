@@ -169,8 +169,12 @@ accepts the same options as `install-moab.sh`. See `./suggest_configuration.sh -
 # ParMETIS, Zoltan, Eigen3, TempestRemap); only needs compilers + MPI
 ./install/install-moab.sh --download-all --prefix=$HOME/install/moab
 
-# Default: the E3SM stack (Eigen3, PnetCDF, Zoltan, TempestRemap) built from source
+# Default: HDF5 (MOAB's native I/O), METIS and Eigen3 built from source;
+# every other TPL is optional
 ./install/install-moab.sh --prefix=$HOME/install/moab
+
+# Add the E3SM stack (PnetCDF, Zoltan, TempestRemap) to that
+./install/install-moab.sh --with-e3sm-tpls
 
 # Use libraries you already have; build whatever is missing
 HDF5_DIR=/opt/hdf5 NETCDF_DIR=/opt/netcdf ./install/install-moab.sh --download-metis

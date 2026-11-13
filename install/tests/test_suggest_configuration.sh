@@ -55,7 +55,7 @@ t "default: every section + verdict" 0 "== Host and build summary ==" "== Third-
 t "unknown install-moab option is rejected" 2 "unknown option: --bogus" -- "${S[@]}" --bogus
 t "unknown TPL is rejected" 2 "unknown TPL 'foo'" -- "${S[@]}" --download-foo
 t "unknown section is rejected" 2 "unknown section 'bogus'" -- "${S[@]}" --section=bogus
-t "dependency conflict is an error" 2 "requires Eigen3" -- "${S[@]}" --without-eigen3
+t "dependency conflict is an error" 2 "requires Eigen3" -- "${S[@]}" --download-tempestremap --without-eigen3
 t "--brief prints just the configure command (legacy)" 0 "/configure" "--with-mpi" "!== Checks ==" -- bash "$SUGGEST" --brief
 t "--brief --cmake prints the cmake command" 0 "cmake -S" "-DENABLE_MPI=ON" "!/configure " -- bash "$SUGGEST" --brief --cmake
 t "--section limits output" 0 "== Third-party libraries ==" "!== Checks ==" "!spack install" -- "${S[@]}" --section=tpls
@@ -68,7 +68,9 @@ t "*_PATH beats *_DIR beats *_ROOT" 0 "--metis-root=$TMP/metis" \
 t "--strict turns warnings into exit 1" 1 "warning(s)" \
   -- env METIS_ROOT=/nonexistent/r METIS_PATH="$TMP/metis" "${S[@]}" --strict --section=tpls
 t "serial: no MPI, Spack ~mpi" 0 "serial (no MPI)" "moab@master ~mpi" "!--with-mpi" -- "${S[@]}" --serial-build
-t "CMake+PnetCDF pulls NetCDF into the cmake command" 0 "-DENABLE_NETCDF=ON" -- "${S[@]}" --section=cmake
+t "CMake+PnetCDF pulls NetCDF into the cmake command" 0 "-DENABLE_NETCDF=ON" -- "${S[@]}" --section=cmake --with-e3sm-tpls
+t "standalone defaults: HDF5, METIS, Eigen3 only" 0 "default (standalone profile)" "!E3SM TPL" "!pnetcdf      build" \
+  -- "${S[@]}" --section=tpls
 t "known machine: module hint + E3SM command" 0 "machine            perlmutter" "modules to load" \
   "--profile=e3sm --machine=perlmutter" -- "${S[@]}" --machine=perlmutter:gnu --skip-mpi-validation
 t "Spack spec uses real moab variants" 0 "+tempest" "+pnetcdf" "!+tempestremap" "!+parallel-netcdf" \

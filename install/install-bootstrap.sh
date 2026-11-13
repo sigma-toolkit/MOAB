@@ -4,7 +4,7 @@
 # (general-purpose / standalone MOAB users).
 #
 # Designed for the curl|bash handoff pattern, so a user can install MOAB
-# (and its TPLs eigen3/zoltan/tempestremap) with a single invocation and no
+# (and the third-party libraries it needs) with a single invocation and no
 # manual file shuffling. Fetches only what general MOAB users need -- NOT
 # the E3SM-profile extras (scripts/e3sm_env.py, CONTRIBUTING-MACHINES.md).
 #
@@ -22,17 +22,21 @@
 #     curl -fsSLo install-bootstrap.sh \
 #         https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh
 #
-#     # Minimal: MPI + PNetCDF only (HDF5/NetCDF-4 are optional; TempestRemap
-#     # builds library-only without them, still linkable from MOAB)
-#     bash install-bootstrap.sh --machine=auto --pnetcdf-root=$PNETCDF_PATH
+#     # Default: builds HDF5, METIS and Eigen3 from source; all other TPLs
+#     # are optional (MPI comes from your environment)
+#     bash install-bootstrap.sh --machine=auto
 #
-#     # Full: adds parallel HDF5 + NetCDF-4 (--netcdf-root requires --hdf5-root)
-#     bash install-bootstrap.sh --machine=auto --hdf5-root=$HDF5_ROOT \
-#         --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
+#     # Use libraries you already have (<TPL>_PATH > <TPL>_DIR > <TPL>_ROOT,
+#     # or --<tpl>-root=PATH); anything missing is built
+#     HDF5_DIR=/opt/hdf5 NETCDF_DIR=/opt/netcdf bash install-bootstrap.sh
 #
-#     # Serial (no MPI): skips PNetCDF/Zoltan; HDF5/NetCDF-4 (if given) must
-#     # be serial builds, not parallel
-#     bash install-bootstrap.sh --machine=auto --serial-build
+#     # Everything from source, or the E3SM stack on top of the defaults
+#     bash install-bootstrap.sh --download-all
+#     bash install-bootstrap.sh --with-e3sm-tpls
+#
+#     # Serial (no MPI): PnetCDF/ParMETIS/Zoltan are skipped; HDF5/NetCDF-4
+#     # (given or built) are serial builds
+#     bash install-bootstrap.sh --serial-build
 #
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
 # survive the pipe naturally) OR env vars. Flags take precedence over env.
