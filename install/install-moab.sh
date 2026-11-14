@@ -1632,7 +1632,8 @@ _hdf5_parallel_status() {
     local root="$1" f
     for f in "$root/lib/libhdf5.settings" "$root/share/libhdf5.settings" "$root/share/hdf5.settings"; do
         [[ -f "$f" ]] || continue
-        if grep -qE '^[[:space:]]*Parallel HDF5:[[:space:]]*yes' "$f"; then
+        # Autotools writes "yes"/"no"; a CMake-built HDF5 (1.14.x) writes "ON"/"OFF".
+        if grep -qiE '^[[:space:]]*Parallel HDF5:[[:space:]]*(yes|on|true)([[:space:]]|$)' "$f"; then
             return 0
         else
             return 1
