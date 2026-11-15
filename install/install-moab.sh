@@ -2897,7 +2897,18 @@ _hdf5_extra_libs() {
     local root="$1" f
     for f in "$root/lib/libhdf5.settings" "$root/lib64/libhdf5.settings" "$root/share/libhdf5.settings"; do
         [[ -f "$f" ]] || continue
-        sed -n 's/^[[:space:]]*Extra libraries:[[:space:]]*//p' "$f" | head -1
+        local raw tok out=""
+        raw="$(sed -n 's/^[[:space:]]*Extra libraries:[[:space:]]*//p' "$f" | head -1)"
+        # An autotools-built HDF5 writes linker flags ("-lz -ldl -lm"); a CMake-built one (1.14.x)
+        # writes a ';'-separated list of bare names ("m;dl"). Hand autotools linker flags either way.
+        raw="${raw//;/ }"
+        for tok in $raw; do
+            case "$tok" in
+                -*|*/*|*.a|*.so|*.so.*|*.dylib) out="$out $tok" ;;
+                *)                              out="$out -l$tok" ;;
+            esac
+        done
+        printf '%s\n' "${out# }"
         return 0
     done
 }
