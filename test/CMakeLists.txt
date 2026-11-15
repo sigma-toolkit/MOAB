@@ -44,6 +44,7 @@ set( TESTS range_test.cpp
            arc_intx_tests.cpp
            intx_in_plane_test.cpp
            intx_on_sphere_test.cpp
+           intx_sliver_test.cpp
            dual_test.cpp )
 
 if(MOAB_HAVE_HDF5)
@@ -221,6 +222,16 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     add_test( Testparmerge_test ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/parmerge_test ${MPIEXEC_POSTFLAGS}  )
 
   endif ( MOAB_HAVE_HDF5 )
+
+  # Shared vertices must get identical coordinates on every rank after a tolerant merge.
+  set_source_files_properties( parallel/parmerge_coords_test.cpp
+    COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+  add_executable( parmerge_coords_test parallel/parmerge_coords_test.cpp )
+  target_link_libraries( parmerge_coords_test MOAB )
+  foreach( np 2 3 4 )
+    add_test( Testparmerge_coords_np${np} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+              ${EXECUTABLE_OUTPUT_PATH}/parmerge_coords_test ${MPIEXEC_POSTFLAGS} )
+  endforeach()
 
   set_source_files_properties( parallel/parallel_unit_tests.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )

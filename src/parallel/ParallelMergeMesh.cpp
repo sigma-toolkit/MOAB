@@ -5,6 +5,7 @@
 #include "moab/Skinner.hpp"
 #include "moab/MergeMesh.hpp"
 #include "moab/CN.hpp"
+#include "MBParallelConventions.h"
 #include <cfloat>
 #include <algorithm>
 
@@ -89,6 +90,9 @@ ErrorCode ParallelMergeMesh::PerformMerge( EntityHandle levelset, bool skip_loca
 
     // Tag the shared elements
     MB_CHK_ERR( TagSharedElements( dim ) );
+
+    // Make the coordinates of the matched vertices agree across procs
+    MB_CHK_ERR( ReconcileSharedVertexCoords() );
 
     // Free up the matches tuples
     myMatches.reset();
@@ -577,6 +581,38 @@ ErrorCode ParallelMergeMesh::TagSharedElements( int dim )
     // now build parent/child links for interface sets
     MB_CHK_ERR( myPcomm->create_iface_pc_links() );
 
+    return MB_SUCCESS;
+}
+
+// Each proc keeps its own copy of a matched vertex, and the copies agree only to within myEps.
+// Reduce them with MPI_MIN, which is exact and order independent, so every proc ends up with the
+// same coordinates, and with the value a serial merge of all copies gives (see
+// MergeMesh::fold_min_coords).
+ErrorCode ParallelMergeMesh::ReconcileSharedVertexCoords()
+{
+    Range shared;
+    MB_CHK_ERR( myPcomm->filter_pstatus( mySkinEnts[0], PSTATUS_SHARED, PSTATUS_AND, -1, &shared ) );
+
+    Tag coordTag;
+    double def[3] = { 0., 0., 0. };
+    MB_CHK_ERR( myMB->tag_get_handle( "__PMM_VERTEX_COORDS", 3, MB_TYPE_DOUBLE, coordTag,
+                                      MB_TAG_DENSE | MB_TAG_CREAT, def ) );
+    std::vector< double > coords( 3 * shared.size() );
+    if( !shared.empty() )
+    {
+        MB_CHK_ERR( myMB->get_coords( shared, coords.data() ) );
+        for( size_t i = 0; i < coords.size(); i++ )
+            coords[i] += 0.0;  // -0.0 -> +0.0, so MPI_MIN never has to order signed zeros
+        MB_CHK_ERR( myMB->tag_set_data( coordTag, shared, coords.data() ) );
+    }
+    // collective: every proc calls it, even with nothing shared
+    MB_CHK_ERR( myPcomm->reduce_tags( coordTag, MPI_MIN, shared ) );
+    if( !shared.empty() )
+    {
+        MB_CHK_ERR( myMB->tag_get_data( coordTag, shared, coords.data() ) );
+        MB_CHK_ERR( myMB->set_coords( shared, coords.data() ) );
+    }
+    MB_CHK_ERR( myMB->tag_delete( coordTag ) );
     return MB_SUCCESS;
 }
 

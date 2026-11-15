@@ -4,6 +4,7 @@
 #include "moab/Interface.hpp"
 #include "moab/Range.hpp"
 #include <set>
+#include <algorithm>
 
 namespace moab
 {
@@ -20,6 +21,18 @@ class MergeMesh
     /* \brief Destructor
      */
     virtual ~MergeMesh();
+
+    /* \brief Fold coordinates \p c into \p rep as a componentwise minimum
+     *
+     * Used wherever near-coincident copies of a vertex are merged, so the merged position does
+     * not depend on which copy was seen first (and, in parallel, on the partition). -0.0 is
+     * read as +0.0, so the result never depends on the order in which signed zeros arrive.
+     */
+    static void fold_min_coords( double* rep, const double* c )
+    {
+        for( int d = 0; d < 3; d++ )
+            rep[d] = std::min( rep[d] + 0.0, c[d] + 0.0 );
+    }
 
     /* \brief Merge vertices in elements passed in
      */

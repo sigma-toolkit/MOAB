@@ -472,7 +472,7 @@ int main( int argc, char* argv[] )
         if( moab_use_zoltan && moab_partition_slave && p == 0 )
         {
             t = clock();
-            double master_radius, slave_radius;
+            double master_radius = 1.0;
             if( rescale_spherical_radius )
             {
                 EntityHandle rootset = 0;
@@ -489,18 +489,18 @@ int main( int argc, char* argv[] )
             EntityHandle slaveset;
             MB_CHK_SET_ERR( mb.create_meshset( moab::MESHSET_SET, slaveset ), "Can't create new set" );
             MB_CHK_SET_ERR( mb.load_file( slave_file_name.c_str(), &slaveset, options ), "Can't load slave mesh" );
+            // The slave mesh is scaled to the master's radius only to compute the partition. Its
+            // coordinates are saved and put back exactly afterwards: scaling back to its own radius
+            // moves about half the vertices by an ulp, so a map computed from the inferred file
+            // would no longer equal one computed from the original mesh.
+            Range slaveverts;
+            std::vector< double > slaveCoords;
             if( rescale_spherical_radius )
             {
-                double points[6];
-                Range slaveverts;
                 MB_CHK_SET_ERR( mb.get_entities_by_dimension( slaveset, 0, slaveverts ),
-                                "Can't create vertices on master set" );
-                EntityHandle sfrontback[2] = { slaveverts[0], slaveverts[slaveverts.size() - 1] };
-                MB_CHK_ERR( mb.get_coords( &sfrontback[0], 2, points ) );
-                const double sr1 = std::sqrt( points[0] * points[0] + points[1] * points[1] + points[2] * points[2] );
-                const double sr2 = std::sqrt( points[3] * points[3] + points[4] * points[4] + points[5] * points[5] );
-                slave_radius     = 0.5 * ( sr1 + sr2 );
-                // Let us rescale both master and slave meshes to a unit sphere
+                                "Can't get vertices of the slave set" );
+                slaveCoords.resize( 3 * slaveverts.size() );
+                MB_CHK_ERR( mb.get_coords( slaveverts, slaveCoords.data() ) );
                 MB_CHK_ERR( moab::IntxUtils::ScaleToRadius( &mb, slaveset, master_radius ) );
             }
 
@@ -509,8 +509,8 @@ int main( int argc, char* argv[] )
 
             if( rescale_spherical_radius )
             {
-                // rescale the slave mesh back to its original radius
-                MB_CHK_ERR( moab::IntxUtils::ScaleToRadius( &mb, slaveset, slave_radius ) );
+                // restore the slave mesh's original coordinates
+                MB_CHK_ERR( mb.set_coords( slaveverts, slaveCoords.data() ) );
             }
 
             if( print_time )

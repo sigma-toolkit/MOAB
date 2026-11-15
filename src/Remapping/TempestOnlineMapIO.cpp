@@ -98,6 +98,201 @@ void moab::TempestOnlineMap::serializeSparseMatrix( const SparseMatrixType& mat,
 
 #endif
 
+#endif  // MOAB_HAVE_MPI
+
+// InitializeCoordinatesFromMeshFV leaves the corner slots past a face's own vertices at 0, which
+// is a real point (lon 0, lat 0). Pad them by repeating the last vertex, as SCRIP files do. On
+// lat-lon grids TempestRemap already sets the fourth corner of a polar triangle; leave it.
+static void pad_vertex_coordinates( const Mesh& mesh, DataArray2D< double >& dVertexLon,
+                                    DataArray2D< double >& dVertexLat, bool fLatLon )
+{
+    const size_t nCols = dVertexLon.GetColumns();
+    for( size_t i = 0; i < mesh.faces.size(); i++ )
+    {
+        const size_t nNodes = mesh.faces[i].edges.size();
+        if( nNodes == 0 || nNodes >= nCols ) continue;
+        const size_t first = ( fLatLon && nNodes == 3 ) ? 4 : nNodes;
+        for( size_t j = first; j < nCols; j++ )
+        {
+            dVertexLon[i][j] = dVertexLon[i][nNodes - 1];
+            dVertexLat[i][j] = dVertexLat[i][nNodes - 1];
+        }
+    }
+}
+
+// InitializeCoordinatesFromMeshFV converts with XYZtoRLL, which takes the latitude as asin(z).
+// Near a pole that loses up to ~30 ulp (the error is ulp(z) / cos(lat)), although x and y still
+// hold the digits. Recompute the latitudes of the corners, and of the centres (normalised corner
+// means, unless the grid is lat-lon), as atan2(z, hypot(x, y)), which is accurate to an ulp or two
+// everywhere and needs no normalisation. Points TempestRemap put exactly at a pole are kept.
+static void accurate_latitudes( const Mesh& mesh, DataArray1D< double >& dCenterLat, DataArray2D< double >& dVertexLat,
+                                bool fLatLon )
+{
+    const size_t nCols = dVertexLat.GetColumns();
+    for( size_t i = 0; i < mesh.faces.size(); i++ )
+    {
+        const Face& face    = mesh.faces[i];
+        const size_t nNodes = face.edges.size();
+        double sum[3]       = { 0.0, 0.0, 0.0 };
+        for( size_t j = 0; j < nNodes; j++ )
+        {
+            const Node& node = mesh.nodes[face[j]];
+            sum[0] += node.x;
+            sum[1] += node.y;
+            sum[2] += node.z;
+            if( j < nCols && fabs( dVertexLat[i][j] ) < 90.0 )
+                dVertexLat[i][j] = atan2( node.z, hypot( node.x, node.y ) ) * 180.0 / M_PI;
+        }
+        if( !fLatLon && nNodes > 0 && fabs( dCenterLat[i] ) < 90.0 )
+            dCenterLat[i] = atan2( sum[2], hypot( sum[0], sum[1] ) ) * 180.0 / M_PI;
+    }
+}
+
+namespace moab
+{
+
+// Read rows [start, start + count) of the cell centres and corners of a SCRIP grid file, in
+// degrees, the way TempestRemap's OfflineMap::InitializeDimensionsFromMeshFile does. Collective;
+// returns false on every rank if the file is not a SCRIP grid of nGlobal cells.
+static bool read_scrip_grid_coordinates( const std::string& gridFile,
+#ifdef MOAB_HAVE_MPI
+                                         MPI_Comm comm,
+#endif
+                                         int rank, int size, size_t nGlobal, size_t start, size_t count,
+                                         DataArray1D< double >& dCenterLon, DataArray1D< double >& dCenterLat,
+                                         DataArray2D< double >& dVertexLon, DataArray2D< double >& dVertexLat,
+                                         int& nCorners )
+{
+    int fileFormat = NCFMT_UNKNOWN;
+#ifdef MOAB_HAVE_MPI
+    if( rank == 0 ) fileFormat = mbnc_detect_format( gridFile.c_str() );
+    MPI_Bcast( &fileFormat, 1, MPI_INT, 0, comm );
+#else
+    (void)rank;
+    fileFormat = mbnc_detect_format( gridFile.c_str() );
+#endif
+    NcBackend backend = mbnc_choose_backend_for_read( fileFormat, size );
+    if( backend == NCB_NONE ) return false;
+
+    int ncid = -1;
+#ifdef MOAB_HAVE_MPI
+    if( mbnc_open_par( backend, comm, MPI_INFO_NULL, gridFile.c_str(), 0, &ncid ) != NC_NOERR ) return false;
+#else
+    if( mbnc_open( gridFile.c_str(), 0, &ncid ) != NC_NOERR ) return false;
+#endif
+
+    int did;
+    size_t gridSize = 0, gridCorners = 0;
+    int vids[4] = { -1, -1, -1, -1 };
+    const char* names[4] = { "grid_center_lon", "grid_center_lat", "grid_corner_lon", "grid_corner_lat" };
+    bool isScrip = mbnc_inq_dimid( ncid, "grid_size", &did ) == NC_NOERR &&
+                   mbnc_inq_dimlen( ncid, did, &gridSize ) == NC_NOERR &&
+                   mbnc_inq_dimid( ncid, "grid_corners", &did ) == NC_NOERR &&
+                   mbnc_inq_dimlen( ncid, did, &gridCorners ) == NC_NOERR && gridSize == nGlobal && gridCorners > 0;
+    for( int k = 0; k < 4 && isScrip; k++ )
+        isScrip = mbnc_inq_varid( ncid, names[k], &vids[k] ) == NC_NOERR;
+    if( !isScrip )
+    {
+        mbnc_close( ncid );
+        return false;
+    }
+
+    nCorners = (int)gridCorners;
+    dCenterLon.Allocate( count );
+    dCenterLat.Allocate( count );
+    dVertexLon.Allocate( count, nCorners );
+    dVertexLat.Allocate( count, nCorners );
+    double dummy  = 0.;  // every rank takes part in the collective reads, even with no rows
+    double* dst[4] = { count ? &dCenterLon[0] : &dummy, count ? &dCenterLat[0] : &dummy,
+                       count ? &dVertexLon[0][0] : &dummy, count ? &dVertexLat[0][0] : &dummy };
+    const size_t start2[2] = { start, 0 }, count2[2] = { count, gridCorners };
+    for( int k = 0; k < 4; k++ )
+    {
+        const bool corner = ( k >= 2 );
+        ERR_MBNC( mbnc_get_vara_double( ncid, vids[k], corner ? start2 : &start, corner ? count2 : &count, dst[k] ),
+                  names[k] );
+
+        // degrees unless the units say radians, as in TempestRemap
+        nc_type type;
+        size_t len    = 0;
+        bool radians = false;
+        if( mbnc_inq_att( ncid, vids[k], "units", &type, &len ) == NC_NOERR && type == NC_CHAR && len > 0 )
+        {
+            std::string units( len, '\0' );
+            if( mbnc_get_att_text( ncid, vids[k], "units", &units[0] ) == NC_NOERR )
+                radians = units.compare( 0, 6, "radian" ) == 0;
+        }
+        if( radians )
+        {
+            const size_t n = corner ? count * gridCorners : count;
+            for( size_t i = 0; i < n; i++ )
+                dst[k][i] *= 180.0 / M_PI;
+        }
+    }
+    mbnc_close( ncid );
+    return true;
+}
+
+// True if every corner computed from the mesh lies within roundoff of one of the corners the
+// grid file gives for the same row, i.e. the file rows line up with the map rows.
+static bool grid_corners_match( const DataArray2D< double >& meshLon, const DataArray2D< double >& meshLat,
+                                const DataArray2D< double >& fileLon, const DataArray2D< double >& fileLat, size_t n )
+{
+    const double tol2 = 1.e-20;  // squared chord, ~6e-9 degrees
+    const size_t nm = meshLon.GetColumns(), nf = fileLon.GetColumns();
+    for( size_t i = 0; i < n; i++ )
+        for( size_t j = 0; j < nm; j++ )
+        {
+            double p[3], q[3];
+            RLLtoXYZ_Deg( meshLon[i][j], meshLat[i][j], p[0], p[1], p[2] );
+            bool found = false;
+            for( size_t k = 0; k < nf && !found; k++ )
+            {
+                RLLtoXYZ_Deg( fileLon[i][k], fileLat[i][k], q[0], q[1], q[2] );
+                found = ( p[0] - q[0] ) * ( p[0] - q[0] ) + ( p[1] - q[1] ) * ( p[1] - q[1] ) +
+                            ( p[2] - q[2] ) * ( p[2] - q[2] ) <
+                        tol2;
+            }
+            if( !found ) return false;
+        }
+    return true;
+}
+
+}  // namespace moab
+
+// A mesh read from a SCRIP grid carries the grid's cell centres as tags, also after conversion to
+// h5m and partitioning; use those for the FV sides rather than the corner means, so that the map's
+// xc/yc do not depend on whether the grid was read from the SCRIP file or from a converted mesh.
+// All ranks must have them, or the map would mix the two definitions. Collective.
+moab::ErrorCode moab::TempestOnlineMap::use_tagged_centres( DataArray1D< double >& dSourceCenterLon,
+                                                            DataArray1D< double >& dSourceCenterLat,
+                                                            DataArray1D< double >& dTargetCenterLon,
+                                                            DataArray1D< double >& dTargetCenterLat )
+{
+    for( int side = 0; side < 2; side++ )
+    {
+        if( ( side == 0 ? m_srcDiscType : m_destDiscType ) != DiscretizationType_FV ) continue;
+        DataArray1D< double >& cLon = ( side == 0 ? dSourceCenterLon : dTargetCenterLon );
+        DataArray1D< double >& cLat = ( side == 0 ? dSourceCenterLat : dTargetCenterLat );
+        std::vector< double > tLon, tLat;
+        MB_CHK_ERR( m_remapper->GetGridCenters( side == 0 ? Remapper::SourceMesh : Remapper::TargetMesh, tLon, tLat ) );
+        int have = ( cLon.GetRows() == 0 || tLon.size() == cLon.GetRows() ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        int localHave = have;
+        MPI_Allreduce( &localHave, &have, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+#endif
+        if( !have ) continue;
+        for( size_t i = 0; i < tLon.size(); i++ )
+        {
+            cLon[i] = tLon[i];
+            cLat[i] = tLat[i];
+        }
+    }
+    return moab::MB_SUCCESS;
+}
+
+#ifdef MOAB_HAVE_MPI
+
 int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigned int >& gdofmap,
                                                       DataArray1D< double >& vecFaceArea,
                                                       DataArray1D< double >& dCenterLon,
@@ -361,6 +556,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             *m_meshInput, dSourceCenterLon, dSourceCenterLat, dSourceVertexLon, dSourceVertexLat,
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_source_edges );
+        accurate_latitudes( *m_meshInput, dSourceCenterLat, dSourceVertexLat,
+                            this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
+        pad_vertex_coordinates( *m_meshInput, dSourceVertexLon, dSourceVertexLat,
+                                this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
 
         vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
@@ -396,6 +595,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             *m_meshOutput, dTargetCenterLon, dTargetCenterLat, dTargetVertexLon, dTargetVertexLat,
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_target_edges );
+        accurate_latitudes( *m_meshOutput, dTargetCenterLat, dTargetVertexLat,
+                            this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
+        pad_vertex_coordinates( *m_meshOutput, dTargetVertexLon, dTargetVertexLat,
+                                this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
 
         vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
@@ -478,6 +681,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
 #endif
     }
 
+    MB_CHK_ERR( use_tagged_centres( dSourceCenterLon, dSourceCenterLat, dTargetCenterLon, dTargetCenterLat ) );
+
     // first move data if in parallel
 #if defined( MOAB_HAVE_MPI )
     int max_row_dof, max_col_dof;  // output; arrays will be re-distributed in chunks [maxdof/size]
@@ -523,6 +728,65 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     int offbuf[3] = { 0, 0, 0 };
     int globuf[5] = { (int)nA, (int)nB, nS, nSourceNodesPerFace, nTargetNodesPerFace };
 #endif
+
+    // The centres and corners above are rebuilt from the mesh: centres are corner averages, and
+    // corners have been through xyz and vertex merging (which also folds the two pole corners of
+    // a lat-lon cell into one). When a side of an FV map comes from a SCRIP grid file, named in
+    // domain_a / domain_b, copy that file's values instead, as TempestRemap does. The file row is
+    // GLOBAL_ID - 1, the FV DoF, which is also the map row written here at offbuf.
+    for( int side = 0; side < 2; side++ )
+    {
+        if( ( side == 0 ? m_srcDiscType : m_destDiscType ) != DiscretizationType_FV ) continue;
+        std::map< std::string, std::string >::const_iterator fit = attrMap.find( side == 0 ? "domain_a" : "domain_b" );
+        if( fit == attrMap.end() || fit->second.empty() ) continue;
+
+        const unsigned n           = ( side == 0 ? nA : nB );
+        DataArray1D< double >& cLon = ( side == 0 ? dSourceCenterLon : dTargetCenterLon );
+        DataArray1D< double >& cLat = ( side == 0 ? dSourceCenterLat : dTargetCenterLat );
+        DataArray2D< double >& vLon = ( side == 0 ? dSourceVertexLon : dTargetVertexLon );
+        DataArray2D< double >& vLat = ( side == 0 ? dSourceVertexLat : dTargetVertexLat );
+
+        DataArray1D< double > fLon, fLat;
+        DataArray2D< double > fvLon, fvLat;
+        int nCorners = 0;
+        if( !read_scrip_grid_coordinates( fit->second,
+#ifdef MOAB_HAVE_MPI
+                                          m_pcomm->comm(),
+#endif
+                                          (int)rank, (int)size, (size_t)globuf[side], (size_t)offbuf[side], n, fLon,
+                                          fLat, fvLon, fvLat, nCorners ) )
+            continue;
+
+        int aligned = grid_corners_match( vLon, vLat, fvLon, fvLat, n ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        int localAligned = aligned;
+        MPI_Allreduce( &localAligned, &aligned, 1, MPI_INT, MPI_MIN, m_pcomm->comm() );
+#endif
+        if( !aligned )
+        {
+            if( rank == 0 )
+                std::cout << "  [WriteParallelMap]: cells of " << fit->second
+                          << " do not line up with the map rows; writing coordinates computed from the mesh\n";
+            continue;
+        }
+
+        cLon.Allocate( n );
+        cLat.Allocate( n );
+        vLon.Allocate( n, nCorners );
+        vLat.Allocate( n, nCorners );
+        for( unsigned i = 0; i < n; i++ )
+        {
+            cLon[i] = fLon[i];
+            cLat[i] = fLat[i];
+            for( int j = 0; j < nCorners; j++ )
+            {
+                vLon[i][j] = fvLon[i][j];
+                vLat[i][j] = fvLat[i][j];
+            }
+        }
+        ( side == 0 ? nSourceNodesPerFace : nTargetNodesPerFace ) = nCorners;
+        globuf[3 + side]                                           = nCorners;
+    }
 
     std::vector< std::string > srcdimNames, tgtdimNames;
     std::vector< int > srcdimSizes, tgtdimSizes;
@@ -922,6 +1186,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             *m_meshInput, dSourceCenterLon, dSourceCenterLat, dSourceVertexLon, dSourceVertexLat,
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ) /* fLatLon = false */,
             m_remapper->max_source_edges );
+        accurate_latitudes( *m_meshInput, dSourceCenterLat, dSourceVertexLat,
+                            this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
+        pad_vertex_coordinates( *m_meshInput, dSourceVertexLon, dSourceVertexLat,
+                                this->m_remapper->m_source_type == moab::TempestRemapper::RLL );
 
         vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
@@ -957,6 +1225,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             *m_meshOutput, dTargetCenterLon, dTargetCenterLat, dTargetVertexLon, dTargetVertexLat,
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ) /* fLatLon = false */,
             m_remapper->max_target_edges );
+        accurate_latitudes( *m_meshOutput, dTargetCenterLat, dTargetVertexLat,
+                            this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
+        pad_vertex_coordinates( *m_meshOutput, dTargetVertexLon, dTargetVertexLat,
+                                this->m_remapper->m_target_type == moab::TempestRemapper::RLL );
 
         vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
         for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
@@ -981,13 +1253,15 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
         }
     }
 
+    MB_CHK_ERR( use_tagged_centres( dSourceCenterLon, dSourceCenterLat, dTargetCenterLon, dTargetCenterLat ) );
+
     moab::EntityHandle& m_meshOverlapSet = m_remapper->m_overlap_set;
     int tot_src_ents                     = m_remapper->m_source_entities.size();
     int tot_tgt_ents                     = m_remapper->m_target_entities.size();
     int tot_src_size                     = dSourceCenterLon.GetRows();
-    int tot_tgt_size                     = m_dTargetCenterLon.GetRows();
+    int tot_tgt_size                     = dTargetCenterLon.GetRows();
     int tot_vsrc_size                    = dSourceVertexLon.GetRows() * dSourceVertexLon.GetColumns();
-    int tot_vtgt_size                    = m_dTargetVertexLon.GetRows() * m_dTargetVertexLon.GetColumns();
+    int tot_vtgt_size                    = dTargetVertexLon.GetRows() * dTargetVertexLon.GetColumns();
 
     const int weightMatNNZ = this->NumEmittedNonZeros();
     moab::Tag tagMapMetaData, tagMapIndexRow, tagMapIndexCol, tagMapValues, srcEleIDs, tgtEleIDs;
@@ -1244,8 +1518,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
                     "Setting local tag data failed" );
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagSrcCoordsCLat, &m_meshOverlapSet, 1, &srccoordsclatvals_d, &dsize ),
                     "Setting local tag data failed" );
-    const void* tgtcoordsclonvals_d = &m_dTargetCenterLon[0];
-    const void* tgtcoordsclatvals_d = &m_dTargetCenterLat[0];
+    const void* tgtcoordsclonvals_d = &dTargetCenterLon[0];
+    const void* tgtcoordsclatvals_d = &dTargetCenterLat[0];
     dsize                           = vecTargetFaceArea.GetRows();
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagTgtCoordsCLon, &m_meshOverlapSet, 1, &tgtcoordsclonvals_d, &dsize ),
                     "Setting local tag data failed" );
@@ -1260,9 +1534,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
                     "Setting local tag data failed" );
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagSrcCoordsVLat, &m_meshOverlapSet, 1, &srccoordsvlatvals_d, &dsize ),
                     "Setting local tag data failed" );
-    const void* tgtcoordsvlonvals_d = &( m_dTargetVertexLon[0][0] );
-    const void* tgtcoordsvlatvals_d = &( m_dTargetVertexLat[0][0] );
-    dsize                           = m_dTargetVertexLon.GetRows() * m_dTargetVertexLon.GetColumns();
+    const void* tgtcoordsvlonvals_d = &( dTargetVertexLon[0][0] );
+    const void* tgtcoordsvlatvals_d = &( dTargetVertexLat[0][0] );
+    dsize                           = dTargetVertexLon.GetRows() * dTargetVertexLon.GetColumns();
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagTgtCoordsVLon, &m_meshOverlapSet, 1, &tgtcoordsvlonvals_d, &dsize ),
                     "Setting local tag data failed" );
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagTgtCoordsVLat, &m_meshOverlapSet, 1, &tgtcoordsvlatvals_d, &dsize ),

@@ -78,7 +78,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `-m`, `--method <name>` | string (repeatable) | `fv` | Discretization method for source then target. One of `fv`, `cgll`, `dgll`, `pcloud`. Give the flag twice (one per side) for asymmetric pairs. |
 | `-o`, `--order <N>` | int (repeatable) | `1` | Discretization order for source then target, in the range 1–4. Give twice for asymmetric pairs; a single value applies to both sides. |
 | `-g`, `--global_id <tag>` | string (repeatable) | `GLOBAL_ID` | Tag name carrying global DoF IDs for source then target. Spectral element meshes typically use `GLOBAL_DOFS` instead of `GLOBAL_ID`. |
-| `--fvmethod <name>` | string | `none` | FV-FV sub-method. One of `invdist`, `delaunay`, `bilin`, `intbilin`, `intbilingb`, `none`. Any value other than `none` turns conservation off; `bilin` and `delaunay` also skip the intersection. |
+| `--fvmethod <name>` | string | `none` | FV-FV sub-method. One of `invdist`, `delaunay`, `bilin`, `intbilin`, `intbilingb`, `none`. Any value other than `none` turns conservation off; `bilin` and `delaunay` also skip the intersection. The value may also be a `;`-separated list of at most one of these methods and/or `normalize`, which scales every row of the finished map to sum to one for any discretization; for example `--fvmethod "bilin;normalize"`. |
 | `--nobubble` | flag | off | Do not use bubble functions on interior of spectral element nodes. |
 
 ### Intersection / coverage tuning
@@ -93,6 +93,10 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `--rrmgrids` | flag | off | The source and target domains need not coincide (e.g. a regionally-refined mesh, or meshes with holes). Cell areas are taken from the actual overlap where a cell is only partially covered, and the covered fraction is reported. |
 | `--ghost <N>` | int | auto | Number of ghost layers in the coverage mesh. Auto-selects `0` for FV order 1 and for a `cgll`/`dgll` source, `p+1` for FV order `p > 1`, `2` for `--fvmethod bilin`, and `3` for `--fvmethod delaunay`, `invdist`, `intbilin` or `intbilingb`, whose stencils read the coverage mesh. `-2` gives every rank the whole source mesh. Override only if you know you need more. |
 | `--boxeps <eps>` | double | `1e-7` | Tolerance used for bounding-box checks during the intersection. |
+| `--tolerance <eps>` | double | `1e-12` | Distance at which intersection points are matched to existing mesh nodes and edges (TempestRemap's `ReferenceTolerance`). |
+| `--area_method <name>` | string | `vos` | Spherical area formula: `vos` (Van Oosterom–Strackee), `lhuiller`, `girard`, `gquad` (Gauss quadrature). |
+| `--sliver_area <a>` | double | `0` (off) | Intersection polygons with a smaller area are dropped instead of being emitted as overlap cells. Their area is lost, so the overlap no longer recovers the mesh areas to roundoff. |
+| `--vertex_collapse <d>` | double | `1e-12` | Intersection vertices closer than this are collapsed into one. |
 
 ### Weights & filters
 
@@ -105,6 +109,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `--limiter <N>` | int | 0 | Non-linear CAAS post-filter applied to the projected field in the `--verify` application: 1 = global, 2 = local, 3 = local with adjacent cells, 4 = QLT. It does not change the weights that are written. |
 | `--gll_assembly <mode>` | string | `exchange` | How the rows of a continuous-GLL target are assembled across ranks: `exchange` or `legacy` (see `MOAB_GLL_ASSEMBLY` below). |
 | `--sparseconstraints` | flag | off | Use a sparse solver for constraints — recommended when the source/target has high-valence cells (typical of high-res RLL). |
+| `--gll_assembly <mode>` | string | `exchange` | How the rows of a `cgll` target are assembled across ranks: `exchange` (identical on any rank count) or `legacy` (each rank writes its partial rows; for A/B comparison only). |
 
 ### Validation / verification
 
@@ -150,13 +155,17 @@ When pairing two different discretizations you must give `--method`, `--order`, 
 
 ## Parallel execution
 
-Just prefix with an MPI launcher:
+Prefix with an MPI launcher. A `.h5m` input must be partitioned first; NetCDF grids are partitioned on read:
 
 ```bash
+mbpart 8 -z RCB source.h5m source_p8.h5m
+mbpart 8 -z RCB target.h5m target_p8.h5m
 mpiexec -n 8  mbtempest --type 5 \
-    --load source.h5m --load target.h5m \
+    --load source_p8.h5m --load target_p8.h5m \
     --weights --file weights.nc
 ```
+
+The map is bit-for-bit the same on any number of ranks, coordinates included; `mbcmpmaps -t 0` checks it.
 
 The intersection, weight computation, and output write all parallelize via MPI. `.h5m` inputs are read with `PARALLEL=READ_PART;PARTITION=PARALLEL_PARTITION;PARALLEL_RESOLVE_SHARED_ENTS`, so partition both meshes with [`mbpart`](mbpart.md) into at least as many parts as ranks: a rank that receives no elements aborts the run. Writing a `.nc` map on more than one rank needs parallel NetCDF or PnetCDF; without it the map is written to `<base>.h5m`. For very large grids combine with:
 
@@ -167,7 +176,7 @@ mbtempest --type 5 --load ... --load ... \
     --intx intx.h5m
 ```
 
-Add `--rrmgrids` when the two meshes do not cover the same domain. It is a correctness
+`--rrmgrids` (deprecated) is for meshes that do not cover the same domain. It is a correctness
 flag, not a performance one: it tells the area correction that a partially covered cell
 should take its area from the overlap rather than from geometry.
 
@@ -177,7 +186,7 @@ should take its area from the overlap rather than from geometry.
 
 - Mesh generation (modes 0–2): TempestRemap's Exodus-style NetCDF file. With a `--file` name ending in `.h5m`, that file is written to `<base>.g` and the mesh is also written as MOAB `.h5m`. There is no SCRIP grid writer here; use [`mbconvert`](mbconvert.md) for that.
 - Overlap meshes: TempestRemap NetCDF in `--file` (mode 3); MOAB `.h5m` in `--intx` (mode 5).
-- Weight maps: `.nc` (SCRIP); a name with any other extension is written in MOAB's HDF5 map format. Reload with [`compareMaps`](compareMaps.md) for diffing, or via `iMOAB_LoadMapFile` in the E3SM coupler.
+- Weight maps: `.nc` (SCRIP); a name with any other extension is written in MOAB's HDF5 map format. For an FV side read from a SCRIP grid, the map's `xc`/`yc`/`xv`/`yv` are copied from that file, as in TempestRemap. A SCRIP grid converted to `.h5m` (`mbconvert`, then `mbpart`) keeps its centres as the `GRID_CENTER_LON`/`GRID_CENTER_LAT` cell tags, so its `xc`/`yc` are the file's too, and its corners come from the mesh vertices within an ulp or two of the file's. For other meshes, centres are the normalised means of the corners. Reload with [`compareMaps`](compareMaps.md) for diffing, or via `iMOAB_LoadMapFile` in the E3SM coupler.
 
 ## Diagnostic dumps (environment variables)
 
@@ -228,5 +237,6 @@ Comparison scripts for these dumps live with the `mbtempest` regression suite.
 
 - [`mbIntxCheck`](mbIntxCheck.md) — `mbintxchk`, verify a generated intersection mesh
 - [`compareMaps`](compareMaps.md) — `mbcmpmaps`, diff two weight maps in SCRIP format
+- [mbtempest versus TempestRemap maps](mbtempest_vs_tempestremap.md) — why the two differ, and why matching TempestRemap is not a goal
 - [`mbconvert`](mbconvert.md) — for converting outputs to other formats (e.g. emitting a generated CS mesh as SCRIP via `-o WRITE_FORMAT=SCRIP`)
 - TempestRemap upstream: <https://github.com/ClimateGlobalChange/tempestremap>

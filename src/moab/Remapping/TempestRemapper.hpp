@@ -230,6 +230,19 @@ class TempestRemapper : public Remapper
         return rrmgrids;
     }
 
+    /**
+     * @brief Robustness tolerances for the intersection mesh, forwarded to Intx2Mesh.
+     *
+     * Intersection polygons smaller than @p sliver_area are discarded (0 = keep all; discarding
+     * loses their area), and vertices closer together than @p vertex_collapse are merged.
+     * Must be set before ConstructCoveringSet() to take effect.
+     */
+    void SetIntersectionTolerances( double sliver_area, double vertex_collapse )
+    {
+        m_sliver_area_tol     = sliver_area;
+        m_vertex_collapse_tol = vertex_collapse;
+    }
+
     moab::ErrorCode ValidateGlobalIds( bool throw_error = true );
 
   private:
@@ -540,6 +553,20 @@ class TempestRemapper : public Remapper
      */
     ErrorCode GetIMasks( Remapper::IntersectionContext ctx, std::vector< int >& masks );
 
+    /**
+     * @brief Get the cell centres a SCRIP grid gave for the cells of a mesh, if it carries them
+     *
+     * The SCRIP reader keeps grid_center_lon/lat as the GRID_CENTER_LON / GRID_CENTER_LAT cell
+     * tags (degrees), and they survive conversion to h5m and partitioning.
+     *
+     * @param ctx Intersection context (source or target)
+     * @param lon,lat Centres in degrees, one per cell in the order of the masks; left empty if
+     *        the mesh is a point cloud or any of its cells has no centre tag
+     * @return ErrorCode indicating the status of the get operation
+     */
+    ErrorCode GetGridCenters( Remapper::IntersectionContext ctx, std::vector< double >& lon,
+                              std::vector< double >& lat );
+
   public:  // public members
     /**
      * @brief Flag indicating whether the workflow is in offline mode.
@@ -698,6 +725,10 @@ class TempestRemapper : public Remapper
     moab::Range        m_covering_source_vertices;
 
     IntxAreaUtils::AreaMethod m_area_method = IntxAreaUtils::DEFAULT_AREA_METHOD;
+
+    // Forwarded to Intx2Mesh in ConstructCoveringSet; see SetIntersectionTolerances().
+    double m_sliver_area_tol     = Intx2Mesh::DEFAULT_SLIVER_AREA_TOL;
+    double m_vertex_collapse_tol = Intx2Mesh::DEFAULT_VERTEX_COLLAPSE_TOL;
 
     bool rrmgrids       = false;
     bool is_parallel    = false;
