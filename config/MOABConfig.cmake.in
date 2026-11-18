@@ -1,11 +1,21 @@
 # Config file for MOAB; use the CMake find_package() function to pull this into
 # your own CMakeLists.txt file.
 #
-# This file defines the following variables:
+# Preferred use:
+#   find_package(MOAB REQUIRED)
+#   target_link_libraries(myapp PRIVATE MOAB::MOAB)
+# MOAB::MOAB (and the plain MOAB target) carry MOAB's include directories,
+# those of the TPLs it was built with, the compile definitions its headers
+# need, and its link dependencies -- the same targets and variables the
+# MOABConfig.cmake of a CMake-built MOAB provides.
+#
+# This file also defines the following variables:
 # MOAB_FOUND        - boolean indicating that MOAB is found
-# MOAB_VERSION   - version of MOAB
-# MOAB_INCLUDE_DIRS - include directories from which to pick up MOAB includes
-# MOAB_LIBRARIES    - libraries need to link to MOAB; use this in target_link_libraries for MOAB-dependent targets
+# MOAB_VERSION      - version of MOAB
+# MOAB_INCLUDE_DIRS - include directories from which to pick up MOAB includes (MOAB's and its TPLs')
+# MOAB_DEFINITIONS  - compile definitions MOAB's headers need (e.g. HAVE_TEMPEST_CONFIG_H)
+# MOAB_LIBRARY_DIRS - directory holding libMOAB
+# MOAB_LIBRARIES    - list of link items for MOAB and its dependencies; use this in target_link_libraries for MOAB-dependent targets
 # MOAB_CXX, MOAB_CC, MOAB_F77, MOAB_FC - compilers used to compile MOAB
 # MOAB_CXXFLAGS, MOAB_CCFLAGS, MOAB_FFLAGS, MOAB_FCFLAGS - compiler flags used to compile MOAB; possibly need to use these in add_definitions or CMAKE_<LANG>_FLAGS_<MODE> 
 
@@ -69,22 +79,28 @@ get_filename_component(MOAB_CMAKE_DIR "${CMAKE_CURRENT_LIST_FILE}" PATH)
 
 include (${MOAB_CMAKE_DIR}/ResolveCompilerPaths.cmake)
 
+# Link dependencies and TPL compile flags, exactly as in moab.make, split
+# into CMake lists.
 set (MOAB_PACKAGE_LIBS "@EXPORT_LDFLAGS@ @TEMPESTREMAP_LIBS@ @ZOLTAN_LIBS@ @PNETCDF_LIBS@ @NETCDF_LIBS@ @CGNS_LIBS@ @HDF5_LIBS@ @DAMSEL_LIBS@ @CCMIO_LIBS@ @PARMETIS_LIBS@ @METIS_LIBS@ @LAPACK_LIBS@ @BLAS_LIBS@ @LIBS@")
-string(STRIP "${MOAB_PACKAGE_LIBS}" MOAB_PACKAGE_LIBS)
-#set(MOAB_PACKAGE_LIBS_LIST ${MOAB_PACKAGE_LIBS})
-#separate_arguments(MOAB_PACKAGE_LIBS_LIST)
-#list(REMOVE_DUPLICATES MOAB_PACKAGE_LIBS_LIST)
-#set(MOAB_PACKAGE_LIBS "${MOAB_PACKAGE_LIBS_LIST}")
+separate_arguments(MOAB_PACKAGE_LIBS UNIX_COMMAND "${MOAB_PACKAGE_LIBS}")
 
-set (MOAB_PACKAGE_INCLUDES_LIST "@ZOLTAN_INC_FLAGS@ @PNETCDF_CPPFLAGS@ @NETCDF_CPPFLAGS@ @HDF5_CPPFLAGS@ @PARMETIS_INCLUDES@ @METIS_INCLUDES@ @TEMPESTREMAP_INCLUDE@ @EIGEN3_INCLUDES@" )
-string(STRIP "${MOAB_PACKAGE_INCLUDES_LIST}" MOAB_PACKAGE_INCLUDES_LIST)
-RESOLVE_INCLUDES(MOAB_PACKAGE_INCLUDES "${MOAB_PACKAGE_INCLUDES_LIST}")
-separate_arguments(MOAB_PACKAGE_INCLUDES)
-list(REMOVE_DUPLICATES MOAB_PACKAGE_INCLUDES)
-
-#if(NOT TARGET MOAB AND NOT MOAB_BINARY_DIR)
-#  include("${MOAB_CMAKE_DIR}/MOABTargets.cmake")
-#endif()
+set (_moab_tpl_flags "@ZOLTAN_INC_FLAGS@ @PNETCDF_CPPFLAGS@ @NETCDF_CPPFLAGS@ @HDF5_CPPFLAGS@ @PARMETIS_INCLUDES@ @METIS_INCLUDES@ @TEMPESTREMAP_INCLUDE@ @EIGEN3_INCLUDES@")
+separate_arguments(_moab_tpl_flags UNIX_COMMAND "${_moab_tpl_flags}")
+set(MOAB_PACKAGE_INCLUDES "")
+set(MOAB_DEFINITIONS "")
+foreach(_moab_flag IN LISTS _moab_tpl_flags)
+  if(_moab_flag MATCHES "^-I(.+)")
+    list(APPEND MOAB_PACKAGE_INCLUDES "${CMAKE_MATCH_1}")
+  elseif(_moab_flag MATCHES "^-D(.+)")
+    list(APPEND MOAB_DEFINITIONS "${CMAKE_MATCH_1}")
+  endif()
+endforeach()
+if(MOAB_PACKAGE_INCLUDES)
+  list(REMOVE_DUPLICATES MOAB_PACKAGE_INCLUDES)
+endif()
+if(MOAB_DEFINITIONS)
+  list(REMOVE_DUPLICATES MOAB_DEFINITIONS)
+endif()
 
 # Target information
 if(MOAB_USE_HDF5)
@@ -93,9 +109,46 @@ if(MOAB_USE_HDF5)
   endif()
 endif()
 
-set(MOAB_LIBRARY_DIRS "@prefix@/lib")
-set(MOAB_INCLUDE_DIRS "@prefix@/include" ${MOAB_PACKAGE_INCLUDES})
+# Install locations, relative to this file ($libdir/cmake/MOAB) so that
+# "make prefix=... install" and DESTDIR staging keep working.
+get_filename_component(MOAB_LIBRARY_DIRS "${MOAB_CMAKE_DIR}/../.." ABSOLUTE)
+get_filename_component(_moab_prefix "${MOAB_LIBRARY_DIRS}/.." ABSOLUTE)
+if(EXISTS "${_moab_prefix}/include/moab/Core.hpp")
+  set(_moab_includedir "${_moab_prefix}/include")
+else()
+  set(_moab_includedir "@prefix@/include")
+endif()
+set(MOAB_INCLUDE_DIRS "${_moab_includedir}" ${MOAB_PACKAGE_INCLUDES})
 
 set(MOAB_LIBS "-lMOAB")
-set(MOAB_LIBRARIES "-L@prefix@/lib ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS}")
+set(MOAB_LIBRARIES "-L${MOAB_LIBRARY_DIRS}" ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS})
 
+# Imported targets, matching those of a CMake-built MOAB.
+if(NOT TARGET MOAB)
+  set(_moab_lib "")
+  foreach(_moab_cand libMOAB.so libMOAB.dylib libMOAB.a)
+    if(EXISTS "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
+      set(_moab_lib "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
+      break()
+    endif()
+  endforeach()
+  if(_moab_lib)
+    add_library(MOAB UNKNOWN IMPORTED)
+    set_target_properties(MOAB PROPERTIES
+      IMPORTED_LOCATION "${_moab_lib}"
+      IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
+      INTERFACE_INCLUDE_DIRECTORIES "${MOAB_INCLUDE_DIRS}"
+      INTERFACE_COMPILE_DEFINITIONS "${MOAB_DEFINITIONS}"
+      INTERFACE_LINK_LIBRARIES "${MOAB_PACKAGE_LIBS}")
+  endif()
+endif()
+if(TARGET MOAB AND NOT TARGET MOAB::MOAB)
+  add_library(MOAB::MOAB INTERFACE IMPORTED)
+  set_property(TARGET MOAB::MOAB PROPERTY INTERFACE_LINK_LIBRARIES MOAB)
+endif()
+
+include(FindPackageHandleStandardArgs)
+find_package_handle_standard_args(MOAB
+  REQUIRED_VARS MOAB_LIBRARIES MOAB_INCLUDE_DIRS
+  VERSION_VAR MOAB_VERSION
+  )
