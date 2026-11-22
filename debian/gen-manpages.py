@@ -46,7 +46,7 @@ TOOLS = {
     "mbcleantags": ("remove or rename tags in a MOAB mesh file",
                     ["mbcleantags [options]"],
                     "mbcleantags reads a mesh file, deletes or renames the requested tags and "
-                    "writes the result.", ["--help"], None),
+                    "writes the result.", ["--help"], "mbcleantags.md"),
     "mbcmpfiles": ("compare tag data between two .h5m files of the same mesh",
                    ["mbcmpfiles \\-i FILE1 \\-j FILE2 [\\-o OUT] [options]"],
                    "mbcmpfiles compares two MOAB .h5m files that describe the same mesh, "
@@ -63,16 +63,16 @@ TOOLS = {
                 ["mbdepth [\\-t TAG_NAME] INPUT_FILE OUTPUT_FILE"],
                 "mbdepth computes, for every element, its topological distance from the "
                 "boundary (skin) of the mesh, stores it in a tag (named with \\-t) and writes "
-                "the mesh to OUTPUT_FILE.", [], None),
+                "the mesh to OUTPUT_FILE.", [], "mbdepth.md"),
     "mbgsets": ("export entity-set parent/child relations as a graph",
                 ["mbgsets [options] INPUT_FILE [OUTPUT_FILE]"],
                 "mbgsets writes the parent/child relations between the entity sets of a mesh "
                 "file, such as the geometric topology sets, as a graph for inspection or "
-                "plotting.", ["-h"], None),
+                "plotting.", ["-h"], "mbgsets.md"),
     "mbhonodes": ("add higher-order nodes to an existing mesh",
                   ["mbhonodes [options] INPUT_FILE OUTPUT_FILE"],
                   "mbhonodes adds mid-edge, mid-face and mid-region nodes to the elements of "
-                  "a mesh, for example to turn hex8 elements into hex27 elements.", ["-h"], None),
+                  "a mesh, for example to turn hex8 elements into hex27 elements.", ["-h"], "mbhonodes.md"),
     "mbintxchk": ("verify a precomputed mesh intersection",
                   ["mbintxchk \\-s SOURCE \\-t TARGET \\-i INTERSECTION [options]"],
                   "mbintxchk checks an intersection mesh against its source and target "
@@ -82,12 +82,12 @@ TOOLS = {
     "mbmem": ("report the memory MOAB uses to hold a mesh",
               ["mbmem [\\-H|\\-b|\\-k|\\-m] FILE [FILE ...]"],
               "mbmem loads mesh files and reports the memory MOAB uses for entities, "
-              "adjacencies, sets and tags.", ["-h"], None),
+              "adjacencies, sets and tags.", ["-h"], "mbmem.md"),
     "mbmerge": ("merge mesh files or coincident entities",
                 ["mbmerge [options] INPUT_FILE [INPUT_FILE ...] OUTPUT_FILE"],
                 "mbmerge reads one or more mesh files and merges coincident vertices and "
                 "higher-dimensional entities, within a tolerance, before writing the result.",
-                ["-h"], None),
+                ["-h"], "mbmerge.md"),
     "mbpart": ("partition a mesh for parallel runs",
                ["mbpart [options] NUM_PARTS INPUT_FILE OUTPUT_FILE"],
                "mbpart partitions a mesh into the given number of parts with METIS or "
@@ -98,7 +98,7 @@ TOOLS = {
                   ["mbquality INPUT_FILE [OUTPUT_FILE]"],
                   "mbquality computes the verdict quality metrics of every element in a "
                   "mesh, prints summary statistics and, if OUTPUT_FILE is given, writes the "
-                  "mesh with the metrics stored as tags.", [], None),
+                  "mesh with the metrics stored as tags.", [], "mbquality.md"),
     "mbsize": ("list the entities in a mesh file with size statistics",
                ["mbsize [options] INPUT_FILE [INPUT_FILE ...]"],
                "mbsize prints, for each entity type in a mesh file, the number of entities "
@@ -113,7 +113,7 @@ TOOLS = {
                     ["mbslavepart [options]"],
                     "mbslavepart infers a partition for a slave mesh from the partition of "
                     "a master mesh that covers the same domain, so that overlapping parts of "
-                    "the two meshes are assigned to the same process.", ["--help"], None),
+                    "the two meshes are assigned to the same process.", ["--help"], "mbslavepart.md"),
     "mbsurfplot": ("plot the mesh of a geometric surface",
                    ["mbsurfplot [\\-g|\\-p|\\-s] SURFACE_ID INPUT_FILE"],
                    "mbsurfplot projects the mesh of one geometric surface to a plane and "
@@ -127,7 +127,7 @@ TOOLS = {
     "mbumr": ("refine a mesh uniformly",
               ["mbumr [options] INPUT_FILE [INPUT_FILE ...]"],
               "mbumr applies uniform mesh refinement to a mesh, one or more levels deep, "
-              "and writes the refined mesh hierarchy.", ["-h"], None),
+              "and writes the refined mesh hierarchy.", ["-h"], "mbumr.md"),
     "spheredecomp": ("build an all-hex mesh of spheres embedded in a substrate",
                      ["spheredecomp INPUT_MESH OUTPUT_MESH"],
                      "spheredecomp reads vertices tagged with sphere radii and builds an "
