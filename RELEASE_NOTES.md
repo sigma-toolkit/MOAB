@@ -51,7 +51,7 @@
 
 ### Fixes
 
-- *PR #777*: Autotools: `--without-mpi` no longer enables MPI (it made configure fail looking for MPI), and `--with-mpi` without a directory now finds the MPI compilers of the `mpicc` on `PATH`.
+- *PR #777*: Autotools: `--without-mpi` no longer enables MPI (it made configure fail looking for MPI), and `--with-mpi` without a directory now finds the MPI compilers of the `mpicc` on `PATH`. Likewise, `--without-eigen3` now disables Eigen3 (it was enabled whenever Eigen3 was found in a default location), and a bare `--with-eigen3` enables it.
 - *PR #777*: Examples: `ReadWriteTest` and `StructuredMeshSimple` now build and run against a serial MOAB (MPI calls were not guarded, and `StructuredMeshSimple` requested a parallel shared-entity resolve), and `UniformRefinement` builds without relying on an indirect `<memory>` include and no longer crashes when run without explicit degrees (it refined with degree 0; the default is now two levels of degree 2). Found by CMake `distcheck`, which builds the installed examples.
 - *PR #777*: Documentation pages for 15 more tools (mbcleantags, mbdepth, mbgsets, mbhonodes, mbmem, mbmerge, mbquality, mbslavepart, mbumr, mbedgesplit, mbaddnc, mbaddchunk, mbvisumap, h5mtoscrip, mcnpmit), installed with each tool and listed in the tool index; fixed the mbhonodes example and the mcnpmit argument check and message.
 - *PR #777*: Test fixes: the tool regression cases that read ExodusII meshes now require NetCDF instead of failing in builds without it, and the downstream-consumption test's Makefile, which `.gitignore` had kept out of the repository, was added so its `make` and pkg-config checks can run.
