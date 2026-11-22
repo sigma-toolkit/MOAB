@@ -45,7 +45,9 @@
 using moab::Core;
 using moab::EntityHandle;
 using moab::ErrorCode;
+#ifdef MOAB_HAVE_MPI
 using moab::ParallelComm;
+#endif
 
 namespace
 {
@@ -136,10 +138,22 @@ void print_config( const Config& config, int rank, int nprocs )
                   << std::endl;
     }
 }
+
+// Stop every process: MPI_Abort in a parallel build, exit() in a serial one
+[[noreturn]] void abort_run( int code )
+{
+#ifdef MOAB_HAVE_MPI
+    MPI_Abort( MPI_COMM_WORLD, code );
+#endif
+    std::exit( code );
+}
 }  // namespace
 
 int main( int argc, char** argv )
 {
+    int rank   = 0;
+    int nprocs = 1;
+#ifdef MOAB_HAVE_MPI
     // Initialize MPI
     int mpi_initialized = 0;
     MPI_Initialized( &mpi_initialized );
@@ -148,10 +162,9 @@ int main( int argc, char** argv )
         MPI_Init( &argc, &argv );
     }
 
-    int rank   = 0;
-    int nprocs = 1;
     MPI_Comm_rank( MPI_COMM_WORLD, &rank );
     MPI_Comm_size( MPI_COMM_WORLD, &nprocs );
+#endif
 
     try
     {
@@ -167,11 +180,13 @@ int main( int argc, char** argv )
         if( !moab )
         {
             std::cerr << "Error: Failed to create MOAB instance" << std::endl;
-            MPI_Abort( MPI_COMM_WORLD, 1 );
+            abort_run( 1 );
         }
 
+#ifdef MOAB_HAVE_MPI
         // Create parallel communication interface
         auto pcomm = std::make_unique< ParallelComm >( moab.get(), MPI_COMM_WORLD );
+#endif
 
         // Create a mesh set to store the loaded mesh
         EntityHandle mesh_set;
@@ -216,27 +231,29 @@ int main( int argc, char** argv )
         }
 
         // Clean up
+#ifdef MOAB_HAVE_MPI
         pcomm.reset();
+#endif
         moab.reset();
 
+#ifdef MOAB_HAVE_MPI
         // Only finalize MPI if we initialized it
         if( !mpi_initialized )
         {
             MPI_Finalize();
         }
+#endif
 
         return 0;
     }
     catch( const std::exception& e )
     {
         std::cerr << "Error on rank " << rank << ": " << e.what() << std::endl;
-        MPI_Abort( MPI_COMM_WORLD, 1 );
-        return 1;
+        abort_run( 1 );
     }
     catch( ... )
     {
         std::cerr << "Unknown error occurred on rank " << rank << std::endl;
-        MPI_Abort( MPI_COMM_WORLD, 1 );
-        return 1;
+        abort_run( 1 );
     }
 }
