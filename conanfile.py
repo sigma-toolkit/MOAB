@@ -69,5 +69,10 @@ class Moab(ConanFile):
         cmake.install()
 
     def package_info(self):
-        self.env_info.path.append(os.path.join(self.package_folder, "bin"))
         self.cpp_info.libs = ["MOAB"]
+        # Match the names MOAB's own install uses: find_package(MOAB) and MOAB::MOAB, MOAB.pc.
+        self.cpp_info.set_property("cmake_file_name", "MOAB")
+        self.cpp_info.set_property("cmake_target_name", "MOAB::MOAB")
+        self.cpp_info.set_property("pkg_config_name", "MOAB")
+        # The MOAB tools (mbconvert, mbsize, ...) are on PATH in the run environment.
+        self.runenv_info.prepend_path("PATH", os.path.join(self.package_folder, "bin"))
