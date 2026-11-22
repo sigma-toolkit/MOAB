@@ -1,0 +1,40 @@
+.TH MBSURFPLOT 1 "November 2026" "MOAB 5.7.0" "MOAB tools"
+.SH NAME
+mbsurfplot \- plot the mesh of a geometric surface
+.SH SYNOPSIS
+.B mbsurfplot
+[\-g|\-p|\-s] SURFACE_ID INPUT_FILE
+.SH DESCRIPTION
+mbsurfplot projects the mesh of one geometric surface to a plane and writes it to standard output as a gnuplot, PostScript or SVG plot.
+.SH OPTIONS
+The following is the tool's own usage summary:
+.PP
+.nf
+.ft CR
+Usage: mbsurfplot [\-g|\-p|\-s] <Surface_ID> <input_file>
+	\-g           \-  Write GNU Plot data file (default).
+	\-p           \-  Write encapsulated postscript file
+	\-s           \-  Write an SVG file
+	<Surface_ID> \-  ID of surface containing mesh to export (0 for entire file).
+	<input_file> \-  Mesh file to read.
+
+  This utility plots the mesh of a single geometric surface projected to a plane.  The output file is written to stdout.
+.ft
+.fi
+.SH NOTES
+This is the serial build of MOAB. The OpenMPI and MPICH builds of the same tool are installed in
+.I /usr/lib/<triplet>/moab/openmpi/bin
+and
+.I /usr/lib/<triplet>/moab/mpich/bin
+by the moab\-openmpi\-bin and moab\-mpich\-bin packages.
+.SH SEE ALSO
+.nh
+\fBh5minfo\fR(1), \fBh5mvalidate\fR(1), \fBhexmodops\fR(1), \fBmbcleantags\fR(1), \fBmbcmpfiles\fR(1), \fBmbconvert\fR(1), \fBmbdepth\fR(1), \fBmbgsets\fR(1), \fBmbhonodes\fR(1), \fBmbintxchk\fR(1), \fBmbmem\fR(1), \fBmbmerge\fR(1), \fBmbpart\fR(1), \fBmbquality\fR(1), \fBmbsize\fR(1), \fBmbskin\fR(1), \fBmbslavepart\fR(1), \fBmbtagprop\fR(1), \fBmbumr\fR(1), \fBspheredecomp\fR(1).
+.hy
+.PP
+The full documentation of this tool is in
+.IR \%/usr/share/doc/moab\-bin/mbsurfplot.md .
+.PP
+MOAB home page: https://sigma.cels.anl.gov/moab\-library/
+.SH AUTHORS
+The MOAB development team (Argonne National Laboratory and contributors).

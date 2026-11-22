@@ -17,6 +17,10 @@ moab (5.7.0-1) unstable; urgency=medium
   * Drop the ITAPS (iMesh, FBiGeom) interfaces and ParMETIS, build with
     Eigen3, require CMake >= 3.20.
   * Ship the CMake package configuration, pkg-config file and moab.make.
+  * Add manual pages for the command-line tools in moab-bin.
+  * Install the iMOAB Fortran module (imoab.mod) with dh_fortran_mod in the
+    gfortran module directory and depend on gfortran-mod-N; the copy next to
+    the headers is a link to it.
   * Update debian/copyright to the LGPL-3+ license of MOAB.
 
  -- Vijay Mahadevan <vijay.m@gmail.com>  Sun, 22 Nov 2026 12:00:00 -0600

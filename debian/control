@@ -4,6 +4,7 @@ Priority: optional
 Maintainer: Vijay Mahadevan <vijay.m@gmail.com>
 Uploaders: Nico Schlömer <nico.schloemer@gmail.com>
 Build-Depends: debhelper-compat (= 13),
+               dh-fortran-mod,
                cmake (>= 3.20),
                g++,
                gfortran,
@@ -48,6 +49,7 @@ Architecture: any
 Multi-Arch: same
 Depends: libmoab5 (= ${binary:Version}),
          ${misc:Depends},
+         ${fortran:Depends},
          libhdf5-dev, libmetis-dev, libeigen3-dev
 Description: Mesh-Oriented datABase (MOAB) - development files, serial
  MOAB is a component for representing and evaluating mesh data, with
@@ -94,6 +96,7 @@ Architecture: any
 Multi-Arch: same
 Depends: libmoab-openmpi5 (= ${binary:Version}),
          ${misc:Depends},
+         ${fortran:Depends},
          libhdf5-openmpi-dev, libopenmpi-dev, libtrilinos-zoltan-dev, libmetis-dev, libeigen3-dev
 Description: Mesh-Oriented datABase (MOAB) - development files, openmpi
  MOAB is a component for representing and evaluating mesh data, with
@@ -143,6 +146,7 @@ Architecture: any
 Multi-Arch: same
 Depends: libmoab-mpich5 (= ${binary:Version}),
          ${misc:Depends},
+         ${fortran:Depends},
          libhdf5-mpich-dev, libmpich-dev, libmetis-dev, libeigen3-dev
 Description: Mesh-Oriented datABase (MOAB) - development files, mpich
  MOAB is a component for representing and evaluating mesh data, with

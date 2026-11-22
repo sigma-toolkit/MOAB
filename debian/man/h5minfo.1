@@ -1,0 +1,30 @@
+.TH H5MINFO 1 "November 2026" "MOAB 5.7.0" "MOAB tools"
+.SH NAME
+h5minfo \- print the contents of a MOAB native HDF5 (.h5m) file
+.SH SYNOPSIS
+.B h5minfo
+FILE
+.SH DESCRIPTION
+h5minfo prints a summary of a MOAB native HDF5 (.h5m) file: the element groups, sets, tags and their sizes, read directly with the mhdf library without loading the mesh into MOAB.
+.SH OPTIONS
+The following is the tool's own usage summary:
+.PP
+.nf
+.ft CR
+Usage: h5minfo <filename>
+.ft
+.fi
+.SH NOTES
+This is the serial build of MOAB. The OpenMPI and MPICH builds of the same tool are installed in
+.I /usr/lib/<triplet>/moab/openmpi/bin
+and
+.I /usr/lib/<triplet>/moab/mpich/bin
+by the moab\-openmpi\-bin and moab\-mpich\-bin packages.
+.SH SEE ALSO
+.nh
+\fBh5mvalidate\fR(1), \fBhexmodops\fR(1), \fBmbcleantags\fR(1), \fBmbcmpfiles\fR(1), \fBmbconvert\fR(1), \fBmbdepth\fR(1), \fBmbgsets\fR(1), \fBmbhonodes\fR(1), \fBmbintxchk\fR(1), \fBmbmem\fR(1), \fBmbmerge\fR(1), \fBmbpart\fR(1), \fBmbquality\fR(1), \fBmbsize\fR(1), \fBmbskin\fR(1), \fBmbslavepart\fR(1), \fBmbsurfplot\fR(1), \fBmbtagprop\fR(1), \fBmbumr\fR(1), \fBspheredecomp\fR(1).
+.hy
+.PP
+MOAB home page: https://sigma.cels.anl.gov/moab\-library/
+.SH AUTHORS
+The MOAB development team (Argonne National Laboratory and contributors).

@@ -1,0 +1,33 @@
+.TH HEXMODOPS 1 "November 2026" "MOAB 5.7.0" "MOAB tools"
+.SH NAME
+hexmodops \- build sample meshes for local hex modification operations
+.SH SYNOPSIS
+.B hexmodops
+[\-g|\-h5m|\-vtk] {\-ap|\-foc|\-fs|\-cp|\-tcp|\-thp} ...
+.SH DESCRIPTION
+hexmodops builds small hexahedral meshes that illustrate the local hex modification operations (atomic pillow, face open\-collapse, face shrink, chord push, triple chord push, triple hex push) and writes them in ExodusII, MOAB native (.h5m) or VTK format.
+.SH OPTIONS
+The following is the tool's own usage summary:
+.PP
+.nf
+.ft CR
+Usage: hexmodops [\-g] [\-h5m] [\-vtk] {\-ap | \-foc | \-fs | \-cp | \-tcp | \-thp}
+.ft
+.fi
+.SH NOTES
+This is the serial build of MOAB. The OpenMPI and MPICH builds of the same tool are installed in
+.I /usr/lib/<triplet>/moab/openmpi/bin
+and
+.I /usr/lib/<triplet>/moab/mpich/bin
+by the moab\-openmpi\-bin and moab\-mpich\-bin packages.
+.SH SEE ALSO
+.nh
+\fBh5minfo\fR(1), \fBh5mvalidate\fR(1), \fBmbcleantags\fR(1), \fBmbcmpfiles\fR(1), \fBmbconvert\fR(1), \fBmbdepth\fR(1), \fBmbgsets\fR(1), \fBmbhonodes\fR(1), \fBmbintxchk\fR(1), \fBmbmem\fR(1), \fBmbmerge\fR(1), \fBmbpart\fR(1), \fBmbquality\fR(1), \fBmbsize\fR(1), \fBmbskin\fR(1), \fBmbslavepart\fR(1), \fBmbsurfplot\fR(1), \fBmbtagprop\fR(1), \fBmbumr\fR(1), \fBspheredecomp\fR(1).
+.hy
+.PP
+The full documentation of this tool is in
+.IR \%/usr/share/doc/moab\-bin/hexmodops.md .
+.PP
+MOAB home page: https://sigma.cels.anl.gov/moab\-library/
+.SH AUTHORS
+The MOAB development team (Argonne National Laboratory and contributors).

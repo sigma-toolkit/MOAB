@@ -1,0 +1,47 @@
+.TH MBHONODES 1 "November 2026" "MOAB 5.7.0" "MOAB tools"
+.SH NAME
+mbhonodes \- add higher-order nodes to an existing mesh
+.SH SYNOPSIS
+.B mbhonodes
+[options] INPUT_FILE OUTPUT_FILE
+.SH DESCRIPTION
+mbhonodes adds mid\-edge, mid\-face and mid\-region nodes to the elements of a mesh, for example to turn hex8 elements into hex27 elements.
+.SH OPTIONS
+The following is the tool's own usage summary:
+.PP
+.nf
+.ft CR
+Add higher order nodes to existing mesh, eg. hex8 to hex27 (default). Use available options as desired.
+
+mbhonodes tool reads a mesh file and adds higher order nodes.
+Options to add higher order nodes on all volume or face or edge elements of the mesh are supported
+Example1: Use the following command to create hex mid volume nodes, in.h5m is a hex8 mesh
+ \-> mbhonodes \-i in.h5m \-o o.h5m \-f \-e
+Example2: Use the following command to create hex27 mesh o2.h5m, in.h5m is a hex8 mesh
+ \-> mbhonodes \-i in.h5m \-o o2.h5m
+
+Usage: mbhonodes \-\-help | [options] <inFile,i>
+Arguments:
+  inFile,i : Specify the output file name string
+Options:
+  \-h [\-\-help]       : Show full help text
+  \-o [\-\-outFile] <arg>: Specify the output file name string (default outfile.h5m)
+  \-e [\-\-edge]       : DO NOT create mid nodes along edge (default=true)
+  \-f [\-\-face]       : DO NOT create face mid nodes (default=true)
+  \-v [\-\-volume]     : DO NOT create volume mid nodes (default=true)
+.ft
+.fi
+.SH NOTES
+This is the serial build of MOAB. The OpenMPI and MPICH builds of the same tool are installed in
+.I /usr/lib/<triplet>/moab/openmpi/bin
+and
+.I /usr/lib/<triplet>/moab/mpich/bin
+by the moab\-openmpi\-bin and moab\-mpich\-bin packages.
+.SH SEE ALSO
+.nh
+\fBh5minfo\fR(1), \fBh5mvalidate\fR(1), \fBhexmodops\fR(1), \fBmbcleantags\fR(1), \fBmbcmpfiles\fR(1), \fBmbconvert\fR(1), \fBmbdepth\fR(1), \fBmbgsets\fR(1), \fBmbintxchk\fR(1), \fBmbmem\fR(1), \fBmbmerge\fR(1), \fBmbpart\fR(1), \fBmbquality\fR(1), \fBmbsize\fR(1), \fBmbskin\fR(1), \fBmbslavepart\fR(1), \fBmbsurfplot\fR(1), \fBmbtagprop\fR(1), \fBmbumr\fR(1), \fBspheredecomp\fR(1).
+.hy
+.PP
+MOAB home page: https://sigma.cels.anl.gov/moab\-library/
+.SH AUTHORS
+The MOAB development team (Argonne National Laboratory and contributors).

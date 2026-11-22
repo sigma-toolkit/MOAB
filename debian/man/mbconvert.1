@@ -1,0 +1,84 @@
+.TH MBCONVERT 1 "November 2026" "MOAB 5.7.0" "MOAB tools"
+.SH NAME
+mbconvert \- convert mesh files between the formats MOAB supports
+.SH SYNOPSIS
+.B mbconvert
+[options] INPUT_FILE [INPUT_FILE ...] OUTPUT_FILE
+.SH DESCRIPTION
+mbconvert reads one or more mesh files and writes them in another format, chosen from the output file extension or with \-f. Subsets of the input (by material set, Dirichlet or Neumann set, geometric entity or dimension) can be extracted, and reader and writer options passed through with \-O and \-o.
+.SH OPTIONS
+The following is the tool's own usage summary:
+.PP
+.nf
+.ft CR
+ This program can be used to convert between mesh file
+ formats, extract a subset of a mesh file to a separate
+ file, or both.  The type of file to write is determined
+ from the file extension (e.g. ".vtk") portion of the
+ output file name.
+
+ While MOAB strives to export and import all data from
+ each supported file format, most file formats do
+ not support MOAB's entire data model.  Thus MOAB cannot
+ guarantee lossless conversion for any file formats
+ other than the native HDF5 representation.
+
+Usage: mbconvert [\-a <sat_file>|\-A] [\-t] [subset options] [\-f format] <input_file> [<input_file2> ...] <output_file>
+	\-f <format>    \- Specify output file format
+	\-a <acis_file> \- ACIS SAT file dumped by .cub reader (same as "\-O SAT_FILE=acis_file")
+	\-A             \- .cub file reader should not dump a SAT file (deprecated default)
+	\-o option      \- Specify write option. Repeat for multiple options.
+	                 Common write options:
+	                   WRITE_FORMAT={SCRIP|ESMF|DOMAIN}
+	                     Force NetCDF output into a specific grid layout
+	                     (overrides the source mesh's __MESH_TYPE tag).
+	                     Example: \-o WRITE_FORMAT=SCRIP in.nc out_scrip.nc
+	                   PARALLEL=WRITE_PART      (auto\-set under \-M)
+	                 See "Reader/Writer Options" in the MOAB docs for writer\-specific options.
+	\-O option      \- Specify read option. Repeat for multiple options.
+	                 See "Reader/Writer Options" in the MOAB docs for reader\-specific options.
+	\-t             \- Time read and write of files.
+	\-g             \- Enable verbose/debug output.
+	\-h             \- Print this help text and exit.
+	\-l             \- List available file formats and exit.
+	\-I dim       \- Generate internal entities of specified dimension.
+	\-\-             \- treat all subsequent options as file names
+	                 (allows file names beginning with '\-')
+  subset options:
+	Each of the following options should be followed by
+	a list of ids.  IDs may be separated with commas.
+	Ranges of IDs may be specified with a '\-' between
+	two values.  The list may not contain spaces.
+	\-v  \- Volume
+	\-s  \- Surface
+	\-c  \- Curve
+	\-V  \- Vertex
+	\-m  \- Material set (block)
+	\-d  \- Dirichlet set (nodeset)
+	\-n  \- Neumann set (sideset)
+	\-D  \- Parallel partitioning set (PARALLEL_PARTITION)
+	The presence of one or more of the following flags limits
+	the exported mesh to only elements of the corresponding
+	dimension.  Vertices are always exported.
+	\-1  \- Edges
+	\-2  \- Tri, Quad, Polygon
+	\-3  \- Tet, Hex, Prism, etc.
+.ft
+.fi
+.SH NOTES
+This is the serial build of MOAB. The OpenMPI and MPICH builds of the same tool are installed in
+.I /usr/lib/<triplet>/moab/openmpi/bin
+and
+.I /usr/lib/<triplet>/moab/mpich/bin
+by the moab\-openmpi\-bin and moab\-mpich\-bin packages.
+.SH SEE ALSO
+.nh
+\fBh5minfo\fR(1), \fBh5mvalidate\fR(1), \fBhexmodops\fR(1), \fBmbcleantags\fR(1), \fBmbcmpfiles\fR(1), \fBmbdepth\fR(1), \fBmbgsets\fR(1), \fBmbhonodes\fR(1), \fBmbintxchk\fR(1), \fBmbmem\fR(1), \fBmbmerge\fR(1), \fBmbpart\fR(1), \fBmbquality\fR(1), \fBmbsize\fR(1), \fBmbskin\fR(1), \fBmbslavepart\fR(1), \fBmbsurfplot\fR(1), \fBmbtagprop\fR(1), \fBmbumr\fR(1), \fBspheredecomp\fR(1).
+.hy
+.PP
+The full documentation of this tool is in
+.IR \%/usr/share/doc/moab\-bin/mbconvert.md .
+.PP
+MOAB home page: https://sigma.cels.anl.gov/moab\-library/
+.SH AUTHORS
+The MOAB development team (Argonne National Laboratory and contributors).

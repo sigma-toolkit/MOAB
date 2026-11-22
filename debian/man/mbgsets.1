@@ -1,0 +1,48 @@
+.TH MBGSETS 1 "November 2026" "MOAB 5.7.0" "MOAB tools"
+.SH NAME
+mbgsets \- export entity-set parent/child relations as a graph
+.SH SYNOPSIS
+.B mbgsets
+[options] INPUT_FILE [OUTPUT_FILE]
+.SH DESCRIPTION
+mbgsets writes the parent/child relations between the entity sets of a mesh file, such as the geometric topology sets, as a graph for inspection or plotting.
+.SH OPTIONS
+The following is the tool's own usage summary:
+.PP
+.nf
+.ft CR
+mbgsets: A tool to export entity set parent/child relations
+      for use as input to graphviz
+Usage: mbgsets [\-a | [\-g] [\-m] [\-n] ] <input_file>
+       mbgsets \-h
+  The default behavior is equivalent to "\-gmn".
+  If any of the following options are used to specify which
+  sets to output, then there are no defaults.  Only the
+  indicated sets will be output.
+  \-a  : write all sets (default is only geom, mesh, and named)
+  \-g  : write geometric topology sets
+  \-m  : write material sets and boundary condition sets
+  \-n  : write named sets
+  \-s  : label surface\-volume links with sense
+  The default link behavior is to both child links
+  and containment with solid lines.
+  \-P  : do not write child links
+  \-p  : write child links with dashed lines
+  \-C  : do not write containment links
+  \-c  : write containment links with dashed lines
+.ft
+.fi
+.SH NOTES
+This is the serial build of MOAB. The OpenMPI and MPICH builds of the same tool are installed in
+.I /usr/lib/<triplet>/moab/openmpi/bin
+and
+.I /usr/lib/<triplet>/moab/mpich/bin
+by the moab\-openmpi\-bin and moab\-mpich\-bin packages.
+.SH SEE ALSO
+.nh
+\fBh5minfo\fR(1), \fBh5mvalidate\fR(1), \fBhexmodops\fR(1), \fBmbcleantags\fR(1), \fBmbcmpfiles\fR(1), \fBmbconvert\fR(1), \fBmbdepth\fR(1), \fBmbhonodes\fR(1), \fBmbintxchk\fR(1), \fBmbmem\fR(1), \fBmbmerge\fR(1), \fBmbpart\fR(1), \fBmbquality\fR(1), \fBmbsize\fR(1), \fBmbskin\fR(1), \fBmbslavepart\fR(1), \fBmbsurfplot\fR(1), \fBmbtagprop\fR(1), \fBmbumr\fR(1), \fBspheredecomp\fR(1).
+.hy
+.PP
+MOAB home page: https://sigma.cels.anl.gov/moab\-library/
+.SH AUTHORS
+The MOAB development team (Argonne National Laboratory and contributors).
