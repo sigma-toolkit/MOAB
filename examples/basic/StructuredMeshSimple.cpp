@@ -148,8 +148,8 @@ int main( int argc, char** argv )
     int ilow  = 0;
     int ihigh = elements_per_side;
 
-#ifdef MOAB_HAVE_MPI
     int nprocs = 1;
+#ifdef MOAB_HAVE_MPI
     MPI_Comm_rank( MPI_COMM_WORLD, &rank );
     MPI_Comm_size( MPI_COMM_WORLD, &nprocs );
 
@@ -174,6 +174,13 @@ int main( int argc, char** argv )
     const moab::HomCoord high( ihigh, ( dimension > 1 ) ? elements_per_side : -1,
                                ( dimension > 2 ) ? elements_per_side : -1 );
 
+    // Shared entities are resolved (up to vertices) only in a parallel build; -1 means none
+#ifdef MOAB_HAVE_MPI
+    const int resolve_dim = 0;
+#else
+    const int resolve_dim = -1;
+#endif
+
     // Create the structured mesh box
     MB_CHK_SET_ERR( scd_interface->construct_box( low, high,
                                                   nullptr,  // No coordinates array
@@ -181,8 +188,8 @@ int main( int argc, char** argv )
                                                   box,      // Output parameter
                                                   nullptr,  // Periodicity
                                                   nullptr,  // Parallel data
-                                                  true,     // No coordinates
-                                                  0         // Resolve dimensionality
+                                                  true,     // Assign global ids
+                                                  resolve_dim  // Resolve shared entities up to this dimension
                                                   ),
                     "Failed to construct structured box" );
 
@@ -199,8 +206,9 @@ int main( int argc, char** argv )
     MB_CHK_SET_ERR( moab_instance->get_entities_by_dimension( 0, 0, vertices ), "Failed to get vertices" );
     MB_CHK_SET_ERR( moab_instance->get_entities_by_dimension( 0, dimension, elements ), "Failed to get elements" );
 
+    std::size_t global_entities_size[2] = { vertices.size(), elements.size() };
 #ifdef MOAB_HAVE_MPI
-    std::size_t local_entities_size[2] = { vertices.size(), elements.size() }, global_entities_size[2] = { 0, 0 };
+    std::size_t local_entities_size[2] = { vertices.size(), elements.size() };
     MPI_Allreduce( local_entities_size, global_entities_size, 2, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD );
 #endif
 
