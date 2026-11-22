@@ -179,8 +179,9 @@ accepts the same options as `install-moab.sh`. See `./suggest_configuration.sh -
 # Use libraries you already have; build whatever is missing
 HDF5_DIR=/opt/hdf5 NETCDF_DIR=/opt/netcdf ./install/install-moab.sh --download-metis
 
-# MOAB with CMake instead of autotools (same TPLs)
-./install/install-moab.sh --cmake --download-all
+# MOAB is built with CMake by default; the deprecated autotools build is
+# still available for this release (same TPLs)
+./install/install-moab.sh --autotools --download-all
 
 # Serial (no MPI) build
 ./install/install-moab.sh --serial-build --download-hdf5 --download-netcdf
