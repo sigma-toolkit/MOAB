@@ -18,6 +18,7 @@
 #include "moab/Core.hpp"
 #include "moab/NestedRefine.hpp"
 #include <iostream>
+#include <memory>
 #include <vector>
 #include <string>
 #include <cstdlib>
@@ -31,8 +32,13 @@ using moab::NestedRefine;
 
 namespace
 {
+#ifdef MOAB_HAVE_HDF5
 constexpr const char* DEFAULT_OUTPUT_FILE = "mesh_hierarchy.h5m";
+#else
+constexpr const char* DEFAULT_OUTPUT_FILE = "mesh_hierarchy.vtk";  // MOAB built without HDF5
+#endif
 constexpr int DEFAULT_REFINEMENT_LEVELS   = 2;
+constexpr int DEFAULT_REFINEMENT_DEGREE   = 2;  // NestedRefine supports degrees 2 and 3 (and 5 in 2D)
 
 void print_usage( const char* program_name )
 {
@@ -40,7 +46,7 @@ void print_usage( const char* program_name )
               << "  filename - Path to the input mesh file\n"
               << "  levelN_degree - (Optional) Degree of refinement for each level\n"
               << "                  If not specified, uses " << DEFAULT_REFINEMENT_LEVELS
-              << " levels with default degrees\n";
+              << " levels of degree " << DEFAULT_REFINEMENT_DEGREE << "\n";
 }
 
 std::vector< int > parse_refinement_levels( int argc, char* argv[] )
@@ -55,9 +61,9 @@ std::vector< int > parse_refinement_levels( int argc, char* argv[] )
             try
             {
                 int degree = std::stoi( argv[i] );
-                if( degree < 1 )
+                if( degree < 2 )
                 {
-                    throw std::invalid_argument( "Refinement degree must be at least 1" );
+                    throw std::invalid_argument( "Refinement degree must be at least 2" );
                 }
                 level_degrees.push_back( degree );
             }
@@ -69,8 +75,8 @@ std::vector< int > parse_refinement_levels( int argc, char* argv[] )
     }
     else
     {
-        // Default: two levels with default degrees
-        level_degrees.resize( DEFAULT_REFINEMENT_LEVELS );
+        // Default: DEFAULT_REFINEMENT_LEVELS levels of DEFAULT_REFINEMENT_DEGREE
+        level_degrees.assign( DEFAULT_REFINEMENT_LEVELS, DEFAULT_REFINEMENT_DEGREE );
     }
 
     return level_degrees;
