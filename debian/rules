@@ -1,30 +1,94 @@
 #!/usr/bin/make -f
 # -*- makefile -*-
+#
+# MOAB is built three times, as Debian builds HDF5:
+#   serial   HDF5 + METIS                      -> /usr (the default MOAB)
+#   openmpi  parallel HDF5 + METIS + Zoltan    -> /usr/lib/<triplet>/moab/openmpi
+#   mpich    parallel HDF5 + METIS             -> /usr/lib/<triplet>/moab/mpich
+# Debian's Zoltan (libtrilinos-zoltan) is built with OpenMPI, so only the OpenMPI
+# flavor uses it. The parallel flavors live in private prefixes with a RUNPATH, so
+# all three can be installed together.
 
-# Uncomment this to turn on verbose mode.
 #export DH_VERBOSE=1
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+include /usr/share/dpkg/architecture.mk
 
 # Parallel tests must not try to reach other hosts, cf.
 # <https://lists.debian.org/debian-science/2015/05/msg00054.html>
 export OMPI_MCA_plm_rsh_agent=/bin/false
 export OMPI_MCA_rmaps_base_oversubscribe=1
+export HYDRA_LAUNCHER=fork
+
+FLAVORS := serial openmpi mpich
+MOABPRIV := /usr/lib/$(DEB_HOST_MULTIARCH)/moab
+HDF5DIR := /usr/lib/$(DEB_HOST_MULTIARCH)/hdf5
+
+COMMON := -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+	-DBUILD_SHARED_LIBS=ON \
+	-DENABLE_HDF5=ON \
+	-DENABLE_METIS=ON \
+	-DENABLE_EIGEN=ON \
+	-DENABLE_FORTRAN=ON \
+	-DENABLE_BLASLAPACK=ON \
+	-DENABLE_MBCOUPLER=OFF \
+	-DENABLE_PYMOAB=OFF \
+	-DENABLE_TESTING=ON
+
+CONF_serial := -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_Fortran_COMPILER=gfortran \
+	-DENABLE_MPI=OFF -DHDF5_ROOT=$(HDF5DIR)/serial -DENABLE_ZOLTAN=OFF
+
+MPI_CONF = -DCMAKE_INSTALL_PREFIX=$(MOABPRIV)/$(1) -DCMAKE_INSTALL_LIBDIR=lib \
+	-DCMAKE_INSTALL_RPATH=$(MOABPRIV)/$(1)/lib \
+	-DCMAKE_C_COMPILER=mpicc.$(1) -DCMAKE_CXX_COMPILER=mpicxx.$(1) -DCMAKE_Fortran_COMPILER=mpif90.$(1) \
+	-DMPI_C_COMPILER=mpicc.$(1) -DMPI_CXX_COMPILER=mpicxx.$(1) -DMPI_Fortran_COMPILER=mpif90.$(1) \
+	-DMPIEXEC_EXECUTABLE=/usr/bin/mpiexec.$(1) \
+	-DENABLE_MPI=ON -DHDF5_ROOT=$(HDF5DIR)/$(1)
+
+CONF_openmpi := $(call MPI_CONF,openmpi) -DENABLE_ZOLTAN=ON -DZOLTAN_DIR=/usr
+CONF_mpich := $(call MPI_CONF,mpich) -DENABLE_ZOLTAN=OFF
 
 %:
 	dh $@ --buildsystem=cmake
 
 override_dh_auto_configure:
-	dh_auto_configure -- \
-	  -DCMAKE_C_COMPILER=mpicc \
-	  -DCMAKE_CXX_COMPILER=mpicxx \
-	  -DCMAKE_Fortran_COMPILER=mpif90 \
-	  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-	  -DBUILD_SHARED_LIBS=ON \
-	  -DENABLE_MPI=ON \
-	  -DENABLE_HDF5=ON \
-	  -DENABLE_METIS=ON \
-	  -DENABLE_EIGEN=ON \
-	  -DENABLE_FORTRAN=ON \
-	  -DENABLE_BLASLAPACK=ON \
-	  -DENABLE_TESTING=ON \
-	  -DENABLE_PYMOAB=OFF
+	dh_auto_configure --builddirectory=obj-serial -- $(COMMON) $(CONF_serial)
+	dh_auto_configure --builddirectory=obj-openmpi -- $(COMMON) $(CONF_openmpi)
+	dh_auto_configure --builddirectory=obj-mpich -- $(COMMON) $(CONF_mpich)
+
+override_dh_auto_build:
+	set -e; for f in $(FLAVORS); do dh_auto_build --builddirectory=obj-$$f; done
+
+# Test failures are fatal, except for a parallel flavor whose own mpiexec cannot
+# start a multi-rank job (debian/mpi-launch-check.sh): then the multi-rank tests
+# cannot pass whatever MOAB does, so warn and go on.
+override_dh_auto_test:
+ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
+	dh_auto_test --builddirectory=obj-serial
+	set -e; for f in openmpi mpich; do \
+	  if ! dh_auto_test --builddirectory=obj-$$f; then \
+	    if sh debian/mpi-launch-check.sh $$f; then exit 1; fi; \
+	    echo "WARNING: mpiexec.$$f cannot start a 2-rank job on this system;" \
+	         "ignoring the $$f test failures." >&2; \
+	  fi; \
+	done
+endif
+
+override_dh_auto_install:
+	set -e; for f in $(FLAVORS); do dh_auto_install --builddirectory=obj-$$f; done
+
+override_dh_auto_clean:
+	set -e; for f in $(FLAVORS); do dh_auto_clean --builddirectory=obj-$$f; done
+
+# The parallel flavors' libraries are in private directories that ldconfig does not
+# scan, so they need no ldconfig trigger.
+override_dh_makeshlibs:
+	dh_makeshlibs -Nlibmoab-openmpi5 -Nlibmoab-mpich5
+	dh_makeshlibs --no-scripts -plibmoab-openmpi5 -plibmoab-mpich5
+
+# The parallel flavors' tools find their libMOAB through RUNPATH in a private
+# directory; point dpkg-shlibdeps at the package that ships it.
+override_dh_shlibdeps:
+	dh_shlibdeps -plibmoab5 -pmoab-bin
+	set -e; for f in openmpi mpich; do \
+	  dh_shlibdeps -plibmoab-$${f}5 -pmoab-$$f-bin -l$(CURDIR)/debian/libmoab-$${f}5$(MOABPRIV)/$$f/lib; \
+	done

@@ -10,10 +10,15 @@ Build-Depends: debhelper-compat (= 13),
                libblas-dev,
                liblapack-dev,
                libeigen3-dev,
-               libhdf5-mpi-dev,
                libmetis-dev,
-               mpi-default-dev,
-               mpi-default-bin
+               libhdf5-dev,
+               libopenmpi-dev,
+               openmpi-bin,
+               libhdf5-openmpi-dev,
+               libtrilinos-zoltan-dev,
+               libmpich-dev,
+               mpich,
+               libhdf5-mpich-dev
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 Homepage: https://sigma.cels.anl.gov/moab-library/
@@ -24,7 +29,7 @@ Package: libmoab5
 Architecture: any
 Multi-Arch: same
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Description: Mesh-Oriented datABase (MOAB) - shared library
+Description: Mesh-Oriented datABase (MOAB) - shared library, serial
  MOAB is a component for representing and evaluating mesh data. MOAB can
  store structured and unstructured mesh, consisting of elements in the
  finite element "zoo" plus polygons and polyhedra. The functional
@@ -34,7 +39,8 @@ Description: Mesh-Oriented datABase (MOAB) - shared library
  than through individual entities, while also versatile enough to support
  individual entity access.
  .
- This package contains the shared library, built with MPI and HDF5.
+ This package contains the shared library of the serial build (HDF5, METIS).
+ It is installed in the default system paths.
 
 Package: libmoab-dev
 Section: libdevel
@@ -42,25 +48,121 @@ Architecture: any
 Multi-Arch: same
 Depends: libmoab5 (= ${binary:Version}),
          ${misc:Depends},
-         libeigen3-dev,
-         libhdf5-mpi-dev,
-         libmetis-dev,
-         mpi-default-dev
-Description: Mesh-Oriented datABase (MOAB) - development files
+         libhdf5-dev, libmetis-dev, libeigen3-dev
+Description: Mesh-Oriented datABase (MOAB) - development files, serial
  MOAB is a component for representing and evaluating mesh data, with
  support for structured and unstructured meshes, parallel mesh
  operations and climate remapping workflows.
  .
- This package contains the headers, the CMake package configuration,
- the pkg-config file and the moab.make makefile fragment needed to build
- applications against MOAB.
+ This package contains the headers, CMake package configuration,
+ pkg-config file and moab.make fragment of the serial build (HDF5, METIS).
+ It is installed in the default system paths.
 
 Package: moab-bin
 Section: science
 Architecture: any
 Depends: libmoab5 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
-Description: Mesh-Oriented datABase (MOAB) - command-line tools
+Description: Mesh-Oriented datABase (MOAB) - command-line tools, serial
  MOAB is a component for representing and evaluating mesh data.
  .
- This package contains the MOAB command-line tools, such as mbconvert,
- mbsize, mbpart and mbskin.
+ This package contains the MOAB command-line tools (mbconvert, mbsize,
+ mbpart, mbskin, ...) of the serial build (HDF5, METIS).
+ It is installed in the default system paths.
+
+Package: libmoab-openmpi5
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: Mesh-Oriented datABase (MOAB) - shared library, openmpi
+ MOAB is a component for representing and evaluating mesh data. MOAB can
+ store structured and unstructured mesh, consisting of elements in the
+ finite element "zoo" plus polygons and polyhedra. The functional
+ interface to MOAB is simple yet powerful, allowing the representation of
+ many types of metadata commonly found on the mesh. MOAB is optimized for
+ efficiency in space and time, based on access to mesh in chunks rather
+ than through individual entities, while also versatile enough to support
+ individual entity access.
+ .
+ This package contains the shared library of the OpenMPI build (parallel HDF5,
+ METIS, Zoltan).
+ It is installed under
+ /usr/lib/<triplet>/moab/openmpi.
+
+Package: libmoab-openmpi-dev
+Section: libdevel
+Architecture: any
+Multi-Arch: same
+Depends: libmoab-openmpi5 (= ${binary:Version}),
+         ${misc:Depends},
+         libhdf5-openmpi-dev, libopenmpi-dev, libtrilinos-zoltan-dev, libmetis-dev, libeigen3-dev
+Description: Mesh-Oriented datABase (MOAB) - development files, openmpi
+ MOAB is a component for representing and evaluating mesh data, with
+ support for structured and unstructured meshes, parallel mesh
+ operations and climate remapping workflows.
+ .
+ This package contains the headers, CMake package configuration,
+ pkg-config file and moab.make fragment of the OpenMPI build (parallel HDF5,
+ METIS, Zoltan).
+ It is installed under
+ /usr/lib/<triplet>/moab/openmpi.
+
+Package: moab-openmpi-bin
+Section: science
+Architecture: any
+Depends: libmoab-openmpi5 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
+Description: Mesh-Oriented datABase (MOAB) - command-line tools, openmpi
+ MOAB is a component for representing and evaluating mesh data.
+ .
+ This package contains the MOAB command-line tools (mbconvert, mbsize,
+ mbpart, mbskin, ...) of the OpenMPI build (parallel HDF5, METIS, Zoltan).
+ It is installed under
+ /usr/lib/<triplet>/moab/openmpi.
+
+Package: libmoab-mpich5
+Architecture: any
+Multi-Arch: same
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: Mesh-Oriented datABase (MOAB) - shared library, mpich
+ MOAB is a component for representing and evaluating mesh data. MOAB can
+ store structured and unstructured mesh, consisting of elements in the
+ finite element "zoo" plus polygons and polyhedra. The functional
+ interface to MOAB is simple yet powerful, allowing the representation of
+ many types of metadata commonly found on the mesh. MOAB is optimized for
+ efficiency in space and time, based on access to mesh in chunks rather
+ than through individual entities, while also versatile enough to support
+ individual entity access.
+ .
+ This package contains the shared library of the MPICH build (parallel HDF5,
+ METIS).
+ It is installed under
+ /usr/lib/<triplet>/moab/mpich.
+
+Package: libmoab-mpich-dev
+Section: libdevel
+Architecture: any
+Multi-Arch: same
+Depends: libmoab-mpich5 (= ${binary:Version}),
+         ${misc:Depends},
+         libhdf5-mpich-dev, libmpich-dev, libmetis-dev, libeigen3-dev
+Description: Mesh-Oriented datABase (MOAB) - development files, mpich
+ MOAB is a component for representing and evaluating mesh data, with
+ support for structured and unstructured meshes, parallel mesh
+ operations and climate remapping workflows.
+ .
+ This package contains the headers, CMake package configuration,
+ pkg-config file and moab.make fragment of the MPICH build (parallel HDF5,
+ METIS).
+ It is installed under
+ /usr/lib/<triplet>/moab/mpich.
+
+Package: moab-mpich-bin
+Section: science
+Architecture: any
+Depends: libmoab-mpich5 (= ${binary:Version}), ${misc:Depends}, ${shlibs:Depends}
+Description: Mesh-Oriented datABase (MOAB) - command-line tools, mpich
+ MOAB is a component for representing and evaluating mesh data.
+ .
+ This package contains the MOAB command-line tools (mbconvert, mbsize,
+ mbpart, mbskin, ...) of the MPICH build (parallel HDF5, METIS).
+ It is installed under
+ /usr/lib/<triplet>/moab/mpich.

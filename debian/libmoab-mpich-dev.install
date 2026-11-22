@@ -1,0 +1,5 @@
+usr/lib/*/moab/mpich/include
+usr/lib/*/moab/mpich/lib/libMOAB.so
+usr/lib/*/moab/mpich/lib/cmake
+usr/lib/*/moab/mpich/lib/pkgconfig
+usr/lib/*/moab/mpich/lib/moab.make

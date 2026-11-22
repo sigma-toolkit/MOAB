@@ -3,10 +3,19 @@ moab (5.7.0-1) unstable; urgency=medium
   * New upstream release.
   * Modernize the packaging: debhelper compat 13, Standards-Version 4.6.2,
     Rules-Requires-Root: no.
-  * Rename the library package to libmoab5 to match the SONAME
-    (libMOAB.so.5).
+  * Build three flavors, as HDF5 does:
+    - serial (HDF5, METIS): libmoab5, libmoab-dev, moab-bin, installed in
+      the default paths;
+    - OpenMPI (parallel HDF5, METIS, Zoltan): libmoab-openmpi5,
+      libmoab-openmpi-dev, moab-openmpi-bin, under
+      /usr/lib/<triplet>/moab/openmpi;
+    - MPICH (parallel HDF5, METIS): libmoab-mpich5, libmoab-mpich-dev,
+      moab-mpich-bin, under /usr/lib/<triplet>/moab/mpich.
+    Debian's Zoltan is built with OpenMPI, so only that flavor uses it.
+  * Name the library packages after the SONAME (libMOAB.so.5).
+  * Do not build mbcoupler.
   * Drop the ITAPS (iMesh, FBiGeom) interfaces and ParMETIS, build with
-    Eigen3 and the default MPI implementation, require CMake >= 3.20.
+    Eigen3, require CMake >= 3.20.
   * Ship the CMake package configuration, pkg-config file and moab.make.
   * Update debian/copyright to the LGPL-3+ license of MOAB.
 

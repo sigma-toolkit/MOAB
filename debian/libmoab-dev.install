@@ -1,6 +1,5 @@
 usr/include/*
 usr/lib/*/libMOAB.so
-usr/lib/*/libmbcoupler.so
 usr/lib/*/cmake/*
 usr/lib/*/pkgconfig/*
 usr/lib/*/moab.make

@@ -1,0 +1,5 @@
+usr/lib/*/moab/openmpi/include
+usr/lib/*/moab/openmpi/lib/libMOAB.so
+usr/lib/*/moab/openmpi/lib/cmake
+usr/lib/*/moab/openmpi/lib/pkgconfig
+usr/lib/*/moab/openmpi/lib/moab.make

@@ -1,2 +1,5 @@
 # The license is covered by debian/copyright.
 usr/share/doc/moab/LICENSE
+# The parallel flavors install the same docs and examples as the serial one,
+# which libmoab-dev and moab-bin ship.
+usr/lib/*/moab/*/share/*
