@@ -60,6 +60,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <stdexcept>
 #include <vector>
 
@@ -88,15 +89,15 @@ int main( int argc, char** argv )
         return 1;
     }
 
-    // Ensure MPI is properly finalized when we exit
+    // Ensure MPI is properly finalized on every return path. (A unique_ptr
+    // holding nullptr never calls its deleter, so it cannot be used for this.)
     struct MPIFinalizer
     {
-        void operator()( int* ) const
+        ~MPIFinalizer()
         {
             MPI_Finalize();
         }
-    };
-    std::unique_ptr< int, MPIFinalizer > mpi_guard( nullptr );
+    } mpi_guard;
 #endif
 
     // Parse command line options
@@ -243,17 +244,18 @@ int main( int argc, char** argv )
         return 1;
     }
 
-    // 4. Loop over elements in nested loops over i, j, k based on dimension
-    // const int i_max = elements_per_side - 1;  // 0-based indexing
-    const int j_max = ( dimension > 1 ) ? elements_per_side - 1 : 0;
-    const int k_max = ( dimension > 2 ) ? elements_per_side - 1 : 0;
-
-    // Pre-allocate vectors to avoid reallocation
+    // 4. Loop over elements in nested loops over i, j, k based on dimension.
+    //    Unused dimensions were given the index -1 in the box bounds above, so
+    //    they are iterated at -1 (not 0).
+    const int j_min = ( dimension > 1 ) ? 0 : -1;
+    const int j_max = ( dimension > 1 ) ? elements_per_side - 1 : -1;
+    const int k_min = ( dimension > 2 ) ? 0 : -1;
+    const int k_max = ( dimension > 2 ) ? elements_per_side - 1 : -1;
 
     std::vector< double > coordinates;
-    for( int k = 0; k <= k_max; ++k )
+    for( int k = k_min; k <= k_max; ++k )
     {
-        for( int j = 0; j <= j_max; ++j )
+        for( int j = j_min; j <= j_max; ++j )
         {
             for( int i = ilow; i < ihigh; ++i )
             {
@@ -282,9 +284,19 @@ int main( int argc, char** argv )
         }
     }
 
-    // 5. Write the mesh file to disk
-    MB_CHK_SET_ERR( moab_instance->write_file( "structured_mesh.h5m", "h5m", write_options.c_str() ),
-                    "Failed to write mesh file" );
+    // 5. Write the mesh file to disk: one parallel HDF5 file when MOAB has HDF5,
+    //    otherwise VTK (one file per rank, as the VTK writer is serial)
+#ifdef MOAB_HAVE_HDF5
+    const std::string output_file = "structured_mesh.h5m";
+    const char* output_type       = "h5m";
+#else
+    const std::string output_file =
+        ( nprocs > 1 ) ? "structured_mesh_" + std::to_string( rank ) + ".vtk" : std::string( "structured_mesh.vtk" );
+    const char* output_type = "vtk";
+    write_options           = "";
+#endif
+    MB_CHK_SET_ERR( moab_instance->write_file( output_file.c_str(), output_type, write_options.c_str() ),
+                    "Failed to write mesh file " << output_file );
 
     // 6. Clean up
     MB_CHK_SET_ERR( moab_instance->release_interface( scd_interface ), "Failed to release interface" );

@@ -41,7 +41,7 @@ endif
 
 .F90.o:
 	@echo "   [FC]  $<"
-  ${VERBOSE}${MOAB_FC} ${FCFLAGS} ${MOAB_CPPFLAGS} $(FC_DEFINE)MESH_DIR=\"${MESH_DIR}\" -c $<
+	${VERBOSE}${MOAB_FC} ${FCFLAGS} ${MOAB_CPPFLAGS} $(FC_DEFINE)MESH_DIR=\"${MESH_DIR}\" -c $<
 
 info:
 	@echo "Using installation MOAB_DIR = ${MOAB_DIR}"

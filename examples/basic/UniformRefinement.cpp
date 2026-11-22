@@ -32,7 +32,11 @@ using moab::NestedRefine;
 
 namespace
 {
+#ifdef MOAB_HAVE_HDF5
 constexpr const char* DEFAULT_OUTPUT_FILE = "mesh_hierarchy.h5m";
+#else
+constexpr const char* DEFAULT_OUTPUT_FILE = "mesh_hierarchy.vtk";  // MOAB built without HDF5
+#endif
 constexpr int DEFAULT_REFINEMENT_LEVELS   = 2;
 constexpr int DEFAULT_REFINEMENT_DEGREE   = 2;  // NestedRefine supports degrees 2 and 3 (and 5 in 2D)
 
