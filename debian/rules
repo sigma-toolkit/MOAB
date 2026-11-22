@@ -2,24 +2,29 @@
 # -*- makefile -*-
 
 # Uncomment this to turn on verbose mode.
-export DH_VERBOSE=1
+#export DH_VERBOSE=1
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 
-# parallel tests, cf.
+# Parallel tests must not try to reach other hosts, cf.
 # <https://lists.debian.org/debian-science/2015/05/msg00054.html>
-export OMPI_MCA_orte_rsh_agent=/bin/false
+export OMPI_MCA_plm_rsh_agent=/bin/false
+export OMPI_MCA_rmaps_base_oversubscribe=1
 
 %:
-	dh $@ --buildsystem=cmake --parallel
+	dh $@ --buildsystem=cmake
 
 override_dh_auto_configure:
 	dh_auto_configure -- \
-  -DCMAKE_C_COMPILER=mpicc \
-  -DCMAKE_CXX_COMPILER=mpicxx \
-  -DCMAKE_Fortran_COMPILER=mpif90 \
-  -DMOAB_BUILD_MBPART:BOOL=ON \
-  -DENABLE_FBIGEOM:BOOL=ON \
-  -DENABLE_HDF5:BOOL=ON \
-  -DENABLE_IMESH:BOOL=ON \
-  -DENABLE_METIS:BOOL=ON \
-  -DENABLE_PARMETIS:BOOL=ON \
-  -DENABLE_MPI:BOOL=ON
+	  -DCMAKE_C_COMPILER=mpicc \
+	  -DCMAKE_CXX_COMPILER=mpicxx \
+	  -DCMAKE_Fortran_COMPILER=mpif90 \
+	  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+	  -DBUILD_SHARED_LIBS=ON \
+	  -DENABLE_MPI=ON \
+	  -DENABLE_HDF5=ON \
+	  -DENABLE_METIS=ON \
+	  -DENABLE_EIGEN=ON \
+	  -DENABLE_FORTRAN=ON \
+	  -DENABLE_BLASLAPACK=ON \
+	  -DENABLE_TESTING=ON \
+	  -DENABLE_PYMOAB=OFF

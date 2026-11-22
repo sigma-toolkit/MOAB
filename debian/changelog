@@ -1,3 +1,23 @@
+moab (5.7.0-1) unstable; urgency=medium
+
+  * New upstream release.
+  * Modernize the packaging: debhelper compat 13, Standards-Version 4.6.2,
+    Rules-Requires-Root: no.
+  * Rename the library package to libmoab5 to match the SONAME
+    (libMOAB.so.5).
+  * Drop the ITAPS (iMesh, FBiGeom) interfaces and ParMETIS, build with
+    Eigen3 and the default MPI implementation, require CMake >= 3.20.
+  * Ship the CMake package configuration, pkg-config file and moab.make.
+  * Update debian/copyright to the LGPL-3+ license of MOAB.
+
+ -- Vijay Mahadevan <vijay.m@gmail.com>  Sun, 22 Nov 2026 12:00:00 -0600
+
+moab (5.2.0) unstable; urgency=low
+
+  * Updates to improve the debian build support
+
+ -- Vijay Mahadevan <vijay.m@gmail.com>  Wed, 19 Aug 2020 16:36:31 -0600
+
 moab (4.8.0) unstable; urgency=low
 
   * Initial Release.

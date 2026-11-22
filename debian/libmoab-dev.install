@@ -1,3 +1,8 @@
 usr/include/*
-usr/lib/*/lib*.so
+usr/lib/*/libMOAB.so
+usr/lib/*/libmbcoupler.so
 usr/lib/*/cmake/*
+usr/lib/*/pkgconfig/*
+usr/lib/*/moab.make
+usr/share/doc/moab/examples usr/share/doc/libmoab-dev/
+usr/share/examples/makefile.config usr/share/doc/libmoab-dev/examples/
