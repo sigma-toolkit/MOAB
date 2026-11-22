@@ -354,6 +354,10 @@ if ( ENABLE_BLASLAPACK  )
     list(APPEND MOAB_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
   else ()
     message(STATUS "BLAS/LAPACK not found; building MOAB without them (set BLA_VENDOR or CMAKE_PREFIX_PATH to use one)")
+    # FindBLAS/FindLAPACK set these to FALSE when nothing is found; many targets and
+    # MOABConfig.cmake use them directly, so clear them rather than link "-lFALSE".
+    set(BLAS_LIBRARIES "")
+    set(LAPACK_LIBRARIES "")
   endif ()
 
   LIST(APPEND LOGGING_WATCHED_VARIABLES
