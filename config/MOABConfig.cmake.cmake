@@ -128,7 +128,20 @@ else()
   set(MOAB_LIBRARY_DIRS "@CMAKE_INSTALL_FULL_LIBDIR@")
   set(MOAB_INCLUDE_DIRS "@CMAKE_INSTALL_FULL_INCLUDEDIR@" ${MOAB_PACKAGE_INCLUDES})
   set(MOAB_LIBS "-lMOAB")
-  set(MOAB_LIBRARIES "-L${MOAB_LIBRARY_DIRS}" ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS})
+  # Give the installed libMOAB as a full path: CMake then adds a run path to it
+  # for consumers, which it cannot do for "-L<dir> -lMOAB".
+  set(_moab_lib "")
+  foreach(_moab_cand libMOAB.so libMOAB.dylib libMOAB.a MOAB.lib)
+    if(EXISTS "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
+      set(_moab_lib "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
+      break()
+    endif()
+  endforeach()
+  if(_moab_lib)
+    set(MOAB_LIBRARIES "${_moab_lib}" ${MOAB_PACKAGE_LIBS})
+  else()
+    set(MOAB_LIBRARIES "-L${MOAB_LIBRARY_DIRS}" ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS})
+  endif()
 endif()
 
 # The exported MOAB target carries its link dependencies; add the TPL include

@@ -121,17 +121,47 @@ endif()
 set(MOAB_INCLUDE_DIRS "${_moab_includedir}" ${MOAB_PACKAGE_INCLUDES})
 
 set(MOAB_LIBS "-lMOAB")
-set(MOAB_LIBRARIES "-L${MOAB_LIBRARY_DIRS}" ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS})
+
+# The installed libMOAB, as a full path: CMake then gives consumers a run path
+# to it (it cannot for "-L<dir> -lMOAB").
+set(_moab_lib "")
+foreach(_moab_cand libMOAB.so libMOAB.dylib libMOAB.a)
+  if(EXISTS "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
+    set(_moab_lib "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
+    break()
+  endif()
+endforeach()
+
+# The TPLs are linked as -L<dir> -l<name> (as in moab.make), for which CMake
+# adds no run path; a consumer linked against shared TPLs in non-system
+# directories (e.g. libTempestRemap.so) would not start. Add a run path for
+# each such directory (a no-op for static libraries).
+set(_moab_rpath_flags "")
+if(UNIX)
+  set(_moab_implicit_dirs ${CMAKE_C_IMPLICIT_LINK_DIRECTORIES} ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES}
+                          ${CMAKE_Fortran_IMPLICIT_LINK_DIRECTORIES})
+  foreach(_moab_item IN LISTS MOAB_PACKAGE_LIBS)
+    if(_moab_item MATCHES "^-L(.+)$" AND IS_DIRECTORY "${CMAKE_MATCH_1}")
+      get_filename_component(_moab_ldir "${CMAKE_MATCH_1}" REALPATH)
+      list(FIND _moab_implicit_dirs "${_moab_ldir}" _moab_idx)
+      if(_moab_idx EQUAL -1)
+        list(APPEND _moab_rpath_flags "-Wl,-rpath,${_moab_ldir}")
+      endif()
+    endif()
+  endforeach()
+  if(_moab_rpath_flags)
+    list(REMOVE_DUPLICATES _moab_rpath_flags)
+  endif()
+endif()
+
+if(_moab_lib)
+  set(MOAB_LIBRARIES "${_moab_lib}" ${MOAB_PACKAGE_LIBS} ${_moab_rpath_flags})
+else()
+  set(MOAB_LIBRARIES "-L${MOAB_LIBRARY_DIRS}" ${MOAB_LIBS} ${MOAB_PACKAGE_LIBS} ${_moab_rpath_flags})
+endif()
 
 # Imported targets, matching those of a CMake-built MOAB.
 if(NOT TARGET MOAB)
-  set(_moab_lib "")
-  foreach(_moab_cand libMOAB.so libMOAB.dylib libMOAB.a)
-    if(EXISTS "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
-      set(_moab_lib "${MOAB_LIBRARY_DIRS}/${_moab_cand}")
-      break()
-    endif()
-  endforeach()
   if(_moab_lib)
     add_library(MOAB UNKNOWN IMPORTED)
     set_target_properties(MOAB PROPERTIES
@@ -139,7 +169,7 @@ if(NOT TARGET MOAB)
       IMPORTED_LINK_INTERFACE_LANGUAGES "CXX"
       INTERFACE_INCLUDE_DIRECTORIES "${MOAB_INCLUDE_DIRS}"
       INTERFACE_COMPILE_DEFINITIONS "${MOAB_DEFINITIONS}"
-      INTERFACE_LINK_LIBRARIES "${MOAB_PACKAGE_LIBS}")
+      INTERFACE_LINK_LIBRARIES "${MOAB_PACKAGE_LIBS};${_moab_rpath_flags}")
   endif()
 endif()
 if(TARGET MOAB AND NOT TARGET MOAB::MOAB)
