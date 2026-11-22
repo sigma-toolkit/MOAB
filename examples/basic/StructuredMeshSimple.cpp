@@ -164,7 +164,9 @@ int main( int argc, char** argv )
 #endif
 
     std::string write_options = "";
+#ifdef MOAB_HAVE_MPI
     if( nprocs > 1 ) write_options = "PARALLEL=WRITE_PART";
+#endif
 
     // 2. Create a N^d structured mesh, which includes (N+1)^d vertices and N^d elements.
     ScdBox* box = nullptr;
@@ -290,8 +292,12 @@ int main( int argc, char** argv )
     const std::string output_file = "structured_mesh.h5m";
     const char* output_type       = "h5m";
 #else
+#ifdef MOAB_HAVE_MPI
     const std::string output_file =
         ( nprocs > 1 ) ? "structured_mesh_" + std::to_string( rank ) + ".vtk" : std::string( "structured_mesh.vtk" );
+#else
+    const std::string output_file = "structured_mesh.vtk";
+#endif
     const char* output_type = "vtk";
     write_options           = "";
 #endif
