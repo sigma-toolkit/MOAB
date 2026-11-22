@@ -42,16 +42,34 @@ EXTRA_DIST = docs/README.md \
              docs/mbsurfplot.md \
              docs/mbtagprop.md \
              docs/spheredecomp.md \
+             docs/mbcleantags.md \
+             docs/mbdepth.md \
+             docs/mbhonodes.md \
+             docs/mbgsets.md \
+             docs/mbmerge.md \
+             docs/mbquality.md \
+             docs/mbmem.md \
+             docs/mbumr.md \
+             docs/mbslavepart.md \
+             docs/mbedgesplit.md \
+             docs/mbaddnc.md \
+             docs/mbaddchunk.md \
+             docs/mbvisumap.md \
+             docs/h5mtoscrip.md \
+             docs/mcnpmit.md \
              CMakeLists.txt
 
 if HAVE_HDF5
   bin_PROGRAMS += mbcmpfiles mbintxchk mbcleantags
   doc_DATA += docs/compareFiles.md docs/mbIntxCheck.md
+  doc_DATA += docs/mbcleantags.md
 if HAVE_NETCDF
+  doc_DATA += docs/mbaddnc.md docs/mbaddchunk.md docs/mbedgesplit.md
   bin_PROGRAMS += mbaddnc mbaddchunk mbedgesplit
 if HAVE_EIGEN3
   bin_PROGRAMS += mbcmpmaps mbvisumap
   doc_DATA += docs/compareMaps.md
+  doc_DATA += docs/mbvisumap.md
 endif
 endif
 endif
@@ -79,6 +97,7 @@ endif
 
 if ENABLE_mbdepth
   bin_PROGRAMS += mbdepth
+  doc_DATA += docs/mbdepth.md
 endif
 
 if ENABLE_mbtagprop
@@ -88,6 +107,7 @@ endif
 
 if ENABLE_mbmem
   bin_PROGRAMS += mbmem
+  doc_DATA += docs/mbmem.md
 endif
 
 if ENABLE_spheredecomp
@@ -102,6 +122,7 @@ endif
 
 if ENABLE_gsets
   bin_PROGRAMS += mbgsets
+  doc_DATA += docs/mbgsets.md
 endif
 
 if ENABLE_mbcoupler
@@ -130,6 +151,7 @@ endif
 
 if ENABLE_mcnpmit
   mcnpmit_DIR = mcnpmit
+  doc_DATA += docs/mcnpmit.md
 else
   mcnpmit_DIR =
 endif
@@ -143,12 +165,14 @@ endif
 if ENABLE_mbquality
   AM_CPPFLAGS += -I$(top_srcdir)/src/verdict
   bin_PROGRAMS += mbquality
+  doc_DATA += docs/mbquality.md
 mbquality_SOURCES = quality.cpp
 endif
 
 if ENABLE_mbumr
   AM_CPPFLAGS += -I$(top_srcdir)/src/RefineMesh
   bin_PROGRAMS += mbumr
+  doc_DATA += docs/mbumr.md
 mbumr_SOURCES = umr.cpp
 endif
 
@@ -167,15 +191,18 @@ if ENABLE_mbtempest
 mbtempest_SOURCES = mbtempest.cpp
 h5mtoscrip_SOURCES = h5mtoscrip.cpp
   doc_DATA += docs/mbtempest.md
+  doc_DATA += docs/h5mtoscrip.md
 endif
 
 if ENABLE_mbmerge
   bin_PROGRAMS += mbmerge
+  doc_DATA += docs/mbmerge.md
 mbmerge_SOURCES = merge.cpp
 endif
 
 if ENABLE_mbhonodes
   bin_PROGRAMS += mbhonodes
+  doc_DATA += docs/mbhonodes.md
 endif
 
 noinst_PROGRAMS = $(parread)
