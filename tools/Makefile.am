@@ -234,5 +234,6 @@ mbedgesplit_SOURCES = mbedgesplit.cpp
 
 bin_PROGRAMS += mbslavepart
 mbslavepart_SOURCES = mbslavepart.cpp
+doc_DATA += docs/mbslavepart.md
 
 DISTCLEANFILES = a.out
