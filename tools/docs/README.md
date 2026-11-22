@@ -21,6 +21,21 @@ Each row links to the tool's dedicated page. In the Doxygen-rendered output thes
 | [mbtagprop](mbtagprop.md)         | Propagate tags from sets to their contained entities | full options |
 | [hexmodops](hexmodops.md)         | Build sample meshes for local hex modification operations | usage |
 | [spheredecomp](spheredecomp.md)   | All-hex mesh around vertex-located spheres in a substrate | overview |
+| [mbcleantags](mbcleantags.md) | Delete a list of tags from an `.h5m` file, or keep only a given list | usage & options |
+| [mbdepth](mbdepth.md) | Tag each element with its layer depth from the mesh boundary | usage & options |
+| [mbgsets](mbgsets.md) | Export entity-set relations as a Graphviz graph | usage & options |
+| [mbhonodes](mbhonodes.md) | Add higher-order nodes to hexahedra | usage & options |
+| [mbmem](mbmem.md) | Report MOAB memory use for a mesh | usage & options |
+| [mbmerge](mbmerge.md) | Merge coincident vertices of a mesh or of many mesh files | usage & options |
+| [mbquality](mbquality.md) | Report mesh quality measures per element type | usage & options |
+| [mbslavepart](mbslavepart.md) | Partition a mesh to follow the partitioning of another | usage & options |
+| [mbumr](mbumr.md) | Generate a hierarchy of uniformly refined meshes | usage & options |
+| [mbedgesplit](mbedgesplit.md) | Split target mesh edges along an intersection mesh for edge maps | usage & options |
+| [mbaddnc](mbaddnc.md) | Add a NetCDF variable to a mesh as a tag | usage & options |
+| [mbaddchunk](mbaddchunk.md) | Add E3SM chunk or gsmap decompositions to a mesh as tags | usage & options |
+| [mbvisumap](mbvisumap.md) | Visualize the weights of a remap map file | usage & options |
+| [h5mtoscrip](h5mtoscrip.md) | Convert an h5m weights file to a SCRIP map file | usage & options |
+| [mcnpmit](mcnpmit.md) | Interpolate MCNP meshtal tallies onto points or the vertices of a mesh | usage & options |
 | [tools (overview)](tools.md)      | How tools are registered with the MOAB build system | build integration |
 
 ## Conventions across tools
