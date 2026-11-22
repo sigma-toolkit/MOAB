@@ -43,7 +43,7 @@ cascade.
 8. [MPI wrapper validation](#mpi-wrapper-validation)
 9. [MOAB source management](#moab-source-management)
 10. [TPL build pipeline](#tpl-build-pipeline)
-11. [Build-system selection (autotools vs CMake)](#build-system-selection)
+11. [Build-system selection (CMake vs autotools)](#build-system-selection)
 12. [Resume behavior and incremental rebuilds](#resume-behavior)
 13. [Failure remediation](#failure-remediation)
 14. [Cray PrgEnv detection](#cray-prgenv-detection)
@@ -66,7 +66,8 @@ A single invocation performs, in order:
 3. Compile-and-link a tiny MPI program with each compiler to validate the
    wrapper (skippable).
 4. Clone or update the MOAB source tree from `master` (or a chosen branch).
-5. Run `autoreconf -fi` to bootstrap MOAB's autotools build (if missing).
+5. With `--build-system=autotools` only: run `autoreconf -fi` to bootstrap
+   MOAB's autotools build (if `configure` is missing).
 6. Build the three TPLs into separate per-TPL prefixes:
    - `eigen3` (header-only): download tarball → copy headers
    - `zoltan` (autotools): download tarball → configure → make → install
@@ -74,7 +75,7 @@ A single invocation performs, in order:
      make → install
    Each TPL has its own per-phase log file, retry budget, and remediation
    logic.
-7. Configure MOAB (autotools or CMake) with `--with-eigen3=... --with-zoltan=...
+7. Configure MOAB (CMake by default, or the deprecated autotools build) with `--with-eigen3=... --with-zoltan=...
    --with-tempestremap=...` (or the CMake equivalents) pointing at the
    pre-built TPL prefixes.
 8. Build and install MOAB.
@@ -94,8 +95,8 @@ done and only rebuilds what changed (see [Resume behavior](#resume-behavior)).
 | `bash` (≥3.2) | the script itself | shebang failure |
 | `git` | cloning MOAB & TempestRemap | hard error in `prepare_moab_source` |
 | `curl` or `wget` | TPL tarball downloads | hard error during prefetch |
-| `tar`, `make`, `autoreconf` | building TPLs and MOAB (autotools) | hard error at the relevant step |
-| `cmake` (≥3.x) | only when `--build-system=cmake` | hard error in early validation |
+| `cmake` (≥3.20) | building MOAB (the default build system) and METIS/ParMETIS | hard error in early validation; an older cmake is rejected before MOAB is configured |
+| `tar`, `make`, `autoreconf` | building TPLs, and MOAB with `--build-system=autotools` | hard error at the relevant step |
 | C / C++ / Fortran MPI wrappers | building everything | MPI validation step rejects, with the actual compiler error printed |
 
 ### Required environment
@@ -139,8 +140,10 @@ is not itself an install root, such as a CMake-style `HDF5_DIR=<prefix>/lib/cmak
 or `<prefix>/lib`, is mapped back to the install prefix (up to four levels up).
 
 MOAB itself can be built with either build system against the same TPLs:
-`--build-system=autotools` (default) or `--build-system=cmake`, or the
-shortcuts `--autotools` / `--cmake` (env: `BUILD_SYSTEM`).
+`--build-system=cmake` (default) or `--build-system=autotools`, or the
+shortcuts `--cmake` / `--autotools` (env: `BUILD_SYSTEM`). The autotools
+build is deprecated as of MOAB 5.7.0 and will be removed in the next
+release; selecting it prints a warning.
 
 Per-TPL flags (`<tpl>` as above; `eigen`, `netcdf-c`, `parallel-netcdf` also accepted):
 
@@ -166,7 +169,7 @@ script-managed, so it keeps being rebuilt when its configuration changes.
 **Dependencies are resolved automatically:**
 
 - `tempestremap` needs `eigen3`: Eigen3 is built if not given; disabling it explicitly is an error.
-- with `--build-system=cmake`, `pnetcdf` needs `netcdf` (MOAB's CMake build
+- with the CMake build (the default), `pnetcdf` needs `netcdf` (MOAB's CMake build
   only compiles its NetCDF reader layer when NetCDF-C is enabled); NetCDF-C is
   built with a warning unless it was disabled explicitly, which is an error.
 - `netcdf` needs `hdf5`: building NetCDF also builds HDF5 unless an HDF5 root
@@ -392,8 +395,8 @@ On a user's machine that has nothing but the `install/` directory:
 1. **Clones MOAB**: `git clone --branch master --single-branch
    https://bitbucket.org/fathomteam/moab.git $BUILD_DIR/moab-src`
    (override the URL with `--moab-repo=URL` or branch with `--moab-branch=NAME`).
-2. **Bootstraps autotools**: runs `autoreconf -fi` if `configure` is missing
-   (some clones may need this).
+2. **Bootstraps autotools** (only with `--build-system=autotools`): runs
+   `autoreconf -fi` if `configure` is missing.
 3. **Downloads + builds the TPLs it needs** into `$TPL_PREFIX/<tpl>/`: by
    default HDF5, METIS and Eigen3 (the E3SM stack -- Eigen3, PnetCDF, Zoltan,
    TempestRemap -- under `--profile=e3sm` or with `--with-e3sm-tpls`), plus any
@@ -657,7 +660,7 @@ markers, warnings, and errors. A typical successful run looks like:
 [install-moab] zoltan: installed at /path/install/MOAB/tpls/zoltan
 [install-moab] >> TPL: tempestremap
 [install-moab] tempestremap: installed at /path/install/MOAB/tpls/tempestremap
-[install-moab] >> MOAB configure (autotools)
+[install-moab] >> MOAB configure (cmake)
 [install-moab] >> MOAB build (-j8) and install
 [install-moab] >> Verification
 [install-moab] verification PASSED
@@ -936,7 +939,7 @@ $HOME/install/MOAB/                              PREFIX_PATH
 
 | Flag | Default | Description |
 |---|---|---|
-| `--build-system=BS` (`--autotools`, `--cmake`) | `autotools` | Build MOAB with autotools or CMake; the TPL stack is the same either way |
+| `--build-system=BS` (`--cmake`, `--autotools`) | `cmake` | Build MOAB with CMake or (deprecated) autotools; the TPL stack is the same either way |
 | `--jobs=N` | nprocs | Parallel make jobs |
 | `--shared` | off | Build shared libs |
 | `--no-static` | off | Disable static (implies `--shared`) |
@@ -1020,7 +1023,7 @@ flags override them.
 | `MOAB_REPO_URL` | `--moab-repo` | |
 | `MOAB_BRANCH` | `--moab-branch` | |
 | `NO_SOURCE_UPDATE` | `--no-source-update` | `yes`/`no` |
-| `BUILD_SYSTEM` | `--build-system`, `--autotools`, `--cmake` | `autotools` / `cmake` |
+| `BUILD_SYSTEM` | `--build-system`, `--cmake`, `--autotools` | `cmake` (default) / `autotools` |
 | `JOBS` | `--jobs` | |
 | `MPI_ROOT` | `--mpi-root` | Empty value (e.g. `--mpi-root=$MPI_ROOT` where the var is unset) is detected, warned about, and treated as unset. Ignored (with a warning) under `--serial-build`. |
 | `EIGEN_{PATH,DIR,ROOT}`, `EIGEN3_{PATH,DIR,ROOT}` | `--eigen-root` | Path, `download`, or `no`. `*_PATH` > `*_DIR` > `*_ROOT` for every TPL. |
@@ -1248,7 +1251,31 @@ Three TPLs are managed entirely by the orchestrator. MOAB's own
 
 ## Build-system selection
 
-### `--build-system=autotools` (default)
+### `--build-system=cmake` (default)
+
+```
+cmake -S $MOAB_SRC_DIR -B $BUILD_DIR/moab \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_INSTALL_PREFIX=$PREFIX_PATH \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_C_COMPILER=$CC -DCMAKE_CXX_COMPILER=$CXX -DCMAKE_Fortran_COMPILER=$FC \
+    -DENABLE_MPI=ON -DMPI_HOME=$MPI_ROOT \
+    -DENABLE_HDF5=ON -DHDF5_ROOT=$HDF5_ROOT \
+    -DENABLE_NETCDF=ON -DNETCDF_DIR=$NETCDF_C_PATH \
+    -DENABLE_PNETCDF=ON -DPNETCDF_DIR=$PNETCDF_PATH \
+    -DENABLE_EIGEN=ON -DEigen3_DIR=$TPL_PREFIX/eigen3/share/eigen3/cmake \
+    -DENABLE_ZOLTAN=ON -DZOLTAN_DIR=$TPL_PREFIX/zoltan \
+    -DENABLE_TEMPESTREMAP=ON -DTEMPESTREMAP_DIR=$TPL_PREFIX/tempestremap
+
+cmake --build $BUILD_DIR/moab --parallel $JOBS
+[ctest --output-on-failure -j$JOBS]
+cmake --install $BUILD_DIR/moab
+```
+
+### `--build-system=autotools` (deprecated)
+
+The autotools build is deprecated as of MOAB 5.7.0 and will be removed in the
+next release.
 
 ```
 $MOAB_SRC_DIR/configure \
@@ -1267,29 +1294,6 @@ $MOAB_SRC_DIR/configure \
 make -j$JOBS
 [make -j$JOBS check]
 make install
-```
-
-### `--build-system=cmake`
-
-```
-cmake -S $MOAB_SRC_DIR -B $BUILD_DIR/moab \
-    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    -DCMAKE_INSTALL_PREFIX=$PREFIX_PATH \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DCMAKE_C_COMPILER=$CC -DCMAKE_CXX_COMPILER=$CXX -DCMAKE_Fortran_COMPILER=$FC \
-    -DENABLE_MPI=ON -DMPI_HOME=$MPI_ROOT \
-    -DENABLE_HDF5=ON -DHDF5_ROOT=$HDF5_ROOT \
-    -DENABLE_NETCDF=ON -DNETCDF_DIR=$NETCDF_C_PATH \
-    -DENABLE_PNETCDF=ON -DPNETCDF_DIR=$PNETCDF_PATH \
-    -DENABLE_EIGEN3=ON \
-        -DEIGEN3_DIR=$TPL_PREFIX/eigen3/include/eigen3 \
-        -DEIGEN3_INCLUDE_DIR=$TPL_PREFIX/eigen3/include/eigen3 \
-    -DENABLE_ZOLTAN=ON -DZOLTAN_DIR=$TPL_PREFIX/zoltan \
-    -DENABLE_TEMPESTREMAP=ON -DTEMPESTREMAP_DIR=$TPL_PREFIX/tempestremap
-
-cmake --build $BUILD_DIR/moab --parallel $JOBS
-[ctest --output-on-failure -j$JOBS]
-cmake --install $BUILD_DIR/moab
 ```
 
 `CMAKE_BUILD_TYPE` is derived from `ENABLE_DEBUG`/`ENABLE_OPTIMIZE`:
@@ -1428,7 +1432,7 @@ $ ./install-moab.sh --dry-run --hdf5-root=/opt/hdf5 --netcdf-root=/opt/netcdf --
 [install-moab] Build dir       : /home/me/moab-build
 [install-moab] MOAB install    : /home/me/install/MOAB
 [install-moab] TPL install     : /home/me/install/MOAB/tpls
-[install-moab] Build system    : autotools
+[install-moab] Build system    : cmake
 [install-moab] Compilers       : CC=/opt/mpich/bin/mpicc CXX=/opt/mpich/bin/mpicxx FC=/opt/mpich/bin/mpif90 F77=/opt/mpich/bin/mpif77
 
 ========== Resume state ==========
@@ -1443,10 +1447,10 @@ $ ./install-moab.sh --dry-run --hdf5-root=/opt/hdf5 --netcdf-root=/opt/netcdf --
 [install-moab]   zoltan:       https://web.cels.anl.gov/.../zoltan-3_9_1.tar.gz -> .../tpls/zoltan
 [install-moab]   tempestremap: git --depth 1 https://github.com/E3SM-Project/tempestremap.git@master -> .../tpls/tempestremap
 
-[install-moab] MOAB invocation (autotools):
-  /home/me/moab-build/moab-src/configure \
-      --with-mpi=/opt/mpich \
-      CC=/opt/mpich/bin/mpicc \
+[install-moab] MOAB invocation (cmake):
+  cmake -S /home/me/moab-build/moab-src -B /home/me/moab-build/moab \
+      -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+      -DCMAKE_C_COMPILER=/opt/mpich/bin/mpicc \
       [...]
 ```
 
@@ -1577,11 +1581,13 @@ cd /scratch/me/moab-src && git checkout 91b54bd8e
 ./install-moab.sh --reconfigure ...
 ```
 
-### Switch from autotools to CMake
+### Switch between CMake and autotools
+
+CMake is the default. To build with the deprecated autotools workflow instead:
 
 ```bash
-./install-moab.sh --build-system=cmake \
-    --build-dir=$BUILD_DIR-cmake \      # use a separate build dir
+./install-moab.sh --build-system=autotools \
+    --build-dir=$BUILD_DIR-autotools \   # use a separate build dir
     ...
 ```
 
