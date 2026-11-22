@@ -135,7 +135,7 @@ endmacro()
 option( BUILD_SHARED_LIBS   "Should shared or static libraries be created?"               ON  ) #
 option( BUILD_DOCUMENTATION "Build Doxygen documentation"                                 OFF ) #
 option( ENABLE_CPM          "Should build with C++/CMake Package Manager (CPM) support?"  OFF ) #
-option( ENABLE_BLASLAPACK   "Should require BLAS/LAPACK?"                                 ON  ) #
+option( ENABLE_BLASLAPACK   "Use BLAS/LAPACK when found (required with TempestRemap)?"   ON  ) #
 option( ENABLE_EIGEN       "Should require Eigen3 header-only library?"                  OFF ) #
 option( ENABLE_CGNS         "Should build with CGNS support?"                             OFF ) #
 option( ENABLE_MPI          "Should MOAB be compiled with MPI support?"                   OFF ) #
@@ -330,18 +330,35 @@ endif (ENABLE_CPM)
 # Check for BLAS and LAPACK availability
 if ( ENABLE_BLASLAPACK  )
 
+  # MOAB itself only uses BLAS/LAPACK when they are available (as the autotools
+  # build does), but TempestRemap needs LAPACK at link time, so require them
+  # only when TempestRemap is enabled.
+  if (ENABLE_TEMPESTREMAP)
+    set(_moab_blaslapack_required REQUIRED)
+  else ()
+    set(_moab_blaslapack_required)
+  endif ()
+
   # Find BLAS
-  FIND_PACKAGE(BLAS REQUIRED)
+  FIND_PACKAGE(BLAS ${_moab_blaslapack_required})
   SET_VARS_IF_FOUND(BLAS RECOMMENDED "BLAS library" "Native BLAS implementations" BLAS_INCLUDES BLAS_LIBRARIES )
 
   # Find LAPACK
-  FIND_PACKAGE(LAPACK REQUIRED)
+  FIND_PACKAGE(LAPACK ${_moab_blaslapack_required})
   if (LAPACK_FOUND)
     set(ENABLE_FORTRAN ON)
   endif(LAPACK_FOUND)
 
   SET_VARS_IF_FOUND(LAPACK RECOMMENDED "LAPACK library" "Native LAPACK implementations" LAPACK_INCLUDES LAPACK_LIBRARIES )
-  list(APPEND MOAB_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
+  if (BLAS_FOUND AND LAPACK_FOUND)
+    list(APPEND MOAB_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
+  else ()
+    message(STATUS "BLAS/LAPACK not found; building MOAB without them (set BLA_VENDOR or CMAKE_PREFIX_PATH to use one)")
+    # FindBLAS/FindLAPACK set these to FALSE when nothing is found; many targets and
+    # MOABConfig.cmake use them directly, so clear them rather than link "-lFALSE".
+    set(BLAS_LIBRARIES "")
+    set(LAPACK_LIBRARIES "")
+  endif ()
 
   LIST(APPEND LOGGING_WATCHED_VARIABLES
     BLAS_LIBRARIES
