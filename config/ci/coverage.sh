@@ -9,14 +9,21 @@ tests=(range_test TagTest Test_MBMeshSet TestTypeSequenceManager verdict_test
        spherical_area_test arc_intx_tests intx_in_plane_test intx_on_sphere_test
        test_boundbox spatial_locator_test)
 
+# Some covered code runs on several threads (TestTypeSequenceManager starts
+# std::threads). GCC's coverage counters are not atomic by default, so racing
+# increments can leave negative branch counts in the .gcda files, which gcovr
+# then rejects (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=68080). Atomic
+# counter updates make the counts exact.
+covflags="--coverage -fprofile-update=atomic"
+
 case "${1:-}" in
     build)
         cmake -S . -B build_coverage -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DENABLE_MPI=OFF -DENABLE_FORTRAN=OFF -DENABLE_HDF5=OFF \
             -DENABLE_NETCDF=OFF -DENABLE_PNETCDF=OFF -DENABLE_TEMPESTREMAP=OFF \
-            -DENABLE_PYMOAB=OFF -DCMAKE_C_FLAGS=--coverage \
-            -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage \
-            -DCMAKE_SHARED_LINKER_FLAGS=--coverage
+            -DENABLE_PYMOAB=OFF -DCMAKE_C_FLAGS="$covflags" \
+            -DCMAKE_CXX_FLAGS="$covflags" -DCMAKE_EXE_LINKER_FLAGS="$covflags" \
+            -DCMAKE_SHARED_LINKER_FLAGS="$covflags"
         timeout 10m cmake --build build_coverage --parallel 4 --target "${tests[@]}"
         ;;
     test)
