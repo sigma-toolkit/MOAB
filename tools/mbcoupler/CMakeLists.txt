@@ -21,6 +21,8 @@ add_library( mbcoupler
   ${MBCOUPLER_INCLUDE_SRCS} )
 
 target_link_libraries( mbcoupler MOAB ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES} )
+# Version the shared library like libMOAB, so it carries a SONAME (libmbcoupler.so.<major>).
+set_target_properties( mbcoupler PROPERTIES VERSION ${MOAB_VERSION} SOVERSION ${MOAB_VERSION_MAJOR} )
 if ( MOAB_HAVE_MPI )
   target_link_libraries( mbcoupler ${MPI_LIBRARIES} )
 endif ( )
