@@ -51,6 +51,8 @@
 
 ### Fixes
 
+- *PR #777*: Autotools: `--without-mpi` no longer enables MPI (it made configure fail looking for MPI), and `--with-mpi` without a directory now finds the MPI compilers of the `mpicc` on `PATH`.
+- *PR #777*: Documentation pages for 15 more tools (mbcleantags, mbdepth, mbgsets, mbhonodes, mbmem, mbmerge, mbquality, mbslavepart, mbumr, mbedgesplit, mbaddnc, mbaddchunk, mbvisumap, h5mtoscrip, mcnpmit), installed with each tool and listed in the tool index; fixed the mbhonodes example and the mcnpmit argument check and message.
 - *PR #777*: Test fixes: the tool regression cases that read ExodusII meshes now require NetCDF instead of failing in builds without it, and the downstream-consumption test's Makefile, which `.gitignore` had kept out of the repository, was added so its `make` and pkg-config checks can run.
 - *PR #773*: Fix several memory leaks in the communication graph, iMOAB deregistration and the parallel map reader; free application memory during `iMOAB_Finalize`; address valgrind warnings about an uninitialized value in the map reader.
 - *PR #776*: Intersection robustness: a robust Girard area formula for near-degenerate polygons; `AdaptiveKDTree::distance_search` now finds leaves near points outside the tree box, so overlaps are no longer missed for small or regional source meshes; the seam test setup for autotools builds was corrected; the bit-for-bit test harness works with bash 3.2.
