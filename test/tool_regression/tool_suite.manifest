@@ -3,9 +3,9 @@
 # CASE|name|requires|tool|args|outputs|digest args|same-as mesh|same-as digest args|parts
 #   requires: comma-separated, from mbconvert, mbpart, netcdf, tempestremap, zoltan
 #   lists are space-separated; @UNIT@ = MeshFiles/unittest, @INPUTS@ = test/tool_regression/inputs
-CASE|mbconvert_exodus_to_h5m|mbconvert|mbconvert|@UNIT@/125hex.g out.h5m|out.h5m||@UNIT@/125hex.g||
+CASE|mbconvert_exodus_to_h5m|mbconvert,netcdf|mbconvert|@UNIT@/125hex.g out.h5m|out.h5m||@UNIT@/125hex.g||
 CASE|mbconvert_vtk_to_h5m|mbconvert|mbconvert|@UNIT@/mbtest1.vtk out.h5m|out.h5m||@UNIT@/mbtest1.vtk||
-CASE|mbconvert_exodus_to_vtk|mbconvert|mbconvert|@UNIT@/125hex.g out.vtk|out.vtk||||
+CASE|mbconvert_exodus_to_vtk|mbconvert,netcdf|mbconvert|@UNIT@/125hex.g out.vtk|out.vtk||||
 CASE|mbconvert_vtk_to_vtk|mbconvert|mbconvert|@UNIT@/sphere_quads_5.vtk out.vtk|out.vtk||||
 CASE|mbconvert_vtk_to_vtk_precision17|mbconvert|mbconvert|-o PRECISION=17 @UNIT@/sphere_quads_5.vtk out.vtk|out.vtk||@UNIT@/sphere_quads_5.vtk||
 CASE|mbconvert_exodus_to_exodus|mbconvert,netcdf|mbconvert|@UNIT@/8hex.g out.exo|out.exo||@UNIT@/8hex.g||

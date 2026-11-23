@@ -126,7 +126,7 @@ endfunction()
 # ------------------------------------------------------------------------------
 
 # Lossless: the MOAB native format keeps everything.
-add_tool_case( NAME mbconvert_exodus_to_h5m TOOL mbconvert
+add_tool_case( NAME mbconvert_exodus_to_h5m TOOL mbconvert REQUIRES netcdf
                ARGS ${TOOLREG_UNIT}/125hex.g out.h5m OUTPUTS out.h5m
                SAME_AS ${TOOLREG_UNIT}/125hex.g )
 add_tool_case( NAME mbconvert_vtk_to_h5m TOOL mbconvert
@@ -134,7 +134,7 @@ add_tool_case( NAME mbconvert_vtk_to_h5m TOOL mbconvert
                SAME_AS ${TOOLREG_UNIT}/mbtest1.vtk )
 
 # VTK writes coordinates with 10 significant digits by default: the gold records the rounding.
-add_tool_case( NAME mbconvert_exodus_to_vtk TOOL mbconvert
+add_tool_case( NAME mbconvert_exodus_to_vtk TOOL mbconvert REQUIRES netcdf
                ARGS ${TOOLREG_UNIT}/125hex.g out.vtk OUTPUTS out.vtk )
 add_tool_case( NAME mbconvert_vtk_to_vtk TOOL mbconvert
                ARGS ${TOOLREG_UNIT}/sphere_quads_5.vtk out.vtk OUTPUTS out.vtk )
