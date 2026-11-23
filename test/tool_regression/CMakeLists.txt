@@ -126,7 +126,6 @@ endfunction()
 # ------------------------------------------------------------------------------
 
 # Lossless: the MOAB native format keeps everything.
-# Reading an ExodusII (.g) mesh needs NetCDF, as writing one does.
 add_tool_case( NAME mbconvert_exodus_to_h5m TOOL mbconvert REQUIRES netcdf
                ARGS ${TOOLREG_UNIT}/125hex.g out.h5m OUTPUTS out.h5m
                SAME_AS ${TOOLREG_UNIT}/125hex.g )
