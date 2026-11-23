@@ -256,7 +256,7 @@ spack install moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +par
 - If you have **MPI** installed, use `-DENABLE_MPI=ON -DMPI_HOME=$MPI_DIR`
 - If you have **HDF5** installed, use `-DENABLE_HDF5=ON -DHDF5_ROOT=$HDF5_DIR`
 - If you have **NetCDF** installed, use `-DENABLE_NETCDF=ON -DNETCDF_DIR=$NETCDF_DIR`.
-- If you have **PnetCDF** installed, use `-DENABLE_PNETCDF=ON -DPNETCDF_DIR=$PNETCDF_DIR` (the CMake build also needs NetCDF enabled for PnetCDF)
+- If you have **PnetCDF** installed, use `-DENABLE_PNETCDF=ON -DPNETCDF_DIR=$PNETCDF_DIR` (NetCDF is optional: a PnetCDF-only build still reads and writes climate NetCDF files and works with TempestRemap, but has no Exodus support)
 - For **Eigen3**, use `-DENABLE_EIGEN=ON -DEigen3_DIR=$EIGEN_PREFIX/share/eigen3/cmake` (the directory containing `Eigen3Config.cmake`)
 - For **TempestRemap** (requires Eigen3), use `-DENABLE_TEMPESTREMAP=ON -DTEMPESTREMAP_DIR=$TEMPESTREMAP_DIR`
 - Similarly for **Metis** or **ParMetis** dependencies, use `-DENABLE_METIS=ON -DMETIS_DIR=$METIS_DIR` and `-DENABLE_PARMETIS=ON -DPARMETIS_DIR=$PARMETIS_DIR` respectively

@@ -1963,15 +1963,6 @@ resolve_all_tpls() {
             && die "TempestRemap is enabled but Eigen3 was disabled ($(tpl_src eigen3)); MOAB's TempestRemap support requires Eigen3 -- drop --without-eigen3 or also pass --without-tempestremap" 2
         _set_tpl eigen3 build "$(tpl_install_dir eigen3)" "required by TempestRemap"
     fi
-    # MOAB's CMake build only compiles its NetCDF reader layer when NetCDF-C
-    # is enabled, so PnetCDF alone fails to link there (autotools handles
-    # PnetCDF-only builds fine).
-    if [[ "$BUILD_SYSTEM" == "cmake" ]] && tpl_on pnetcdf && ! tpl_on netcdf; then
-        _tpl_is_explicit netcdf \
-            && die "MOAB's CMake build needs NetCDF-C when PnetCDF is enabled, but NetCDF-C was disabled ($(tpl_src netcdf)); also pass --without-pnetcdf, or use --build-system=autotools" 2
-        warn "MOAB's CMake build needs NetCDF-C alongside PnetCDF; building NetCDF-C $NETCDF_VERSION too (pass --netcdf-root=PATH to use an existing one, or --without-pnetcdf to skip both)"
-        _set_tpl netcdf build "$(tpl_install_dir netcdf)" "required by PnetCDF (CMake build)"
-    fi
     # NetCDF-4 needs HDF5 -- the HDF5 it was built with. An HDF5 that is only
     # on by default (or --download-all) yields to a user-supplied NetCDF:
     # building a second HDF5 next to the one that NetCDF links would mix them.

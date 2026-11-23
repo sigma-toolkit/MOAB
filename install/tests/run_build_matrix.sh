@@ -43,7 +43,7 @@ JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 config_table() {
 cat <<'EOF'
 C01|autotools, parallel, standalone defaults (HDF5, METIS, Eigen3)|--build-system=autotools|MPI HDF5 HDF5_PARALLEL METIS EIGEN3
-C02|cmake, parallel, defaults + --with-e3sm-tpls (NetCDF pulled in by PnetCDF under CMake)|--build-system=cmake --with-e3sm-tpls|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS ZOLTAN TEMPESTREMAP EIGEN3
+C02|cmake, parallel, defaults + --with-e3sm-tpls (PnetCDF without NetCDF-C, with TempestRemap)|--build-system=cmake --with-e3sm-tpls|MPI HDF5 HDF5_PARALLEL PNETCDF METIS ZOLTAN TEMPESTREMAP EIGEN3
 C03|autotools, parallel, --download-all|--build-system=autotools --download-all|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C04|cmake, parallel, --download-all|--build-system=cmake --download-all|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C05|autotools, serial, defaults + NetCDF on demand|--build-system=autotools --serial-build --download-netcdf|HDF5 NETCDF METIS EIGEN3
@@ -62,6 +62,7 @@ C15|resume/incremental sequence on top of C01 (rebuild cascades HDF5 -> NetCDF)|
 C16|script-managed git clone of MOAB master, no TPLs|--build-system=autotools --without-default-tpls @CLONE@|MPI
 C17|autotools, clang/clang++ via MPI wrappers, --download-all|--build-system=autotools --download-all @CLANG@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C18|autotools, serial, distro serial HDF5/NetCDF via env + METIS env|--build-system=autotools --serial-build @SYSSERIAL@|HDF5 NETCDF METIS EIGEN3
+C19|autotools, parallel, defaults + --with-e3sm-tpls (PnetCDF without NetCDF-C, with TempestRemap)|--build-system=autotools --with-e3sm-tpls|MPI HDF5 HDF5_PARALLEL PNETCDF METIS ZOLTAN TEMPESTREMAP EIGEN3
 EOF
 }
 

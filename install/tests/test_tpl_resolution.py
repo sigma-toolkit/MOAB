@@ -166,10 +166,6 @@ def model(case, fakes, tpl_prefix):
         if explicit["eigen3"]:
             return None, "requires Eigen3"
         res["eigen3"] = ("build", os.path.join(tpl_prefix, "eigen3"))
-    if case["build_system"] == "cmake" and res["pnetcdf"][0] != "off" and res["netcdf"][0] == "off":
-        if explicit["netcdf"]:
-            return None, "needs NetCDF-C when PnetCDF is enabled"
-        res["netcdf"] = ("build", os.path.join(tpl_prefix, "netcdf"))
     h5_soft = res["hdf5"][0] == "build" and not explicit["hdf5"]
     if res["netcdf"][0] != "off" and (res["hdf5"][0] == "off" or (res["netcdf"][0] == "path" and h5_soft)):
         if res["hdf5"][0] == "off" and explicit["hdf5"]:
@@ -521,14 +517,13 @@ def scenarios(script, fakes, src, workroot):
     add("spack spec (full)", ["--print-spack-spec", "--src-dir=" + src, "--download-all"],
         out_has=["moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +parmetis +tempest", "^hdf5+mpi"],
         out_not=["+tempestremap", "parallel-netcdf +", "tempest-remap"])
-    # Only autotools leaves NetCDF out next to PnetCDF; the CMake build pulls NetCDF-C in.
     add("spack spec: no +tempest without NetCDF (Spack's moab requires +hdf5 +netcdf)",
         ["--print-spack-spec", "--src-dir=" + src, "--with-e3sm-tpls", "--autotools"],
         out_has=["~netcdf", "NOTE: TempestRemap left out"], out_not=["~parmetis +tempest"])
-    add("default cmake + --with-e3sm-tpls pulls in NetCDF-C next to PnetCDF",
+    add("default cmake + --with-e3sm-tpls leaves NetCDF-C out next to PnetCDF",
         ["--print", "--src-dir=" + src, "--with-e3sm-tpls"],
-        out_has=["-DENABLE_PNETCDF=ON", "-DENABLE_NETCDF=ON", "/tpls/netcdf"],
-        err_has=["needs NetCDF-C alongside PnetCDF"])
+        out_has=["-DENABLE_PNETCDF=ON", "-DENABLE_NETCDF=OFF"], out_not=["/tpls/netcdf"],
+        err_not=["NetCDF-C"])
     add("spack spec (bare serial)", ["--print-spack-spec", "--src-dir=" + src, "--serial-build", "--without-default-tpls"],
         out_has=["~mpi"], out_not=["+zoltan", "    ^", "    %\n"])
     add("dry-run lists every TPL", ["--dry-run", "--verbose", "--src-dir=" + src, "--download-all"],
