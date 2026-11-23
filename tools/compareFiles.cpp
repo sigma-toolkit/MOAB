@@ -436,7 +436,7 @@ int main( int argc, char* argv[] )
                 skipped_fields.push_back( name );
             }
 
-            double minv1, maxv1, minv2, maxv2;
+            double minv1 = 0., maxv1 = 0., minv2 = 0., maxv2 = 0.;
             if( vals1.size() > 0 )
             {
                 minv1 = maxv1 = vals1[0];
