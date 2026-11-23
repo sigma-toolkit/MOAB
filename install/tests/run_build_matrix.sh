@@ -17,6 +17,8 @@
 #   METIS / Zoltan      -> mbpart with each partitioner
 #   parallel HDF5       -> 2-rank parallel read + write of the partitioned mesh
 # Results go to $WORKDIR/results.tsv and a summary table on stdout.
+# A config fails if any downstream consumer (moab.make, pkg-config, the three
+# CMake styles) fails to build or run; STRICT_CONSUMERS=no reports those only.
 #
 # Without --src-dir, configs build MOAB from a clone of $MATRIX_MOAB_BRANCH
 # (default master) prepared once in $WORKDIR/moab-src with autoreconf already
@@ -211,12 +213,17 @@ functional_checks() {
         && grep -q DOWNSTREAM_OK "$dir/downstream-run.log" \
         || { echo "downstream run failed: $(tail -5 "$dir/downstream-run.log" | tr '\n' ' ')"; return 1; }
     local done_list="downstream($ext)"
+    # An installed tool starts without LD_LIBRARY_PATH: it finds libMOAB (when
+    # shared) and the shared TPLs through its run path.
+    ( cd "$dir" && env -u LD_LIBRARY_PATH ${runner[@]+"${runner[@]}"} "$bin/mbsize" -h ) > "$dir/mbsize.log" 2>&1 \
+        || { echo "installed mbsize does not start: $(grep -m1 -E 'error while loading|not found' "$dir/mbsize.log")"; return 1; }
+    done_list="$done_list tool-runpath"
     # Every way a downstream project can consume the install: moab.make,
     # pkg-config, and CMake (MOAB::MOAB, MOAB, MOAB_* variables).
     local ds; ds="$(WORK="$dir/consumers" bash "$HERE/downstream/check_downstream.sh" "$prefix" "$mpiexec" 2>&1)"
     local ds_sum; ds_sum="$(grep -E '^  (ok|FAIL) ' <<<"$ds" | awk '{n=$2; sub(/:$/, "", n); print n"="$1}' | tr '\n' ' ')"
     done_list="$done_list consumers[${ds_sum% }]"
-    if [[ "${STRICT_CONSUMERS:-no}" == yes ]] && ! grep -q "^DOWNSTREAM: \([0-9]*\)/\1 passed" <<<"$ds"; then
+    if [[ "${STRICT_CONSUMERS:-yes}" == yes ]] && ! grep -q "^DOWNSTREAM: \([0-9]*\)/\1 passed" <<<"$ds"; then
         echo "downstream consumers incomplete: $ds_sum"; return 1
     fi
     if [[ "$feats" == *" TEMPESTREMAP "* ]]; then

@@ -374,9 +374,9 @@ MCNPError read_files( int argc, char** argv )
     MCNPError result = MCNP_FAILURE;
 
     // Check to see if appropriate command lines specified
-    if( argc < 3 )
+    if( argc < 4 )
     {
-        std::cout << "Source and Target mesh filenames NOT specified!";
+        std::cout << "Source mesh, target mesh and output filenames NOT specified!";
         std::cout << std::endl;
         return MCNP_FAILURE;
     }

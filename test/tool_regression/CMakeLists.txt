@@ -126,7 +126,8 @@ endfunction()
 # ------------------------------------------------------------------------------
 
 # Lossless: the MOAB native format keeps everything.
-add_tool_case( NAME mbconvert_exodus_to_h5m TOOL mbconvert
+# Reading an ExodusII (.g) mesh needs NetCDF, as writing one does.
+add_tool_case( NAME mbconvert_exodus_to_h5m TOOL mbconvert REQUIRES netcdf
                ARGS ${TOOLREG_UNIT}/125hex.g out.h5m OUTPUTS out.h5m
                SAME_AS ${TOOLREG_UNIT}/125hex.g )
 add_tool_case( NAME mbconvert_vtk_to_h5m TOOL mbconvert
@@ -134,7 +135,7 @@ add_tool_case( NAME mbconvert_vtk_to_h5m TOOL mbconvert
                SAME_AS ${TOOLREG_UNIT}/mbtest1.vtk )
 
 # VTK writes coordinates with 10 significant digits by default: the gold records the rounding.
-add_tool_case( NAME mbconvert_exodus_to_vtk TOOL mbconvert
+add_tool_case( NAME mbconvert_exodus_to_vtk TOOL mbconvert REQUIRES netcdf
                ARGS ${TOOLREG_UNIT}/125hex.g out.vtk OUTPUTS out.vtk )
 add_tool_case( NAME mbconvert_vtk_to_vtk TOOL mbconvert
                ARGS ${TOOLREG_UNIT}/sphere_quads_5.vtk out.vtk OUTPUTS out.vtk )
@@ -159,7 +160,7 @@ add_tool_case( NAME mbconvert_mixed_vtk_to_exodus TOOL mbconvert REQUIRES netcdf
 
 # The mbtempest workflow: TempestRemap reader, continuous and discontinuous GLL DoF tags.
 foreach( _np 2 4 )
-  add_tool_case( NAME mbconvert_tempest_se_o${_np} TOOL mbconvert REQUIRES tempestremap
+  add_tool_case( NAME mbconvert_tempest_se_o${_np} TOOL mbconvert REQUIRES tempestremap netcdf
                  ARGS -B ${TOOLREG_INPUTS}/cs4_se.g out.h5m -i GLOBAL_DOFS -r ${_np}
                  OUTPUTS out.h5m )
 endforeach()
@@ -174,7 +175,7 @@ set( _geom --sections counts,elements )
 add_tool_case( NAME mbpart_rcb_sphere_4 TOOL mbpart REQUIRES zoltan
                ARGS 4 -z RCB ${TOOLREG_INPUTS}/cs6.h5m out.h5m OUTPUTS out.h5m
                PARTS 4 SAME_AS ${TOOLREG_INPUTS}/cs6.h5m SAME_AS_ARGS ${_geom} )
-add_tool_case( NAME mbpart_rcb_hex_5 TOOL mbpart REQUIRES zoltan
+add_tool_case( NAME mbpart_rcb_hex_5 TOOL mbpart REQUIRES zoltan netcdf
                ARGS 5 -z RCB ${TOOLREG_UNIT}/125hex.g out.h5m OUTPUTS out.h5m
                PARTS 5 SAME_AS ${TOOLREG_UNIT}/125hex.g SAME_AS_ARGS ${_geom} )
 

@@ -16,11 +16,13 @@ dnl ----------------------------------------------------------------
 
 AC_DEFUN([FATHOM_CONFIGURE_EIGEN3],
 [
-  dnl User-specific include path
+  dnl User-specific include path. witheigeninc is "auto" when the option is
+  dnl absent, "no" for --without-eigen3, "yes" for a bare --with-eigen3 and
+  dnl the include path otherwise.
   AC_ARG_WITH(eigen3,
-              AS_HELP_STRING([--with-eigen3=PATH],[Specify the path for Eigen3 header files]),
+              AS_HELP_STRING([--with-eigen3=PATH],[Specify the path for Eigen3 header files (--without-eigen3 disables Eigen3)]),
               witheigeninc=$withval,
-              witheigeninc=no)
+              witheigeninc=auto)
 
   # Supported Metis versions: 3.4.0, 3.3.7
   # Arguments: 1) Default Version Number, 2) Download by default ?
@@ -32,7 +34,10 @@ AC_DEFUN([FATHOM_CONFIGURE_EIGEN3],
     enableeigen=yes
   else
     enableeigen=no;
-    if (test "x$witheigeninc" != "xno"); then
+    if (test "x$witheigeninc" = "xno"); then
+      dnl --without-eigen3: do not search the environment or default locations
+      EIGEN3_DIR=""
+    elif (test "x$witheigeninc" != "xauto" && test "x$witheigeninc" != "xyes"); then
       EIGEN3_DIR="$witheigeninc"
     elif test "x$EIGEN3_DIR" != x -a -f $EIGEN3_DIR/Eigen/Eigen; then
       echo "Environment EIGEN3_DIR=$EIGEN3_DIR"

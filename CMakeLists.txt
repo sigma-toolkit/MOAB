@@ -27,7 +27,7 @@ if (NOT CMAKE_BUILD_TYPE)
 endif()
 
 project( MOAB 
-         VERSION 5.6.0
+         VERSION 5.7.0
          DESCRIPTION "Mesh-Oriented datABase (MOAB) library"
          LANGUAGES C CXX
        )
@@ -135,7 +135,7 @@ endmacro()
 option( BUILD_SHARED_LIBS   "Should shared or static libraries be created?"               ON  ) #
 option( BUILD_DOCUMENTATION "Build Doxygen documentation"                                 OFF ) #
 option( ENABLE_CPM          "Should build with C++/CMake Package Manager (CPM) support?"  OFF ) #
-option( ENABLE_BLASLAPACK   "Should require BLAS/LAPACK?"                                 ON  ) #
+option( ENABLE_BLASLAPACK   "Use BLAS/LAPACK when found (required with TempestRemap)?"   ON  ) #
 option( ENABLE_EIGEN       "Should require Eigen3 header-only library?"                  OFF ) #
 option( ENABLE_CGNS         "Should build with CGNS support?"                             OFF ) #
 option( ENABLE_MPI          "Should MOAB be compiled with MPI support?"                   OFF ) #
@@ -200,6 +200,23 @@ if(APPLE)
     set(CMAKE_INSTALL_NAME_DIR ${CMAKE_INSTALL_PREFIX}/lib)
   endif()
   message(STATUS "CMAKE_INSTALL_NAME_DIR = ${CMAKE_INSTALL_NAME_DIR}")
+endif()
+
+# Installed libraries and tools find libMOAB and the shared TPLs they were
+# linked with at run time without LD_LIBRARY_PATH, as those of the autotools
+# (libtool) build do. CMake leaves the compiler's implicit (system) library
+# directories out. Not for Python wheels (scikit-build), which set relocatable
+# rpaths of their own; values given on the command line win.
+if(NOT SKBUILD)
+  if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
+    set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
+  endif()
+  if(BUILD_SHARED_LIBS AND NOT DEFINED CMAKE_INSTALL_RPATH)
+    list(FIND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES "${CMAKE_INSTALL_FULL_LIBDIR}" _moab_libdir_is_implicit)
+    if(_moab_libdir_is_implicit EQUAL -1)
+      set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_FULL_LIBDIR}")
+    endif()
+  endif()
 endif()
 
 ################################################################################
@@ -330,18 +347,35 @@ endif (ENABLE_CPM)
 # Check for BLAS and LAPACK availability
 if ( ENABLE_BLASLAPACK  )
 
+  # MOAB itself only uses BLAS/LAPACK when they are available (as the autotools
+  # build does), but TempestRemap needs LAPACK at link time, so require them
+  # only when TempestRemap is enabled.
+  if (ENABLE_TEMPESTREMAP)
+    set(_moab_blaslapack_required REQUIRED)
+  else ()
+    set(_moab_blaslapack_required)
+  endif ()
+
   # Find BLAS
-  FIND_PACKAGE(BLAS REQUIRED)
+  FIND_PACKAGE(BLAS ${_moab_blaslapack_required})
   SET_VARS_IF_FOUND(BLAS RECOMMENDED "BLAS library" "Native BLAS implementations" BLAS_INCLUDES BLAS_LIBRARIES )
 
   # Find LAPACK
-  FIND_PACKAGE(LAPACK REQUIRED)
+  FIND_PACKAGE(LAPACK ${_moab_blaslapack_required})
   if (LAPACK_FOUND)
     set(ENABLE_FORTRAN ON)
   endif(LAPACK_FOUND)
 
   SET_VARS_IF_FOUND(LAPACK RECOMMENDED "LAPACK library" "Native LAPACK implementations" LAPACK_INCLUDES LAPACK_LIBRARIES )
-  list(APPEND MOAB_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
+  if (BLAS_FOUND AND LAPACK_FOUND)
+    list(APPEND MOAB_LIBS ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES})
+  else ()
+    message(STATUS "BLAS/LAPACK not found; building MOAB without them (set BLA_VENDOR or CMAKE_PREFIX_PATH to use one)")
+    # FindBLAS/FindLAPACK set these to FALSE when nothing is found; many targets and
+    # MOABConfig.cmake use them directly, so clear them rather than link "-lFALSE".
+    set(BLAS_LIBRARIES "")
+    set(LAPACK_LIBRARIES "")
+  endif ()
 
   LIST(APPEND LOGGING_WATCHED_VARIABLES
     BLAS_LIBRARIES

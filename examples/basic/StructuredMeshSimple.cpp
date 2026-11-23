@@ -60,6 +60,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <stdexcept>
 #include <vector>
 
@@ -88,15 +89,15 @@ int main( int argc, char** argv )
         return 1;
     }
 
-    // Ensure MPI is properly finalized when we exit
+    // Ensure MPI is properly finalized on every return path. (A unique_ptr
+    // holding nullptr never calls its deleter, so it cannot be used for this.)
     struct MPIFinalizer
     {
-        void operator()( int* ) const
+        ~MPIFinalizer()
         {
             MPI_Finalize();
         }
-    };
-    std::unique_ptr< int, MPIFinalizer > mpi_guard( nullptr );
+    } mpi_guard;
 #endif
 
     // Parse command line options
@@ -148,8 +149,8 @@ int main( int argc, char** argv )
     int ilow  = 0;
     int ihigh = elements_per_side;
 
-#ifdef MOAB_HAVE_MPI
     int nprocs = 1;
+#ifdef MOAB_HAVE_MPI
     MPI_Comm_rank( MPI_COMM_WORLD, &rank );
     MPI_Comm_size( MPI_COMM_WORLD, &nprocs );
 
@@ -163,7 +164,9 @@ int main( int argc, char** argv )
 #endif
 
     std::string write_options = "";
+#ifdef MOAB_HAVE_MPI
     if( nprocs > 1 ) write_options = "PARALLEL=WRITE_PART";
+#endif
 
     // 2. Create a N^d structured mesh, which includes (N+1)^d vertices and N^d elements.
     ScdBox* box = nullptr;
@@ -174,6 +177,13 @@ int main( int argc, char** argv )
     const moab::HomCoord high( ihigh, ( dimension > 1 ) ? elements_per_side : -1,
                                ( dimension > 2 ) ? elements_per_side : -1 );
 
+    // Shared entities are resolved (up to vertices) only in a parallel build; -1 means none
+#ifdef MOAB_HAVE_MPI
+    const int resolve_dim = 0;
+#else
+    const int resolve_dim = -1;
+#endif
+
     // Create the structured mesh box
     MB_CHK_SET_ERR( scd_interface->construct_box( low, high,
                                                   nullptr,  // No coordinates array
@@ -181,8 +191,8 @@ int main( int argc, char** argv )
                                                   box,      // Output parameter
                                                   nullptr,  // Periodicity
                                                   nullptr,  // Parallel data
-                                                  true,     // No coordinates
-                                                  0         // Resolve dimensionality
+                                                  true,     // Assign global ids
+                                                  resolve_dim  // Resolve shared entities up to this dimension
                                                   ),
                     "Failed to construct structured box" );
 
@@ -199,8 +209,9 @@ int main( int argc, char** argv )
     MB_CHK_SET_ERR( moab_instance->get_entities_by_dimension( 0, 0, vertices ), "Failed to get vertices" );
     MB_CHK_SET_ERR( moab_instance->get_entities_by_dimension( 0, dimension, elements ), "Failed to get elements" );
 
+    std::size_t global_entities_size[2] = { vertices.size(), elements.size() };
 #ifdef MOAB_HAVE_MPI
-    std::size_t local_entities_size[2] = { vertices.size(), elements.size() }, global_entities_size[2] = { 0, 0 };
+    std::size_t local_entities_size[2] = { vertices.size(), elements.size() };
     MPI_Allreduce( local_entities_size, global_entities_size, 2, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD );
 #endif
 
@@ -235,17 +246,18 @@ int main( int argc, char** argv )
         return 1;
     }
 
-    // 4. Loop over elements in nested loops over i, j, k based on dimension
-    // const int i_max = elements_per_side - 1;  // 0-based indexing
-    const int j_max = ( dimension > 1 ) ? elements_per_side - 1 : 0;
-    const int k_max = ( dimension > 2 ) ? elements_per_side - 1 : 0;
-
-    // Pre-allocate vectors to avoid reallocation
+    // 4. Loop over elements in nested loops over i, j, k based on dimension.
+    //    Unused dimensions were given the index -1 in the box bounds above, so
+    //    they are iterated at -1 (not 0).
+    const int j_min = ( dimension > 1 ) ? 0 : -1;
+    const int j_max = ( dimension > 1 ) ? elements_per_side - 1 : -1;
+    const int k_min = ( dimension > 2 ) ? 0 : -1;
+    const int k_max = ( dimension > 2 ) ? elements_per_side - 1 : -1;
 
     std::vector< double > coordinates;
-    for( int k = 0; k <= k_max; ++k )
+    for( int k = k_min; k <= k_max; ++k )
     {
-        for( int j = 0; j <= j_max; ++j )
+        for( int j = j_min; j <= j_max; ++j )
         {
             for( int i = ilow; i < ihigh; ++i )
             {
@@ -274,9 +286,23 @@ int main( int argc, char** argv )
         }
     }
 
-    // 5. Write the mesh file to disk
-    MB_CHK_SET_ERR( moab_instance->write_file( "structured_mesh.h5m", "h5m", write_options.c_str() ),
-                    "Failed to write mesh file" );
+    // 5. Write the mesh file to disk: one parallel HDF5 file when MOAB has HDF5,
+    //    otherwise VTK (one file per rank, as the VTK writer is serial)
+#ifdef MOAB_HAVE_HDF5
+    const std::string output_file = "structured_mesh.h5m";
+    const char* output_type       = "h5m";
+#else
+#ifdef MOAB_HAVE_MPI
+    const std::string output_file =
+        ( nprocs > 1 ) ? "structured_mesh_" + std::to_string( rank ) + ".vtk" : std::string( "structured_mesh.vtk" );
+#else
+    const std::string output_file = "structured_mesh.vtk";
+#endif
+    const char* output_type = "vtk";
+    write_options           = "";
+#endif
+    MB_CHK_SET_ERR( moab_instance->write_file( output_file.c_str(), output_type, write_options.c_str() ),
+                    "Failed to write mesh file " << output_file );
 
     // 6. Clean up
     MB_CHK_SET_ERR( moab_instance->release_interface( scd_interface ), "Failed to release interface" );

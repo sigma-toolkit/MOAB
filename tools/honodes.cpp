@@ -22,13 +22,13 @@ int main( int argc, char* argv[] )
               << "Example1: Use the following command to create hex mid volume nodes, in.h5m is a hex8 "
                  "mesh"
               << std::endl
-              << " -> mbhonodes -i in.h5m -o o.h5m -f -e" << std::endl
+              << " -> mbhonodes in.h5m -o o.h5m -f -e" << std::endl
               << "Example2: Use the following command to create hex27 mesh o2.h5m, in.h5m is a hex8 mesh" << std::endl
-              << " -> mbhonodes -i in.h5m -o o2.h5m" << std::endl;
+              << " -> mbhonodes in.h5m -o o2.h5m" << std::endl;
 
     ProgOptions opts( LONG_DESC.str(), BRIEF_DESC );
     string inFileName = "";
-    opts.addRequiredArg< string >( "inFile,i", "Specify the output file name string", &inFileName );
+    opts.addRequiredArg< string >( "inFile,i", "Specify the input file name string", &inFileName );
 #ifdef MOAB_HAVE_HDF5
     string outFileName = "outfile.h5m";
 #else
