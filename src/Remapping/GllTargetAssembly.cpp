@@ -623,9 +623,9 @@ void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
     const std::vector< EntityHandle >& ents =
         m_remapper->GetMeshEntitiesOrdered( isSrc ? Remapper::SourceMesh : Remapper::TargetMesh );
     int usable = ( ( isSrc || &mesh == m_meshOutput ) && ents.size() == mesh.faces.size() ) ? 1 : 0;
-    for( int k = 0; usable && k < dataGLLnodes.GetSubColumns(); k++ )
-        for( int i = 0; usable && i < dataGLLnodes.GetRows(); i++ )
-            for( int j = 0; usable && j < dataGLLnodes.GetColumns(); j++ )
+    for( size_t k = 0; usable && k < dataGLLnodes.GetSubColumns(); k++ )
+        for( size_t i = 0; usable && i < dataGLLnodes.GetRows(); i++ )
+            for( size_t j = 0; usable && j < dataGLLnodes.GetColumns(); j++ )
             {
                 const int iNode = dataGLLnodes[i][j][k] - 1;
                 if( iNode < 0 || (size_t)iNode >= gmap.size() || gmap[iNode] == UINT_MAX ) usable = 0;
@@ -647,11 +647,11 @@ void moab::TempestOnlineMap::InitializeCoordinatesFromMeshFE( const Mesh& mesh,
     GetDefaultNodalLocations( nP, dG );
     GllRowAssembler aLon, aLat;
     std::vector< int > gdofs;
-    for( int k = 0; k < dataGLLnodes.GetSubColumns(); k++ )
+    for( size_t k = 0; k < dataGLLnodes.GetSubColumns(); k++ )
     {
         const Face& face = mesh.faces[k];
-        for( int i = 0; i < dataGLLnodes.GetRows(); i++ )
-            for( int j = 0; j < dataGLLnodes.GetColumns(); j++ )
+        for( size_t i = 0; i < dataGLLnodes.GetRows(); i++ )
+            for( size_t j = 0; j < dataGLLnodes.GetColumns(); j++ )
             {
                 const int iNode = dataGLLnodes[i][j][k] - 1;
                 Node node;
