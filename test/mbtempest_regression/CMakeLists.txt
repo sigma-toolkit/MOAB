@@ -40,8 +40,9 @@ add_test(NAME mbtempest_manifest_runner
   COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_manifest_runner.sh)
 set_tests_properties(mbtempest_manifest_runner PROPERTIES TIMEOUT 30 LABELS "mbtempest")
 
-# Guard: only build if TempestRemap is available
-if(NOT MOAB_HAVE_TEMPESTREMAP)
+# Guard: only build if TempestRemap is available. The matrix converts TempestRemap .g meshes,
+# which needs NetCDF, so a PnetCDF-only build does not register it.
+if(NOT MOAB_HAVE_TEMPESTREMAP OR NOT MOAB_HAVE_NETCDF)
   return()
 endif()
 

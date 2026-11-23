@@ -47,9 +47,13 @@ DISTCLEANFILES = run_mbtempest_tests.sh
 clean-local:
 	-rm -rf $(builddir)/work
 
+# The matrix converts TempestRemap .g meshes, which needs NetCDF; a PnetCDF-only build cannot
+# run it (mbtempest rejects -T tempest input there), so it is left out of that configuration.
 if ENABLE_mbtempest
 if HAVE_TEMPESTREMAP
+if HAVE_NETCDF
   TESTS += run_mbtempest_tests.sh
+endif
 endif
 endif
 
