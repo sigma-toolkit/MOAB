@@ -70,7 +70,7 @@ t "*_PATH beats *_DIR beats *_ROOT" 0 "--metis-root=$TMP/metis" \
 t "--strict turns warnings into exit 1" 1 "warning(s)" \
   -- env METIS_ROOT=/nonexistent/r METIS_PATH="$TMP/metis" "${S[@]}" --strict --section=tpls
 t "serial: no MPI, Spack ~mpi" 0 "serial (no MPI)" "moab@master ~mpi" "!--with-mpi" -- "${S[@]}" --serial-build
-t "CMake+PnetCDF pulls NetCDF into the cmake command" 0 "-DENABLE_NETCDF=ON" -- "${S[@]}" --section=cmake --with-e3sm-tpls
+t "CMake+PnetCDF leaves NetCDF out of the cmake command" 0 "-DENABLE_PNETCDF=ON" "-DENABLE_NETCDF=OFF" -- "${S[@]}" --section=cmake --with-e3sm-tpls
 t "standalone defaults: HDF5, METIS, Eigen3 only" 0 "default (standalone profile)" "!E3SM TPL" "!pnetcdf      build" \
   -- "${S[@]}" --section=tpls
 t "known machine: module hint + E3SM command" 0 "machine            perlmutter" "modules to load" \

@@ -1710,6 +1710,8 @@ int main( int argc, char* argv[] )
             // then compute a map on exactly this overlap, which is the only way to compare the
             // MOAB kernels against the native ones without the intersection algorithm in between.
             // Serial only: the Tempest mesh on a rank is that rank's slice.
+            // Needs NetCDF (TempestRemap's Exodus writer), as does the .g format itself.
+#ifdef MOAB_HAVE_NETCDF
             if( !runCtx->skip_io &&
 #ifdef MOAB_HAVE_MPI
                 nprocs == 1 &&
@@ -1724,6 +1726,7 @@ int main( int argc, char* argv[] )
                     ovTempest->Write( runCtx->intxFilename, NcFile::Netcdf4 );
                 }
             }
+#endif  // MOAB_HAVE_NETCDF
         }
 
         if( runCtx->computeWeights )
