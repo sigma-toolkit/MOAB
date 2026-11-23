@@ -116,6 +116,7 @@ int main( int argc, char** argv )
     // Need to init MPI first, to tell how many procs and rank
     int ierr = MPI_Init( &argc, &argv );
     assert( MPI_SUCCESS == ierr );
+    (void)ierr;  // only used by the assert in NDEBUG builds
 
     std::vector< const char* > ssTagNames, ssTagValues;
     std::vector< std::string > meshFiles;

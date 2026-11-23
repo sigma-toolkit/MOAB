@@ -691,7 +691,7 @@ void MBCN_EntityTypeName( const int this_type, char* rval, int rval_len )
     const char* rval_tmp = CN::EntityTypeName( (EntityType)this_type );
     int rval_len_tmp     = strlen( rval_tmp );
     rval_len_tmp         = ( rval_len_tmp < rval_len ? rval_len_tmp : rval_len );
-    strncpy( rval, rval_tmp, rval_len_tmp );
+    memcpy( rval, rval_tmp, rval_len_tmp );  // length already clamped to rval_len; no NUL terminator (Fortran-style)
 }
 
 //! given a name, find the corresponding entity type
