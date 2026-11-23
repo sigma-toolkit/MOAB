@@ -101,7 +101,7 @@ class OrientedBox
      */
     struct CovarienceData
     {
-        CovarienceData() : area( 0.0 ) {}
+        CovarienceData() : matrix( 0.0 ), center( 0.0 ), area( 0.0 ) {}
         CovarienceData( const Matrix3& m, const CartVect& c, double a ) : matrix( m ), center( c ), area( a ) {}
         Matrix3 matrix;   //!< Running sum for covariance matrix
         CartVect center;  //!< Sum of triangle centroids weighted by 2*triangle area

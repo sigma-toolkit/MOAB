@@ -753,7 +753,7 @@ int main( int argc, char* argv[] )
                     MB_CHK_ERR( result );
 
                     // Load the meshes and validate
-                    Tag order;
+                    //Tag order;
                     //ReorderTool reorder_tool( &core );
                     //result = reorder_tool.handle_order_from_int_tag( srcParentTag, -1, order );
                     //MB_CHK_ERR( result );
