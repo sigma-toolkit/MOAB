@@ -1163,8 +1163,14 @@ AS_CASE([$CXX_LIBSTDCXX_PATH],
 # The OS library directories are already on the default search path. Prepending them to AM_LDFLAGS
 # would put them ahead of the -L for the requested MPI, so that -lmpi resolves to the system
 # (e.g. Ubuntu's OpenMPI alternative) instead of the MPI that was configured.
+# gcc reports the directory through its own install tree, e.g.
+# /usr/lib/gcc/x86_64-redhat-linux/11/../../../../lib64 on RHEL and Fedora, so compare
+# its real path.
+AS_IF([test "x$CXX_LIBSTDCXX_DIR" != x && test -d "$CXX_LIBSTDCXX_DIR"],
+      [CXX_LIBSTDCXX_DIR=`cd "$CXX_LIBSTDCXX_DIR" && pwd -P`])
 AS_CASE([$CXX_LIBSTDCXX_DIR],
-        [/lib|/lib/*-linux-gnu|/lib64|/usr/lib|/usr/lib/*-linux-gnu|/usr/lib64], [CXX_LIBSTDCXX_DIR=])
+        [/lib|/lib32|/lib64|/lib/*-linux-gnu*|/usr/lib|/usr/lib32|/usr/lib64|/usr/lib/*-linux-gnu*],
+        [CXX_LIBSTDCXX_DIR=])
 AS_IF([test "x$CXX_LIBSTDCXX_DIR" != x && test -d "$CXX_LIBSTDCXX_DIR"],
       [AM_LDFLAGS="$AM_LDFLAGS -L$CXX_LIBSTDCXX_DIR -Wl,-rpath,$CXX_LIBSTDCXX_DIR"
        AC_MSG_RESULT([$CXX_LIBSTDCXX_DIR])],
