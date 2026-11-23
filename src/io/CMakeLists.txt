@@ -38,12 +38,12 @@ set( MOABIO_LIB_SRCS
         WriteTemplate.hpp WriteTemplate.cpp
         WriteVtk.hpp      WriteVtk.cpp )
 
-if( MOAB_HAVE_NETCDF )
-  set( MOAB_NETCDF_SRCS
+# The climate NetCDF layer (MBNcDispatch, ReadNC/WriteNC and their helpers) needs
+# NetCDF-C or PnetCDF: ReaderWriterSet registers it for either. The Exodus (ReadNCDF,
+# WriteNCDF) and SLAC writers need NetCDF-C itself. As in the autotools build, a PnetCDF-only
+# build gets the climate layer without them.
+set( MOAB_NC_CLIMATE_SRCS
           MBNcDispatch.hpp  MBNcDispatch.cpp
-          ReadNCDF.hpp      ReadNCDF.cpp
-          WriteNCDF.hpp     WriteNCDF.cpp
-          WriteSLAC.hpp     WriteSLAC.cpp
           ReadNC.hpp        ReadNC.cpp
           WriteNC.hpp       WriteNC.cpp
           NCHelper.hpp      NCHelper.cpp
@@ -65,6 +65,14 @@ if( MOAB_HAVE_NETCDF )
           NCWriteESMF.hpp   NCWriteESMF.cpp
           NCWriteDomain.hpp NCWriteDomain.cpp
        )
+
+if( MOAB_HAVE_NETCDF )
+  set( MOAB_NETCDF_SRCS
+          ReadNCDF.hpp      ReadNCDF.cpp
+          WriteNCDF.hpp     WriteNCDF.cpp
+          WriteSLAC.hpp     WriteSLAC.cpp
+          ${MOAB_NC_CLIMATE_SRCS}
+       )
         set( MOABIO_LIBS ${MOABIO_LIBS} ${NETCDF_LIBRARIES} )
         include_directories(${NETCDF_INCLUDES})
   # check for PNetCDF dependencies also
@@ -72,6 +80,11 @@ if( MOAB_HAVE_NETCDF )
     set( MOABIO_LIBS ${MOABIO_LIBS} ${PNETCDF_LIBRARIES} )
     include_directories(${PNETCDF_INCLUDES})
   endif( MOAB_HAVE_PNETCDF )
+elseif( MOAB_HAVE_PNETCDF )
+  # PnetCDF without NetCDF-C
+  set( MOAB_NETCDF_SRCS ${MOAB_NC_CLIMATE_SRCS} )
+  set( MOABIO_LIBS ${MOABIO_LIBS} ${PNETCDF_LIBRARIES} )
+  include_directories(${PNETCDF_INCLUDES})
 endif( MOAB_HAVE_NETCDF )
 
 if( MOAB_HAVE_ZOLTAN )

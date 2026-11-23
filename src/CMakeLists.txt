@@ -33,6 +33,10 @@ if( MOAB_HAVE_NETCDF )
   else ( MOAB_HAVE_MPI )
     set( MOAB_NETCDF_LIBS ${NETCDF_LIBRARIES} )
   endif ( MOAB_HAVE_MPI )
+elseif( MOAB_HAVE_PNETCDF )
+  # PnetCDF without NetCDF-C
+  include_directories(${PNETCDF_INCLUDES})
+  set( MOAB_NETCDF_LIBS ${PNETCDF_LIBRARIES} )
 endif()
 
 
