@@ -202,6 +202,23 @@ if(APPLE)
   message(STATUS "CMAKE_INSTALL_NAME_DIR = ${CMAKE_INSTALL_NAME_DIR}")
 endif()
 
+# Installed libraries and tools find libMOAB and the shared TPLs they were
+# linked with at run time without LD_LIBRARY_PATH, as those of the autotools
+# (libtool) build do. CMake leaves the compiler's implicit (system) library
+# directories out. Not for Python wheels (scikit-build), which set relocatable
+# rpaths of their own; values given on the command line win.
+if(NOT SKBUILD)
+  if(NOT DEFINED CMAKE_INSTALL_RPATH_USE_LINK_PATH)
+    set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
+  endif()
+  if(BUILD_SHARED_LIBS AND NOT DEFINED CMAKE_INSTALL_RPATH)
+    list(FIND CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES "${CMAKE_INSTALL_FULL_LIBDIR}" _moab_libdir_is_implicit)
+    if(_moab_libdir_is_implicit EQUAL -1)
+      set(CMAKE_INSTALL_RPATH "${CMAKE_INSTALL_FULL_LIBDIR}")
+    endif()
+  endif()
+endif()
+
 ################################################################################
 # Check for system include files
 ################################################################################

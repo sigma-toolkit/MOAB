@@ -213,6 +213,11 @@ functional_checks() {
         && grep -q DOWNSTREAM_OK "$dir/downstream-run.log" \
         || { echo "downstream run failed: $(tail -5 "$dir/downstream-run.log" | tr '\n' ' ')"; return 1; }
     local done_list="downstream($ext)"
+    # An installed tool starts without LD_LIBRARY_PATH: it finds libMOAB (when
+    # shared) and the shared TPLs through its run path.
+    ( cd "$dir" && env -u LD_LIBRARY_PATH ${runner[@]+"${runner[@]}"} "$bin/mbsize" -h ) > "$dir/mbsize.log" 2>&1 \
+        || { echo "installed mbsize does not start: $(grep -m1 -E 'error while loading|not found' "$dir/mbsize.log")"; return 1; }
+    done_list="$done_list tool-runpath"
     # Every way a downstream project can consume the install: moab.make,
     # pkg-config, and CMake (MOAB::MOAB, MOAB, MOAB_* variables).
     local ds; ds="$(WORK="$dir/consumers" bash "$HERE/downstream/check_downstream.sh" "$prefix" "$mpiexec" 2>&1)"
