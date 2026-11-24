@@ -321,7 +321,7 @@ NcBackend mbnc_choose_backend_for_read( int format, int mpi_size )
     {
 #ifdef MOAB_HAVE_PNETCDF
         return NCB_PNETCDF;  // best fit for classic in parallel
-#elif defined( MOAB_HAVE_NETCDFPAR )
+#elif defined( MOAB_HAVE_NETCDFPAR ) && defined( NC_HAS_PNETCDF ) && NC_HAS_PNETCDF
         return NCB_NETCDF_PAR;  // works if libnetcdf was built with PNetCDF backend
 #else
         // No parallel backend at all — degraded buffered fallback (rank 0
