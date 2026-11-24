@@ -424,9 +424,33 @@ int mbnc_open_par( NcBackend backend, MPI_Comm comm, MPI_Info info, const char* 
             break;
 #endif
         case NCB_BUFFERED: {
-            // Rank 0 opens; other ranks defer to rank 0 for every subsequent call.
             int rank = 0;
             MPI_Comm_rank( comm, &rank );
+
+            // Read-only: every rank opens the file itself and reads its own slabs, so there
+            // is no rank-0 relay. The relay is a collective protocol, but readers (e.g. the
+            // climate NCHelpers) do not issue matching get_vara calls on every rank (ranks
+            // with no local data skip reads, per-rank variable lists differ), and that
+            // deadlocks. The handle is tagged NCB_NETCDF_SERIAL, so every inquiry and read
+            // is a plain local nc_* call. The file must be visible to all ranks, as it
+            // already must be for the parallel backends.
+            if( !( omode & NC_WRITE ) )
+            {
+                rc = nc_open( path, omode, &libId );
+                // Agree on one outcome: if any rank failed, all fail, so no rank is left
+                // holding an open file or waiting on one that never opened.
+                int minrc = rc;
+                MPI_Allreduce( MPI_IN_PLACE, &minrc, 1, MPI_INT, MPI_MIN, comm );
+                if( minrc != NC_NOERR )
+                {
+                    if( rc == NC_NOERR ) nc_close( libId );
+                    return minrc;
+                }
+                *taggedFileId = mbnc_make_tagged( libId, NCB_NETCDF_SERIAL );
+                return NC_NOERR;
+            }
+
+            // Read-write: rank 0 opens; other ranks defer to rank 0 for every call.
             if( rank == 0 )
                 rc = nc_open( path, omode, &libId );
             else
