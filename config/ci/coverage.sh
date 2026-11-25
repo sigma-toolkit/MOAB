@@ -11,11 +11,14 @@ tests=(range_test TagTest Test_MBMeshSet TestTypeSequenceManager verdict_test
 
 case "${1:-}" in
     build)
+        # TestTypeSequenceManager queries from several threads. Without atomic counter
+        # updates they race, and gcov reports negative branch counts that gcovr rejects.
+        cov="--coverage -fprofile-update=atomic"
         cmake -S . -B build_coverage -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DENABLE_MPI=OFF -DENABLE_FORTRAN=OFF -DENABLE_HDF5=OFF \
             -DENABLE_NETCDF=OFF -DENABLE_PNETCDF=OFF -DENABLE_TEMPESTREMAP=OFF \
-            -DENABLE_PYMOAB=OFF -DCMAKE_C_FLAGS=--coverage \
-            -DCMAKE_CXX_FLAGS=--coverage -DCMAKE_EXE_LINKER_FLAGS=--coverage \
+            -DENABLE_PYMOAB=OFF -DCMAKE_C_FLAGS="$cov" \
+            -DCMAKE_CXX_FLAGS="$cov" -DCMAKE_EXE_LINKER_FLAGS=--coverage \
             -DCMAKE_SHARED_LINKER_FLAGS=--coverage
         timeout 10m cmake --build build_coverage --parallel 4 --target "${tests[@]}"
         ;;
