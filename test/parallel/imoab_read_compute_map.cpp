@@ -665,8 +665,7 @@ int main( int argc, char* argv[] )
                 // check against the baseline
                 check_baseline_file( baseline, gidElems, tempElems, epsilon+1e-12, err_code );
                 CHECKIERR( err_code, "baseline test atm2ocn (in-memory map projection) failed" )
-                std::cout << " passed baseline test atm2ocn (in-memory map projection) on ocean task "
-                          << rankInOcnComm << "\n";
+                if( !rankInOcnComm ) std::cout << " passed baseline test atm2ocn (in-memory map projection)\n";
 #endif
 
 #ifdef COMPUTE_TRANSPOSE_FILE_MAP
@@ -696,8 +695,7 @@ int main( int argc, char* argv[] )
                     // check against the baseline
                     check_baseline_file( baselineATM, gidElems, tempElems, epsilon, err_code );
                     CHECKIERR( err_code, "baseline test ocn2atm (file-based map projection) failed" )
-                    std::cout << " passed baseline test ocn2atm (file-based map projection) on ocean task "
-                              << rankInOcnComm << "\n";
+                    if( !rankInOcnComm ) std::cout << " passed baseline test ocn2atm (file-based map projection)\n";
                 }
 #endif
 
@@ -719,8 +717,7 @@ int main( int argc, char* argv[] )
                     // check against the baseline
                     check_baseline_file( baseline, gidElems, tempElems, epsilon, err_code );
                     CHECKIERR( err_code, "baseline test atm2ocn (file-based map projection) failed" )
-                    std::cout << " passed baseline test atm2ocn (file-based map projection) on ocean task "
-                              << rankInOcnComm << "\n";
+                    if( !rankInOcnComm ) std::cout << " passed baseline test atm2ocn (file-based map projection)\n";
                 }
 #endif
             }

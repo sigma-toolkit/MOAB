@@ -334,11 +334,6 @@ int main( int argc, char* argv[] )
         ierr = iMOAB_LoadMesh( cmpPhAtmPID, atmPhysMesh.c_str(), readoptsPhysAtm.c_str(), &nghlay );
         CHECKIERR( ierr, "Cannot load Atm Phys  mesh on atm pes" )
         POP_TIMER( atmComm, rankInAtmComm )
-
-        int nverts[3], nelem[3];
-        ierr = iMOAB_GetMeshInfo( cmpPhAtmPID, nverts, nelem, 0, 0, 0 );
-        CHECKIERR( ierr, "failed to get mesh info" );
-        printf( "Phys Atm Component Mesh: %d vertices and %d elements\n", nverts[0], nelem[0] );
     }
 
     MPI_Barrier( MPI_COMM_WORLD );

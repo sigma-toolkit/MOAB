@@ -500,7 +500,7 @@ int main( int argc, char* argv[] )
                 int err_code = 1;
                 check_baseline_file( baseline, gidElems, tempElems, 1.e-9, err_code );
                 CHECKIERR( err_code, "baseline test atm2ocn failed" )
-                std::cout << " passed baseline test atm2ocn on ocean task " << rankInOcnComm << "\n";
+                if( !rankInOcnComm ) std::cout << " passed baseline test atm2ocn\n";
             }
         }
 
