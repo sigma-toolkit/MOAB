@@ -103,9 +103,9 @@ program MigrateMesh
 
     ierr = iMOAB_InitializeFortran()
 
-    repart_scheme = 0 !  this is for trivial partitioning
+    repart_scheme = 0 !  MOAB_PARTITION_TRIVIAL (see enum MOAB_PARTITION_METHOD)
 #ifdef MOAB_HAVE_ZOLTAN
-    repart_scheme = 1 !  use the graph partitioner in that case
+    repart_scheme = 1 !  MOAB_PARTITION_ZOLTAN_GRAPH, use the graph partitioner in that case
 #endif
     ! give some dummy values to component ids, just to differentiate between them
     ! the par comm graph is unique between components

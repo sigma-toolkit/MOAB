@@ -617,7 +617,7 @@ ErrorCode ParCommGraph::release_send_buffers()
     if( ierr != 0 ) return MB_FAILURE;
     // now we can free all buffers
     comm_graph.clear();
-    zBuff.clear();  // Zoltan buffer, sent only with partition method 4
+    zBuff.clear();  // Zoltan buffer, sent only with MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS
     std::vector< ParallelComm::Buffer* >::iterator vit;
     for( vit = localSendBuffs.begin(); vit != localSendBuffs.end(); ++vit )
         delete( *vit );
@@ -1211,7 +1211,7 @@ void ParCommGraph::settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::v
 // new partition calculation
 ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
                                            Range& owned,
-                                           int met,
+                                           MOAB_PARTITION_METHOD met,
                                            std::vector< char >& zoltanBuffer )
 {
     // we are on a task on sender, and need to compute a new partition;
@@ -1219,9 +1219,8 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
     // first, we will use graph partitioner, with zoltan;
     // in the graph that we need to build, the first layer of ghosts is needed;
     // can we avoid that ? For example, we can find out from each boundary edge/face what is the
-    // other cell (on the other side), then form the global graph, and call zoltan in parallel met 1
-    // would be a geometric partitioner, and met 2 would be a graph partitioner for method 1 we do
-    // not need any ghost exchange
+    // other cell (on the other side), then form the global graph, and call zoltan in parallel;
+    // the geometric (RCB) methods do not need the adjacency graph, nor any ghost exchange
 
     // find first edges that are shared
     if( owned.empty() ) return MB_SUCCESS;  // nothing to do? empty partition is not allowed, maybe we should return
@@ -1244,9 +1243,9 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
     std::multimap< int, int > extraGraphEdges;
     // std::map<int, int> adjCellsId;
     std::map< int, int > extraCellsProc;
-    // if method is 2, no need to do the exchange for adjacent cells across partition boundary
-    // these maps above will be empty for method 2 (geometry)
-    if( 1 == met )
+    // for the geometric methods, no need to do the exchange for adjacent cells across partition boundary
+    // these maps above will be empty for the geometric (RCB) methods
+    if( MOAB_PARTITION_ZOLTAN_GRAPH == met )
     {
         MB_CHK_ERR( pco->get_shared_entities( /*int other_proc*/ -1, sharedEdges, interfaceDim,
                                               /*const bool iface*/ true ) );
@@ -1316,7 +1315,7 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
     // so adj cells ids; need to call zoltan for parallel partition
 #ifdef MOAB_HAVE_ZOLTAN
     ZoltanPartitioner* mbZTool = new ZoltanPartitioner( mb, pco );
-    if( 1 <= met )  //  partition in zoltan, either graph or geometric partitioner
+    if( MOAB_PARTITION_TRIVIAL != met )  //  partition in zoltan, either graph or geometric partitioner
     {
         std::map< int, Range > distribution;  // how to distribute owned elements by processors in receiving groups
         // in how many tasks do we want to be distributed?

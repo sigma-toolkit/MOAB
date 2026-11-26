@@ -186,9 +186,9 @@ program imoab_coupler_fortran
    readopts ='PARALLEL=READ_PART;PARTITION=PARALLEL_PARTITION;PARALLEL_RESOLVE_SHARED_ENTS'//C_NULL_CHAR
    nghlay = 0 ! no ghost layers
 #ifdef MOAB_HAVE_ZOLTAN
-   partScheme = 2  ! RCB with zoltan
+   partScheme = MOAB_PARTITION_ZOLTAN_RCB  ! RCB with zoltan
 #else
-   partScheme = 0  ! Trivial partitioner
+   partScheme = MOAB_PARTITION_TRIVIAL  ! Trivial partitioner
 #endif
 
    if (my_id .eq. 0) then

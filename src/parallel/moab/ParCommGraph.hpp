@@ -44,6 +44,7 @@
 #include "moab_mpi.h"
 #include "moab/Interface.hpp"
 #include "moab/ParallelComm.hpp"
+#include "moab/MigratePartitionMethod.h"
 #include <map>
 
 #ifndef SRC_PARALLEL_MOAB_PARCOMMGRAPH_HPP_
@@ -239,7 +240,10 @@ class ParCommGraph
     void settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::vector< int >& valuesComp );
 
     // new partition calculation
-    ErrorCode compute_partition( ParallelComm* pco, Range& owned, int met, std::vector< char >& zoltanBuffer );
+    ErrorCode compute_partition( ParallelComm* pco,
+                                 Range& owned,
+                                 MOAB_PARTITION_METHOD met,
+                                 std::vector< char >& zoltanBuffer );
 
     // dump local information about graph
     ErrorCode dump_comm_information( const std::string & prefix, int is_send, int verbose );

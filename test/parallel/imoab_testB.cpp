@@ -59,9 +59,9 @@ int main( int argc, char* argv[] )
     double timer_ops;
     std::string opName;
 
-    int repartitioner_scheme = 0;
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;
 #ifdef MOAB_HAVE_ZOLTAN
-    repartitioner_scheme = 2;  // use the graph partitioner in that caseS
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;  // use the RCB (geometric) partitioner in that case
 #endif
 
     MPI_Init( &argc, &argv );
@@ -117,7 +117,7 @@ int main( int argc, char* argv[] )
         // do not use group 1!
         std::cout << " atm file: " << atmFilename << "\n   on tasks : " << startG4 << ":" << endG4
                   << "\n ocn file: " << ocnFilename << "\n     on tasks : " << startG2 << ":" << endG2
-                  << "\n  partitioning (0 trivial, 1 graph, 2 geometry, 3 gnomonic :" << repartitioner_scheme << "\n  "
+                  << "\n  partitioning (MOAB_PARTITION_METHOD: 0 trivial, 1 graph, 2 RCB, 3 RCB gnomonic,\n  4 RCB gnomonic + store cuts, 5 restore stored cuts) " << repartitioner_scheme << "\n  "
                   << " number of iterations: " << n << "\n";
     }
     MPI_Group ocnPEGroup;
@@ -174,8 +174,20 @@ int main( int argc, char* argv[] )
         CHECKIERR( ierr, "Cannot load atm mesh on coupler pes" )
     }
 
+    // a partition method outside enum MOAB_PARTITION_METHOD must be rejected, before any communication
+    if( ocnComm != MPI_COMM_NULL )
+    {
+        int bad_method = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS + 1;
+        ierr           = iMOAB_SendMesh( cmpOcnPID, &ocnCouComm, &couPEGroup, &cplocn, &bad_method );
+        if( 0 == ierr )
+        {
+            std::cout << "iMOAB_SendMesh accepted the invalid partition method " << bad_method << "\n";
+            return 1;
+        }
+    }
+
     // load ocn and migrate to coupler
-    repartitioner_scheme = 2;  // will use RCB
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;  // will use RCB
     // ocean
     ierr =
         setup_component_coupler_meshes( cmpOcnPID, cmpocn, cplOcnPID, cplocn, &ocnComm, &ocnPEGroup, &couComm,

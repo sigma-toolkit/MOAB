@@ -315,9 +315,9 @@ int main( int argc, char* argv[] )
     }
 
     // Migrate ATM mesh to coupler
-    int repartitioner_scheme = 0;
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;
 #ifdef MOAB_HAVE_ZOLTAN
-    repartitioner_scheme = 2;
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;
 #endif
     if( atmComm != MPI_COMM_NULL )
     {

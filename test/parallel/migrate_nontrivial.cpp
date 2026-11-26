@@ -194,17 +194,17 @@ ErrorCode migrate_smart( RunContext& context, const char* outfile, int partMetho
 // migrate from 2 tasks to 3 tasks
 ErrorCode migrate_graph( RunContext& context )
 {
-    return migrate_smart( context, "migrate_graph.h5m", 1 );
+    return migrate_smart( context, "migrate_graph.h5m", MOAB_PARTITION_ZOLTAN_GRAPH );
 }
 
 ErrorCode migrate_geom( RunContext& context )
 {
-    return migrate_smart( context, "migrate_geom.h5m", 2 );
+    return migrate_smart( context, "migrate_geom.h5m", MOAB_PARTITION_ZOLTAN_RCB );
 }
 
 ErrorCode migrate_trivial( RunContext& context )
 {
-    return migrate_smart( context, "migrate_trivial.h5m", 0 );
+    return migrate_smart( context, "migrate_trivial.h5m", MOAB_PARTITION_TRIVIAL );
 }
 
 int main( int argc, char* argv[] )

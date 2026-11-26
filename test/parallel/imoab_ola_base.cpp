@@ -70,7 +70,7 @@ int main( int argc, char* argv[] )
     double timer_ops;
     std::string opName;
 
-    int repartitioner_scheme = 0;  // used for all, trivial, by default; with -p 2 will run independent RCB
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;  // used for all, trivial, by default; with -p 2 will run independent RCB
 
     MPI_Init( &argc, &argv );
     MPI_Comm_rank( MPI_COMM_WORLD, &rankInGlobalComm );
@@ -171,8 +171,7 @@ int main( int argc, char* argv[] )
             "\n land file: " << lndFilename << "\n     on tasks : " << startG3 << ":" << endG3 <<
 #endif
 
-            "\n  partitioning (0 trivial, 1 graph, 2 geometry, 3 gnomonic, \n  4 gnomonic RCB + storing cuts \n"
-            "  5 restoring cuts ) \n  "
+            "\n  partitioning (MOAB_PARTITION_METHOD: 0 trivial, 1 graph, 2 RCB, 3 RCB gnomonic,\n  4 RCB gnomonic + store cuts, 5 restore stored cuts) "
                   << repartitioner_scheme << "\n  ";
     }
     // load files on 3 different communicators, groups

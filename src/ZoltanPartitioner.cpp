@@ -1522,9 +1522,31 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
                                                     std::map< int, int > procs,
                                                     int& numNewPartitions,
                                                     std::map< int, Range >& distribution,
-                                                    int partition_method,
+                                                    MOAB_PARTITION_METHOD partition_method,
                                                     std::vector< char >& ZoltanBuffer )
 {
+    // which Zoltan algorithm, and in which space, the requested method uses
+    bool graph = false, gnomonic = false, store_cuts = false, restore_cuts = false;
+    switch( partition_method )
+    {
+        case MOAB_PARTITION_ZOLTAN_GRAPH:
+            graph = true;
+            break;
+        case MOAB_PARTITION_ZOLTAN_RCB:
+            break;
+        case MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC:
+            gnomonic = true;
+            break;
+        case MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS:
+            gnomonic = store_cuts = true;
+            break;
+        case MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS:
+            gnomonic = restore_cuts = true;
+            break;
+        default:  // the trivial partition does not use Zoltan
+            MB_SET_ERR( MB_FAILURE, "partition method " << (int)partition_method << " is not a Zoltan method" );
+    }
+
     // start copy
     MeshTopoUtil mtu( mbImpl );
     Range adjs;
@@ -1554,7 +1576,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
     {
         EntityHandle cell = *rit;
         // get bridge adjacencies for each cell
-        if( 1 == partition_method )
+        if( graph )
         {
             adjs.clear();
             MB_CHK_ERR( mtu.get_bridge_adjacencies( cell, ( primaryDim > 0 ? primaryDim - 1 : 3 ), primaryDim, adjs ) );
@@ -1590,7 +1612,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
             std::copy( neighbors, neighbors + size_adjs, std::back_inserter( adjacencies ) );
             std::copy( neib_proc, neib_proc + size_adjs, std::back_inserter( nbor_proc ) );
         }
-        else if( 2 <= partition_method )  // 2: RCB; 3, 4, 5: RCB in gnomonic projection
+        else  // geometric (RCB): cell centers, possibly projected on the gnomonic plane
         {
             if( TYPE_FROM_HANDLE( cell ) == MBVERTEX )
             {
@@ -1600,7 +1622,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
             {
                 MB_CHK_ERR( mtu.get_average_position( cell, avg_position ) );
             }
-            if( 3 <= partition_method )
+            if( gnomonic )
             {
                 IntxUtils::transform_coordinates( avg_position, 2 );  // 2 means gnomonic projection
             }
@@ -1630,7 +1652,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
 
     // these are static var in this file, and used in the callbacks
     Points = NULL;
-    if( 1 != partition_method ) Points = &coords[0];
+    if( !graph ) Points = &coords[0];
     GlobalIds    = &ids[0];
     NumPoints    = (int)ids.size();
     NumEdges     = &length[0];
@@ -1641,7 +1663,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
     float version;
     Zoltan_Initialize( argcArg, argvArg, &version );
 
-    if( partition_method <= 4 )
+    if( !restore_cuts )  // compute a new partition with Zoltan
     {
         // Create Zoltan object.  This calls Zoltan_Create.
         if( NULL == myZZ ) myZZ = new Zoltan( mbpc->comm() );
@@ -1659,14 +1681,14 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
         myZZ->Set_Num_Obj_Fn( mbGetNumberOfAssignedObjects, NULL );
         myZZ->Set_Obj_List_Fn( mbGetObjectList, NULL );
         // due to a bug in zoltan, if method is graph partitioning, do not pass coordinates!!
-        if( 2 <= partition_method )
+        if( !graph )
         {
             myZZ->Set_Num_Geom_Fn( mbGetObjectSize, NULL );
             myZZ->Set_Geom_Multi_Fn( mbGetObject, NULL );
             // recompute the rcb box for the gnomonic projection variants
-            SetRCB_Parameters( /*recompute_rcb_box*/ 3 <= partition_method );
+            SetRCB_Parameters( /*recompute_rcb_box*/ gnomonic );
         }
-        else if( 1 == partition_method )
+        else
         {
             myZZ->Set_Num_Edges_Multi_Fn( mbGetNumberOfEdges, NULL );
             myZZ->Set_Edge_List_Multi_Fn( mbGetEdgeList, NULL );
@@ -1687,7 +1709,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
         int *assign_procs, *assign_parts;
 
         // if( mbpc->rank() == 0 )
-        //     std::cout << "Computing partition using method (1-graph, 2-geom): " << partition_method << " for " << numNewPartitions
+        //     std::cout << "Computing partition using method " << (int)partition_method << " for " << numNewPartitions
         //               << " parts..." << std::endl;
 
 #ifndef NDEBUG
@@ -1696,12 +1718,12 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
   // give a way to not overwrite the files
   // it should work only with a modified version of Zoltan
   std::stringstream basename;
-  if (1==partition_method)
+  if (graph)
   {
     basename << "phg_" << counter++;
     Zoltan_Generate_Files(myZZ->Get_C_Handle(), (char*)(basename.str().c_str()), 1, 0, 1, 0);
   }
-  else if (2==partition_method)
+  else
   {
     basename << "rcb_" << counter++;
     Zoltan_Generate_Files(myZZ->Get_C_Handle(), (char*)(basename.str().c_str()), 1, 1, 0, 0);
@@ -1730,9 +1752,9 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
 
         // basically each local cell is assigned to a part
 
-        // method 4: serialize the RCB tree on the root, so it can be sent to the root of the
-        // coupler and reused later (method 5); sending happens in the caller
-        if( 4 == partition_method && 0 == rank )
+        // STORE_CUTS: serialize the RCB tree on the root, so it can be sent to the root of the
+        // coupler and reused later (RESTORE_CUTS); sending happens in the caller
+        if( store_cuts && 0 == rank )
         {
             size_t bufSize = myZZ->Serialize_Size();
             ZoltanBuffer.resize( bufSize );
@@ -1752,9 +1774,9 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
         delete myZZ;
         myZZ = NULL;
     }
-    else if( 5 == partition_method )
+    else  // restore the cuts
     {
-        // restore the RCB cuts computed earlier with method 4; the serialized buffer is only on
+        // restore the RCB cuts computed earlier with STORE_CUTS; the serialized buffer is only on
         // the root of this group, so broadcast it first
         if( NULL == myZZ ) myZZ = new Zoltan( mbpc->comm() );
         unsigned long bufSize = ( 0 == rank ) ? (unsigned long)ZoltanBuffer.size() : 0;
@@ -1763,7 +1785,8 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
         {
             delete myZZ;
             myZZ = NULL;
-            MB_SET_ERR( MB_FAILURE, "partition method 5 requires a Zoltan buffer from a previous method 4 partition" );
+            MB_SET_ERR( MB_FAILURE, "MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS requires the Zoltan buffer from a previous "
+                                         "MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS migration" );
         }
         if( 0 != rank ) ZoltanBuffer.resize( bufSize );
         MPI_Bcast( &ZoltanBuffer[0], (int)bufSize, MPI_CHAR, 0, mbpc->comm() );
@@ -1780,10 +1803,6 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
         }
         delete myZZ;
         myZZ = NULL;
-    }
-    else
-    {
-        MB_SET_ERR( MB_FAILURE, "unknown partition method " << partition_method );
     }
 
     // clear arrays that were resized locally, to free up local memory

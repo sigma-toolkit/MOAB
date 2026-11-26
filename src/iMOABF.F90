@@ -7,6 +7,15 @@ module iMOAB
    use iso_c_binding
    implicit none
 
+! Partitioning methods for iMOAB_SendMesh; same values as enum MOAB_PARTITION_METHOD
+! in moab/MigratePartitionMethod.h
+   integer(c_int), parameter :: MOAB_PARTITION_TRIVIAL = 0
+   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_GRAPH = 1
+   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB = 2
+   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC = 3
+   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS = 4
+   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS = 5
+
 ! Interface to all the API routines
    interface
 

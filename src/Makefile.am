@@ -208,6 +208,7 @@ nobase_libMOAB_la_include_HEADERS = \
   moab/GeomUtil.hpp \
   moab/Interface.hpp \
   moab/iMOAB.h \
+  moab/MigratePartitionMethod.h \
   moab/LloydSmoother.hpp \
   moab/NestedRefine.hpp \
   moab/NestedRefineTemplates.hpp \

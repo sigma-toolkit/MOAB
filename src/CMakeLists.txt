@@ -169,6 +169,7 @@ set( MOAB_INSTALL_HEADERS
         moab/Forward.hpp
         moab/GeomUtil.hpp
         moab/iMOAB.h
+        moab/MigratePartitionMethod.h
         moab/Interface.hpp
         moab/IntxMesh/Intx2Mesh.hpp
         moab/IntxMesh/IntxUtils.hpp

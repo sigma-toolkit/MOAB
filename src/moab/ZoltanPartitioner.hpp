@@ -24,6 +24,7 @@
 
 #include <cstdlib>
 #include "moab/PartitionerBase.hpp"
+#include "moab/MigratePartitionMethod.h"
 #include "zoltan_cpp.h"
 #include <ctime>
 
@@ -179,7 +180,7 @@ class ZoltanPartitioner : public PartitionerBase< int >
                                      std::map< int, int > procs,
                                      int& numNewPartitions,
                                      std::map< int, Range >& distribution,
-                                     int met,
+                                     MOAB_PARTITION_METHOD method,
                                      std::vector< char >& ZoltanBuffer );
 
     // put closure of entities in the part sets too

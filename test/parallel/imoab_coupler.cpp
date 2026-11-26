@@ -60,9 +60,9 @@ int main( int argc, char* argv[] )
     double timer_ops;
     std::string opName;
 
-    int repartitioner_scheme = 0;
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;
 #ifdef MOAB_HAVE_ZOLTAN
-    repartitioner_scheme = 2;  // use the graph partitioner in that caseS
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;  // use the RCB (geometric) partitioner in that case
 #endif
 
     MPI_Init( &argc, &argv );
@@ -171,7 +171,7 @@ int main( int argc, char* argv[] )
 #ifdef ENABLE_ATMLND_COUPLING
             "\n lnd file: " << lndFilename << "\n     on tasks : " << startG3 << ":" << endG3 <<
 #endif
-            "\n  partitioning (0 trivial, 1 graph, 2 geometry) " << repartitioner_scheme << "\n  ";
+            "\n  partitioning (MOAB_PARTITION_METHOD: 0 trivial, 1 graph, 2 RCB, 3 RCB gnomonic,\n  4 RCB gnomonic + store cuts, 5 restore stored cuts) " << repartitioner_scheme << "\n  ";
     }
 
     // load files on 3 different communicators, groups

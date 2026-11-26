@@ -60,7 +60,7 @@ int main( int argc, char* argv[] )
     std::string opName;
 
     // this test runs only with zoltan anyway; do not need to check zoltan build
-    int repartitioner_scheme = 2;
+    int repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;
 
     MPI_Init( &argc, &argv );
     MPI_Comm_rank( MPI_COMM_WORLD, &rankInGlobalComm );
@@ -143,7 +143,7 @@ int main( int argc, char* argv[] )
             "\n ocn file: " << ocnFilename << "\n     on tasks : " << startG2 << ":" << endG2 <<
 #endif
             "\n land file: " << lndFilename << "\n     on tasks : " << startG3 << ":" << endG3
-                  << "\n  partitioning (0 trivial, 1 graph, 2 geometry, 3 gnomonic, 4 gnomonic + store  :"
+                  << "\n  partitioning (MOAB_PARTITION_METHOD: 0 trivial, 1 graph, 2 RCB, 3 RCB gnomonic,\n  4 RCB gnomonic + store cuts, 5 restore stored cuts) "
                   << repartitioner_scheme << "\n  "
                   << " number of iterations: " << n << "\n";
     }
@@ -251,8 +251,8 @@ int main( int argc, char* argv[] )
         ierr = iMOAB_RegisterApplication( "LND1", &lndComm, &cmplnd, cmpLndPID );
         CHECKIERR( ierr, "Cannot register LND App " )
     }
-    // we can reuse the lnd, or use repartitioner_scheme = 4; RCB + store to reuse it for atm
-    repartitioner_scheme = 4;
+    // we can reuse the lnd, or use repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS; RCB + store to reuse it for atm
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS;
     ierr =
         setup_component_coupler_meshes( cmpLndPID, cmplnd, cplLndPID, cpllnd, &lndComm, &lndPEGroup, &couComm,
                                         &couPEGroup, &lndCouComm, lndFilename, readopts, nghlay, repartitioner_scheme );
@@ -266,7 +266,7 @@ int main( int argc, char* argv[] )
 
     // infer atm from land:
     // atm
-    repartitioner_scheme = 5;  // reuse the partition stored at previous step
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS;  // reuse the partition stored at previous step
     ierr =
         setup_component_coupler_meshes( cmpAtmPID, cmpatm, cplAtmPID, cplatm, &atmComm, &atmPEGroup, &couComm,
                                         &couPEGroup, &atmCouComm, atmFilename, readopts, nghlay, repartitioner_scheme );
@@ -324,7 +324,7 @@ int main( int argc, char* argv[] )
 
 #ifdef ENABLE_OCNATM_COUPLING
     // load ocn and migrate to coupler
-    repartitioner_scheme = 4;  // will use RCB, ands store the cuts
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS;  // will use RCB, ands store the cuts
     // ocean
     ierr =
         setup_component_coupler_meshes( cmpOcnPID, cmpocn, cplOcnPID, cplocn, &ocnComm, &ocnPEGroup, &couComm,
@@ -341,7 +341,7 @@ int main( int argc, char* argv[] )
 
     // infer atm2 from ocean:
     // atm
-    repartitioner_scheme = 5;  // reuse the partition stored at previous step
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS;  // reuse the partition stored at previous step
     if( atmCouComm != MPI_COMM_NULL )
     {
         // need to send the zoltan buffer from coupler root towards the component root (atm in this case)

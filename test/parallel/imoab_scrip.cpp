@@ -141,9 +141,9 @@ int main( int argc, char* argv[] )
         CHECKIERR( ierr, "Cannot register ROFX over coupler PEs" )
     }
 
-    int repartitioner_scheme = 0;
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;
 #ifdef MOAB_HAVE_ZOLTAN
-    repartitioner_scheme = 2;  // zoltan is used
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;  // zoltan is used
 #endif
     if( atmCouComm != MPI_COMM_NULL )
     {

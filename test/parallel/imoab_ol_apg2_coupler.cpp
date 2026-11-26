@@ -70,8 +70,8 @@ int main( int argc, char* argv[] )
     double timer_ops;
     std::string opName;
 
-    int repartitioner_scheme  = 2;  // used for land
-    int repartitioner_ocn_atm = 4;  // start with 4 for ocn (store), then 5 to reuse it for atm
+    int repartitioner_scheme  = MOAB_PARTITION_ZOLTAN_RCB;  // used for land
+    int repartitioner_ocn_atm = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS;  // first store the cuts for ocn, then restore them for atm
 
     MPI_Init( &argc, &argv );
     MPI_Comm_rank( MPI_COMM_WORLD, &rankInGlobalComm );
@@ -172,8 +172,7 @@ int main( int argc, char* argv[] )
             "\n land file: " << lndFilename << "\n     on tasks : " << startG3 << ":" << endG3 <<
 #endif
 
-            "\n  partitioning (0 trivial, 1 graph, 2 geometry, 3 gnomonic, \n  4 gnomonic RCB + storing cuts \n"
-            "  5 restoring cuts ) \n  "
+            "\n  partitioning (MOAB_PARTITION_METHOD: 0 trivial, 1 graph, 2 RCB, 3 RCB gnomonic,\n  4 RCB gnomonic + store cuts, 5 restore stored cuts) "
                   << repartitioner_scheme << "\n  ";
     }
     // load files on 3 different communicators, groups
@@ -301,7 +300,7 @@ int main( int argc, char* argv[] )
 
     // store the ocean RCB partition, to be used by atm
 #ifdef ENABLE_OCNATM_COUPLING
-    repartitioner_ocn_atm = 4;  // will use RCB + storing of the cuts
+    repartitioner_ocn_atm = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS;  // will use RCB + storing of the cuts
     // ocean
     if( !rankInGlobalComm )
         std::cout << " use repartitioning scheme " << repartitioner_ocn_atm << " for migration of ocean \n";
@@ -319,7 +318,7 @@ int main( int argc, char* argv[] )
     }
     MPI_Barrier( MPI_COMM_WORLD );
     // atm
-    repartitioner_ocn_atm = 5;  // reuse the partition stored at previous step
+    repartitioner_ocn_atm = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS;  // reuse the partition stored at previous step
     if( !rankInGlobalComm )
         std::cout << " use repartitioning scheme " << repartitioner_ocn_atm
                   << " for migration of atm (induced from ocean)  \n";
@@ -341,7 +340,7 @@ int main( int argc, char* argv[] )
 
     MPI_Barrier( MPI_COMM_WORLD );
 #ifdef ENABLE_LNDATM_COUPLING
-    // we can reuse the ocn, repartitioner_scheme = 5,  or use the regular repartitioner_scheme = 2 (command line option -p)
+    // we can reuse the ocn cuts (RESTORE_CUTS, -p 5), or use the regular RCB (-p 2)
     if( !rankInGlobalComm )
         std::cout << " use repartitioning scheme " << repartitioner_scheme << " for migration of land\n";
     ierr = setup_component_coupler_meshes( cmpLndPID, cmplnd, cplLndPID, cpllnd, &lndComm, &lndPEGroup, &couComm,
@@ -505,7 +504,7 @@ int main( int argc, char* argv[] )
             PUSH_TIMER( "write LND-ATM remapping weights" )
 
             std::string lnd_atm_map_file_name = "lnd_atm_map_testD.nc";
-            if( 5 == repartitioner_scheme ) lnd_atm_map_file_name = "lnd_atm_map_testD_org.nc";
+            if( MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS == repartitioner_scheme ) lnd_atm_map_file_name = "lnd_atm_map_testD_org.nc";
 
             ierr =
                 iMOAB_WriteMapFile( cplLndAtmPID, weights_identifiers[1], lnd_atm_map_file_name.c_str() );

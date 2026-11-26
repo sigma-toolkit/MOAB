@@ -277,9 +277,9 @@ int main( int argc, char* argv[] )
         CHECKIERR( iMOAB_LoadMesh( cmpTgtPID, tgtFilename.c_str(), readopts, &nghlay ), "Cannot load target mesh" )
     }
 
-    int repartitioner_scheme = 0;
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;
 #ifdef MOAB_HAVE_ZOLTAN
-    repartitioner_scheme = 2;
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;
 #endif
     if( srcComm != MPI_COMM_NULL )
         CHECKIERR( iMOAB_SendMesh( cmpSrcPID, &srcCouComm, &couPEGroup, &cplsrc, &repartitioner_scheme ),

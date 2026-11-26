@@ -37,6 +37,7 @@
  */
 #include "moab/MOABConfig.h"
 #include "moab/Types.hpp"
+#include "moab/MigratePartitionMethod.h"
 
 #ifdef __cplusplus
 #include <cstdio>
@@ -945,15 +946,14 @@ ErrCode iMOAB_GetGlobalInfo( iMOAB_AppID pid, int* num_global_verts, int* num_gl
  * \param[in]  joint_communicator (MPI_Comm)      The joint communicator that overlaps both the sender and receiver groups.
  * \param[in]  receivingGroup (MPI_Group *)       Receiving group information.
  * \param[in]  rcompid  (int*)                    External id of application that receives the mesh
- * \param[in]  method (int*)                      Partitioning method to use when sending the mesh:
- *                                                0 = trivial partitioning;
- *                                                1 = Zoltan graph partitioning (PHG);
- *                                                2 = Zoltan geometric partitioning (RCB);
- *                                                3 = Zoltan RCB in gnomonic space;
- *                                                4 = Zoltan RCB in gnomonic space, and the cuts are serialized
- *                                                    in a buffer stored on the receiver root (the coupler root);
- *                                                5 = Zoltan RCB with cuts restored from a buffer obtained earlier
- *                                                    with method 4 (see iMOAB_RetrieveZBuffer).
+ * \param[in]  method (int*)                      Partitioning method to use when sending the mesh, a value of
+ *                                                enum MOAB_PARTITION_METHOD (see moab/MigratePartitionMethod.h):
+ *                                                MOAB_PARTITION_TRIVIAL, MOAB_PARTITION_ZOLTAN_GRAPH (PHG),
+ *                                                MOAB_PARTITION_ZOLTAN_RCB, MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC,
+ *                                                MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS (cuts stored on the
+ *                                                receiver root, the coupler root), or
+ *                                                MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS (reuse the stored
+ *                                                cuts; see iMOAB_RetrieveZBuffer). The Zoltan methods require Zoltan.
  * \return ErrCode                                The error code indicating success or failure.
  */
 ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
@@ -1028,8 +1028,9 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
                                  int* context_id );
 
 /**
- * \brief Send the Zoltan buffer (serialized RCB cuts, obtained with partition method 4) from the root of the
- * coupler to the root of the component, so that it can be reused later with partition method 5.
+ * \brief Send the Zoltan buffer (serialized RCB cuts, obtained with MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS)
+ * from the root of the coupler to the root of the component, so that it can be reused later with
+ * MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS.
  *
  * \note **Operations:** Collective over the joint communicator; only the root of the coupler and the root of
  * the component actually move data.

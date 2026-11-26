@@ -96,7 +96,7 @@ int setup_component_coupler_meshes( iMOAB_AppID cmpId,
         ierr = iMOAB_LoadMesh( cmpId, filename.c_str(), readopts.c_str(), &nghlay );
         CHECKIERR( ierr, "Cannot load component mesh" )
     }
-    if( *cmpcoucomm != MPI_COMM_NULL && 5 == repartitioner_scheme )
+    if( *cmpcoucomm != MPI_COMM_NULL && MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS == repartitioner_scheme )
     {
         // send the Zoltan buffer from the coupler root towards the component root; it assumes
         // that scheme 4 was used in advance, so the buffer is stored on the root of the coupler

@@ -85,9 +85,9 @@ int main( int argc, char* argv[] )
     int startG4 = startG1, endG4 = endG1;  // these are for coupler layout
     int context_id;                        // used now for freeing buffers
 
-    int repartitioner_scheme = 0;
+    int repartitioner_scheme = MOAB_PARTITION_TRIVIAL;
 #ifdef MOAB_HAVE_ZOLTAN
-    repartitioner_scheme = 2;  // use the graph partitioner in that case
+    repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;  // use the RCB (geometric) partitioner in that case
 #endif
 
     // default: load atm / source on 2 proc, ocean / target on 2,

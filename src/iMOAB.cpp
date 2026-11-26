@@ -200,8 +200,9 @@ struct GlobalContext
     bool MPI_initialized;
 
 #ifdef MOAB_HAVE_MPI
-    // buffer with the serialized Zoltan RCB cuts (partition method 4), from which the Zoltan structure
-    // can be restored for partition method 5; it lives on the root of the coupler (receiver of method 4),
+    // buffer with the serialized Zoltan RCB cuts (MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS), from which the
+    // Zoltan structure can be restored (MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS); it lives on the root of
+    // the coupler (receiver of the STORE_CUTS migration),
     // and on the root of the component after iMOAB_RetrieveZBuffer
     std::vector< char > uniqueZoltanBuffer;
 #endif
@@ -3211,6 +3212,16 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     assert( joint_communicator != nullptr );
     assert( receivingGroup != nullptr );
     assert( rcompid != nullptr );
+    assert( method != nullptr );
+
+    // The method is passed as an int (C and Fortran interface); validate it and use the enum from here on
+    if( *method < MOAB_PARTITION_TRIVIAL || *method > MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS )
+        MB_SET_ERR( moab::MB_FAILURE, "iMOAB_SendMesh: unknown partition method " << *method );
+    const MOAB_PARTITION_METHOD partMethod = static_cast< MOAB_PARTITION_METHOD >( *method );
+#ifndef MOAB_HAVE_ZOLTAN
+    if( MOAB_PARTITION_TRIVIAL != partMethod )
+        MB_SET_ERR( moab::MB_FAILURE, "iMOAB_SendMesh: partition method " << *method << " requires Zoltan" );
+#endif
 
     int ierr;
     // Get application data and parallel communicator for this component
@@ -3248,8 +3259,9 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     // Determine which entities to send: primary elements or vertices (for point clouds)
     std::vector< int > number_elems_per_part;
     Range owned = context.appDatas[*pid].owned_elems;
-    // serialized Zoltan RCB cuts: filled on the sender root with method 4, or used to restore the cuts
-    // with method 5 (which requires a previous method 4 and iMOAB_RetrieveZBuffer)
+    // serialized Zoltan RCB cuts: filled on the sender root with MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS,
+    // or used to restore the cuts with MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS (which requires a
+    // previous STORE_CUTS migration and iMOAB_RetrieveZBuffer)
     std::vector< char > zoltanBuffer;
     if( owned.size() == 0 )
     {
@@ -3258,7 +3270,7 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     }
 
     // Choose partitioning strategy based on method parameter
-    if( *method == 0 )  // Trivial partitioning: simple block distribution
+    if( MOAB_PARTITION_TRIVIAL == partMethod )  // Trivial partitioning: simple block distribution
     {
         // Count local entities on this sender process
         int local_owned_elem = (int)owned.size();
@@ -3299,8 +3311,8 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     {
         // Use sophisticated partitioning that considers entity connectivity or spatial distribution
         // This can lead to better load balancing and reduced communication
-        if( *method == 5 ) zoltanBuffer = context.uniqueZoltanBuffer;
-        MB_CHK_ERR( cgraph->compute_partition( pco, owned, *method, zoltanBuffer ) );
+        if( MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS == partMethod ) zoltanBuffer = context.uniqueZoltanBuffer;
+        MB_CHK_ERR( cgraph->compute_partition( pco, owned, partMethod, zoltanBuffer ) );
 
         // Send the computed partition mapping to receiver processes
         // This includes more complex sender->receiver mappings than trivial partition
@@ -3394,7 +3406,7 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     std::vector< int > pack_array;
     std::vector< char > zoltanBuff;
     MB_CHK_ERR( cgraph->receive_comm_graph( global, pco, pack_array, zoltanBuff ) );
-    // only on the receiver root, and only if the sender used partition method 4: keep the serialized
+    // only on the receiver root, and only if the sender used STORE_CUTS: keep the serialized
     // RCB cuts, so they can be sent back to the component root with iMOAB_RetrieveZBuffer
     if( !zoltanBuff.empty() ) context.uniqueZoltanBuffer = zoltanBuff;
 
@@ -3544,8 +3556,8 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     return moab::MB_SUCCESS;
 }
 
-// send the Zoltan buffer (serialized RCB cuts from partition method 4) from the root of the coupler
-// towards the root of the component, so it can be used later with partition method 5
+// send the Zoltan buffer (serialized RCB cuts from MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS) from the root of the coupler
+// towards the root of the component, so it can be used later with MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS
 ErrCode iMOAB_RetrieveZBuffer( MPI_Group* cmpGrp, MPI_Group* cplGrp, MPI_Comm* joint, int* is_fortran )
 {
     assert( cmpGrp != nullptr );
