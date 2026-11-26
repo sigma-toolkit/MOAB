@@ -27,6 +27,7 @@
 #include "moab/ProgOptions.hpp"
 #include <iostream>
 #include <sstream>
+#include <cstring>
 
 #include "imoab_coupler_utils.hpp"
 
@@ -787,6 +788,31 @@ int main( int argc, char* argv[] )
             }
         }
 
+#ifdef ENABLE_ATMOCN_COUPLING
+        // the direct path (atm component -> ocn coverage) and the two-hop path (atm component -> atm on
+        // coupler -> ocn coverage) project the same atm data with maps of the same meshes: the results have to
+        // be identical, bit for bit, whatever the partition and whatever intersection was computed first
+        if( couComm != MPI_COMM_NULL )
+        {
+            int nverts[3], nelem[3], nblocks[3], nsbc[3], ndbc[3];
+            ierr = iMOAB_GetMeshInfo( cplOcnPID, nverts, nelem, nblocks, nsbc, ndbc );
+            CHECKIERR( ierr, "failed to get the ocn mesh info on coupler" )
+            int storLeng = ocnCompNDoFs * nelem[2] * 3;  // 3 tags
+            int eetype   = 1;
+            std::vector< double > direct( storLeng ), twoHop( storLeng );
+            if( storLeng > 0 )
+            {
+                ierr = iMOAB_GetDoubleTagStorage( cplOcnPID, bottomProjectedFields, &storLeng, &eetype, direct.data() );
+                CHECKIERR( ierr, "failed to get the projection of the direct path" )
+                ierr = iMOAB_GetDoubleTagStorage( cplOcnPID, bottomProjectedFields3, &storLeng, &eetype, twoHop.data() );
+                CHECKIERR( ierr, "failed to get the projection of the two-hop path" )
+            }
+            int mismatches = 0;
+            for( int k = 0; k < storLeng; k++ )
+                if( std::memcmp( &direct[k], &twoHop[k], sizeof( double ) ) != 0 ) mismatches++;
+            CHECKIERR( mismatches, "the direct and the two-hop projections differ" )
+        }
+#endif
         std::cout << "applied scalar projection\n";
         // send the projected tag back to ocean pes, with send/receive tag
         if( ocnComm != MPI_COMM_NULL )

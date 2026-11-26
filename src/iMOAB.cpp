@@ -6019,6 +6019,13 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
 #endif  // #ifdef MOAB_HAVE_MPI
 
 #define USE_API
+// Rescaling a mesh to the unit sphere leaves the vertices already on it (within this relative tolerance)
+// exactly as they are. Projecting such a vertex again moves it by an ulp, so the coordinates an intersection
+// sees would depend on what was computed before: the first intersection with a mesh at another radius rescales
+// both meshes, and the shared one (the target of several intersections) is then on the unit sphere, so later
+// intersections rescale nothing. With the tolerance, every intersection sees the same coordinates.
+static const double onSphereRelTol = 1.0e-12;
+
 static ErrCode ComputeSphereRadius( iMOAB_AppID pid, double* radius )
 {
     moab::CartVect pos;
@@ -6113,8 +6120,8 @@ ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMO
      * unscale later. */
     if( fabs( radius_source - radius_target ) > 1e-10 )
     { /* the radii are different */
-        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_src.file_set, defaultradius ) );
-        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_tgt.file_set, defaultradius ) );
+        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_src.file_set, defaultradius, onSphereRelTol ) );
+        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_tgt.file_set, defaultradius, onSphereRelTol ) );
     }
 
     // Online workflows use the adaptive default (Van Oosterom-Strackee), which is
@@ -6421,8 +6428,8 @@ ErrCode iMOAB_ComputePointDoFIntersection( iMOAB_AppID pid_src, iMOAB_AppID pid_
      * unscale later. */
     if( fabs( radius_source - radius_target ) > 1e-10 )
     { /* the radii are different */
-        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_src.file_set, 1.0 ) );
-        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_tgt.file_set, 1.0 ) );
+        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_src.file_set, 1.0, onSphereRelTol ) );
+        MB_CHK_ERR( IntxUtils::ScaleToRadius( context.MBI, data_tgt.file_set, 1.0, onSphereRelTol ) );
     }
 
     MB_CHK_ERR( tdata.remapper->ConvertMeshToTempest( moab::Remapper::SourceMesh ) );
