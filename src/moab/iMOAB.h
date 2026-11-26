@@ -953,7 +953,8 @@ ErrCode iMOAB_GetGlobalInfo( iMOAB_AppID pid, int* num_global_verts, int* num_gl
  *                                                MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS (cuts stored on the
  *                                                receiver root, the coupler root), or
  *                                                MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS (reuse the stored
- *                                                cuts; see iMOAB_RetrieveZBuffer). The Zoltan methods require Zoltan.
+ *                                                cuts; see iMOAB_RetrieveZBuffer). Without Zoltan, the Zoltan
+ *                                                methods fall back to MOAB_PARTITION_TRIVIAL.
  * \return ErrCode                                The error code indicating success or failure.
  */
 ErrCode iMOAB_SendMesh( iMOAB_AppID pid,

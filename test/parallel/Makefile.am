@@ -117,13 +117,12 @@ if HAVE_EXTMESHES
 # moab-1-full) and the test reads from a directory that does not exist.
   DEFS += -DEXT_DATA_DIR='"$(builddir)/../../sandbox/MeshFiles/"'
   imoab_apg2_ol_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
-if HAVE_ZOLTAN
+# without Zoltan, these run with the trivial partition (iMOAB_SendMesh falls back to it)
   HDF5_TESTS += imoab_ol_apg2_coupler imoab_testB imoab_ola_base imoab_testE
   imoab_ol_apg2_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_testB_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_testE_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   imoab_ola_base_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
-endif
 endif
 
 endif # tempestremap

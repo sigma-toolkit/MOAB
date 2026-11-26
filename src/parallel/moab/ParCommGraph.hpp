@@ -8,8 +8,9 @@
  *  communicator, that spans both sets of processes; to send mesh or tag data we need to use the
  * joint communicator, use nonblocking MPI_iSend and blocking MPI_Recv receives
  *
- *  various methods should be available to migrate meshes; trivial, using graph partitioner (Zoltan
- * PHG) and using a geometric partitioner  (Zoltan RCB)
+ *  various methods should be available to migrate meshes (enum MOAB_PARTITION_METHOD): trivial, using
+ * graph partitioner (Zoltan PHG), and using a geometric partitioner (Zoltan RCB), possibly in the gnomonic
+ * plane, with the RCB cuts stored on the receiver root and restored later for other components
  *
  *  communicators are represented by their MPI groups, not by their communicators, because
  *  the groups are always defined, irrespective of what tasks are they on. Communicators can be

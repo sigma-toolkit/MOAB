@@ -20,9 +20,6 @@
 #error imoab coupler test requires MPI configuration
 #endif
 
-#ifndef MOAB_HAVE_ZOLTAN
-#error imoab coupler ol2_apg2 requires Zoltan configuration
-#endif
 // MPI includes
 #include "moab_mpi.h"
 #include "moab/ParallelComm.hpp"

@@ -3180,9 +3180,12 @@ ErrCode iMOAB_DetermineGhostEntities( iMOAB_AppID pid, int* ghost_dim, int* num_
  *    Extract sender group from MOAB ParallelComm. Create ParCommGraph for sender→receiver mapping.
  * -# <b>ENTITY SELECTION:</b> Determine owned entities to transfer: owned_elems or local_verts (point cloud mode).
  *    Store ParCommGraph in context.appDatas[pid].pgraph[rcompid].
- * -# <b>PARTITIONING STRATEGY:</b>
- *    - method == 0 (TRIVIAL): Gather global entity counts, compute block distribution, broadcast via send_graph
- *    - method != 0 (COMPUTED): Use graph/geometric partitioning considering connectivity and spatial distribution
+ * -# <b>PARTITIONING STRATEGY:</b> (enum MOAB_PARTITION_METHOD)
+ *    - MOAB_PARTITION_TRIVIAL: Gather global entity counts, compute block distribution, broadcast via send_graph
+ *    - MOAB_PARTITION_ZOLTAN_*: Zoltan graph (PHG) or geometric (RCB) partition, computed in parallel;
+ *      the GNOMONIC variants partition the cell centers in the gnomonic plane; STORE_CUTS also sends the
+ *      serialized RCB cuts to the receiver root, RESTORE_CUTS reuses cuts stored earlier (iMOAB_RetrieveZBuffer)
+ *    - Without Zoltan, every Zoltan method falls back to MOAB_PARTITION_TRIVIAL, so the workflows still run
  * -# <b>MESH TRANSFER:</b> Pack mesh entities and data, use ParCommGraph to route to receivers via send_mesh_parts
  *
  * @par Data Transferred:
@@ -3195,7 +3198,7 @@ ErrCode iMOAB_DetermineGhostEntities( iMOAB_AppID pid, int* ghost_dim, int* num_
  * @param[in] joint_communicator MPI communicator spanning both sender and receiver groups
  * @param[in] receivingGroup     MPI group of receiving processes
  * @param[in] rcompid            Receiver component ID (key for communication graph storage)
- * @param[in] method             Partitioning method: 0=trivial, !=0=computed
+ * @param[in] method             Partitioning method, a value of enum MOAB_PARTITION_METHOD
  *
  * @note <b>Communication:</b> Collective (MPI_Allgather) and point-to-point (non-blocking sends)
  * @warning Cleans up MPI groups on early return to avoid resource leaks
@@ -3217,10 +3220,17 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     // The method is passed as an int (C and Fortran interface); validate it and use the enum from here on
     if( *method < MOAB_PARTITION_TRIVIAL || *method > MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS )
         MB_SET_ERR( moab::MB_FAILURE, "iMOAB_SendMesh: unknown partition method " << *method );
-    const MOAB_PARTITION_METHOD partMethod = static_cast< MOAB_PARTITION_METHOD >( *method );
+    MOAB_PARTITION_METHOD partMethod = static_cast< MOAB_PARTITION_METHOD >( *method );
 #ifndef MOAB_HAVE_ZOLTAN
+    // without Zoltan, every Zoltan method falls back to the trivial partition; nothing is stored for
+    // STORE_CUTS, and RESTORE_CUTS has nothing to restore, so the same workflows run unchanged
     if( MOAB_PARTITION_TRIVIAL != partMethod )
-        MB_SET_ERR( moab::MB_FAILURE, "iMOAB_SendMesh: partition method " << *method << " requires Zoltan" );
+    {
+        if( 0 == context.appDatas[*pid].pcomm->rank() )
+            std::cout << " iMOAB_SendMesh: MOAB was built without Zoltan; partition method " << *method
+                      << " falls back to the trivial partition\n";
+        partMethod = MOAB_PARTITION_TRIVIAL;
+    }
 #endif
 
     int ierr;
@@ -3316,7 +3326,11 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
 
         // Send the computed partition mapping to receiver processes
         // This includes more complex sender->receiver mappings than trivial partition
-        MB_CHK_ERR( cgraph->send_graph_partition( pco, global, zoltanBuffer ) );
+        // only STORE_CUTS sends the serialized cuts to the receiver root; with RESTORE_CUTS the buffer holds
+        // the restored cuts, which the receiver root already has
+        std::vector< char > noBuffer;
+        MB_CHK_ERR( cgraph->send_graph_partition(
+            pco, global, MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS == partMethod ? zoltanBuffer : noBuffer ) );
     }
     // Execute the actual mesh transfer based on the communication graph
     // This packs mesh entities and sends them to appropriate receiver processes

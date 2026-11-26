@@ -59,7 +59,7 @@ int main( int argc, char* argv[] )
     double timer_ops;
     std::string opName;
 
-    // this test runs only with zoltan anyway; do not need to check zoltan build
+    // without Zoltan, iMOAB_SendMesh falls back to the trivial partition for all Zoltan methods
     int repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB;
 
     MPI_Init( &argc, &argv );
@@ -251,7 +251,7 @@ int main( int argc, char* argv[] )
         ierr = iMOAB_RegisterApplication( "LND1", &lndComm, &cmplnd, cmpLndPID );
         CHECKIERR( ierr, "Cannot register LND App " )
     }
-    // we can reuse the lnd, or use repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS; RCB + store to reuse it for atm
+    // RCB in gnomonic space, and store the cuts, to reuse them for atm
     repartitioner_scheme = MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS;
     ierr =
         setup_component_coupler_meshes( cmpLndPID, cmplnd, cplLndPID, cpllnd, &lndComm, &lndPEGroup, &couComm,

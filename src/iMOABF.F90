@@ -7,14 +7,11 @@ module iMOAB
    use iso_c_binding
    implicit none
 
-! Partitioning methods for iMOAB_SendMesh; same values as enum MOAB_PARTITION_METHOD
-! in moab/MigratePartitionMethod.h
-   integer(c_int), parameter :: MOAB_PARTITION_TRIVIAL = 0
-   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_GRAPH = 1
-   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB = 2
-   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC = 3
-   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS = 4
-   integer(c_int), parameter :: MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS = 5
+! Partitioning methods for iMOAB_SendMesh: the enum MOAB_PARTITION_METHOD, from the same header as C/C++
+! (it expands to an interoperable enum, bind(c) here)
+#define MOAB_FORTRAN_INTERFACE
+#include "moab/MigratePartitionMethod.h"
+#undef MOAB_FORTRAN_INTERFACE
 
 ! Interface to all the API routines
    interface

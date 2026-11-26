@@ -8,6 +8,7 @@
 #include "moab/ParCommGraph.hpp"
 
 #include <algorithm>
+#include <memory>
 // we need to recompute adjacencies for merging to work
 #include "moab/Core.hpp"
 #include "AEntityFactory.hpp"
@@ -1222,6 +1223,14 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
     // other cell (on the other side), then form the global graph, and call zoltan in parallel;
     // the geometric (RCB) methods do not need the adjacency graph, nor any ghost exchange
 
+    // only the Zoltan methods are computed here; the trivial partition uses compute_trivial_partition
+    // (and iMOAB_SendMesh falls back to it when MOAB is built without Zoltan)
+    if( MOAB_PARTITION_TRIVIAL == met )
+        MB_SET_ERR( MB_FAILURE, "compute_partition: use compute_trivial_partition for the trivial partition" );
+#ifndef MOAB_HAVE_ZOLTAN
+    MB_SET_ERR( MB_FAILURE, "compute_partition: partition method " << (int)met << " requires Zoltan" );
+#endif
+
     // find first edges that are shared
     if( owned.empty() ) return MB_SUCCESS;  // nothing to do? empty partition is not allowed, maybe we should return
                                             // error?
@@ -1314,9 +1323,9 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
     if( rootSender ) std::cout << " time preparing the input for Zoltan:" << t2 - t1 << " seconds. \n";
     // so adj cells ids; need to call zoltan for parallel partition
 #ifdef MOAB_HAVE_ZOLTAN
-    ZoltanPartitioner* mbZTool = new ZoltanPartitioner( mb, pco );
-    if( MOAB_PARTITION_TRIVIAL != met )  //  partition in zoltan, either graph or geometric partitioner
     {
+        // partition in zoltan, either graph or geometric partitioner
+        std::unique_ptr< ZoltanPartitioner > mbZTool( new ZoltanPartitioner( mb, pco ) );
         std::map< int, Range > distribution;  // how to distribute owned elements by processors in receiving groups
         // in how many tasks do we want to be distributed?
         int numNewPartitions = (int)receiverTasks.size();
@@ -1330,8 +1339,6 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
             split_ranges[receiverTasks[part_index]] = mit->second;
         }
     }
-    // delete now the partitioner
-    delete mbZTool;
 #endif
     t3 = MPI_Wtime();
     if( rootSender ) std::cout << " time spent by Zoltan " << t3 - t2 << " seconds. \n";

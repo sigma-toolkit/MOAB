@@ -300,11 +300,11 @@ imoabincludedir = $(includedir)
 
 if HAVE_LCASE_FCMOD
 nodist_imoabinclude_HEADERS = imoab.$(FCMODEXT)
-imoab.$(FCMODEXT): moab/iMOAB.h iMOABF.F90
+imoab.$(FCMODEXT): moab/iMOAB.h moab/MigratePartitionMethod.h iMOABF.F90
 iMOAB.o: imoab.$(FCMODEXT)
 else
 nodist_imoabinclude_HEADERS = IMOAB.$(FCMODEXT)
-IMOAB.$(FCMODEXT): moab/iMOAB.h iMOABF.F90
+IMOAB.$(FCMODEXT): moab/iMOAB.h moab/MigratePartitionMethod.h iMOABF.F90
 iMOAB.o: IMOAB.$(FCMODEXT)
 endif
 
