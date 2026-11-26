@@ -1,0 +1,13 @@
+# CircleCI Smarter Testing suites, run with: circleci testsuite run "<name>"
+# Commands execute in the directory of the (in-source) CMake build.
+---
+name: cmake tests
+# Each enabled CTest test is one test atom. Disabled ones (e.g. a baseline comparison whose
+# baseline was not downloaded) are left out: a subset of only those makes ctest exit non-zero.
+discover: |
+  ctest -N | sed -n '/(Disabled)$/!s/^ *Test *#[0-9]*: //p'
+# A subset is safe to run on its own: producers of its input files are CTest fixtures.
+run: |
+  ctest --output-on-failure --no-tests=error --output-junit "<< outputs.junit >>" -R "^($(printf '%s\n' << test.atoms >> | paste -sd '|' -))$"
+options:
+  store-test-results: true
