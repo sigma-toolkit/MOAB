@@ -1563,11 +1563,12 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
     int neib_proc[5 * MAX_SUB_ENTITIES];
     double avg_position[3];
     int moab_id;
-    int primaryDim = mbImpl->dimension_from_handle( *primary.rbegin() );
+    // a task can own no cells; it still takes part in the collective Zoltan calls
+    int primaryDim = primary.empty() ? -1 : mbImpl->dimension_from_handle( *primary.rbegin() );
     // get the global id tag handle
     Tag gid = mbImpl->globalId_tag();
 
-    MB_CHK_ERR( mbImpl->tag_get_data( gid, primary, &ids[0] ) );
+    if( !primary.empty() ) MB_CHK_ERR( mbImpl->tag_get_data( gid, primary, ids.data() ) );
 
     // mbpc is member in base class, PartitionerBase
     int rank = mbpc->rank();  // current rank , will be put on regular neighbors
@@ -1652,12 +1653,12 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
 
     // these are static var in this file, and used in the callbacks
     Points = NULL;
-    if( !graph ) Points = &coords[0];
-    GlobalIds    = &ids[0];
+    if( !graph ) Points = coords.data();
+    GlobalIds    = ids.data();
     NumPoints    = (int)ids.size();
-    NumEdges     = &length[0];
-    NborGlobalId = &adjacencies[0];
-    NborProcs    = &nbor_proc[0];
+    NumEdges     = length.data();
+    NborGlobalId = adjacencies.data();
+    NborProcs    = nbor_proc.data();
     Parts        = NULL;
 
     float version;

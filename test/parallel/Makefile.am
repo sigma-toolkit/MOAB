@@ -45,6 +45,7 @@ TESTS = pcomm_unit \
         pcomm_serial \
         par_spatial_locator_test \
         parallel_unit_tests \
+        par_comm_graph_test \
         uber_parallel_test \
         hireconst_test_parallel \
         $(NETCDF_TESTS) \

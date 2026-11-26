@@ -112,6 +112,20 @@ class ParCommGraph
     ErrorCode compute_trivial_partition( std::vector< int >& numElemsPerTaskInGroup1 );
 
     /**
+     * \brief receivers (tasks in the joint communicator) and number of primary entities that a sender task sends
+     * to each, after compute_trivial_partition (in the order the owned entities are split)
+     */
+    void get_sender_distribution( int senderTask, std::vector< int >& receivers, std::vector< int >& sizes );
+
+    /**
+     * \brief maximum weight assignment of n rows to n columns (a permutation), for sparse positive integer
+     * weights (weights[i][j] for the candidate pairs only); exact, and its cost grows with the number of
+     * candidate pairs; used to choose the receiver task of each part of a new partition
+     */
+    static void max_weight_assignment( const std::vector< std::map< int, long long > >& weights,
+                                       std::vector< int >& rowToCol );
+
+    /**
        \brief  pack information about receivers view of the graph, for future sending to receiver
       root
 
@@ -202,6 +216,10 @@ class ParCommGraph
 
     ErrorCode send_mesh_parts( MPI_Comm jcomm, ParallelComm* pco, Range& owned );
 
+    // print (sender root) how many primary entities stay on their task and how many move; collective on
+    // the sender group; called from send_mesh_parts when MOAB_MIGRATE_STATS is set in the environment
+    ErrorCode report_migration_stats( ParallelComm* pco );
+
     // this is called on receiver side
     ErrorCode receive_comm_graph( MPI_Comm jcomm,
                                   ParallelComm* pco,
@@ -249,7 +267,41 @@ class ParCommGraph
     // dump local information about graph
     ErrorCode dump_comm_information( const std::string & prefix, int is_send, int verbose );
 
+    // choose the receiver of each part of a new partition so that as many primary entities as possible stay
+    // on their task (sender and receiver groups can share tasks); collective on the sender group
+    ErrorCode assign_parts_to_receivers( ParallelComm* pco,
+                                         const std::map< int, Range >& distribution,
+                                         int numParts,
+                                         std::vector< int >& partToReceiver );
+
+    // store the part to receiver assignment after the serialized RCB cuts (sender root), so that restoring
+    // the cuts for another component sends each region to the same receiver task
+    static void append_part_assignment( const std::vector< int >& partToReceiver, std::vector< char >& zoltanBuffer );
+
+    // strip the stored assignment from the serialized cuts (sender root) and broadcast it to the sender group;
+    // identity if the cuts were stored without it; collective on the sender group
+    ErrorCode extract_part_assignment( ParallelComm* pco,
+                                       std::vector< char >& zoltanBuffer,
+                                       int numParts,
+                                       std::vector< int >& partToReceiver );
+
   private:
+    // messages from a task to itself skip MPI: queue / take the packed buffer (see ParCommGraph.cpp)
+    static void post_to_self( MPI_Comm jcomm, int mtag, ParallelComm::Buffer* buffer );
+    static ParallelComm::Buffer* take_from_self( MPI_Comm jcomm, int mtag );
+
+    // send a packed buffer to a task of the joint communicator (queued if it is this task)
+    ErrorCode send_buffer( MPI_Comm jcomm,
+                           int mtag,
+                           int dest,
+                           ParallelComm::Buffer* buffer,
+                           int size_buffer,
+                           int& indexReq );
+
+    // receive a packed buffer from a task of the joint communicator (dequeued if it is this task);
+    // size_buffer < 0 if not known
+    ErrorCode receive_buffer( MPI_Comm jcomm, int mtag, int source, int size_buffer, ParallelComm::Buffer*& buffer );
+
     /**
     \brief find ranks of a group with respect to an encompassing communicator
 

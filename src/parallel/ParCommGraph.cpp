@@ -3,6 +3,11 @@
  *
  */
 
+#include <cstdlib>
+#include <deque>
+#include <functional>
+#include <limits>
+#include <queue>
 #include <cstring>
 
 #include "moab/ParCommGraph.hpp"
@@ -22,6 +27,119 @@
 
 namespace moab
 {
+// Messages that a task of the joint communicator sends to itself (mesh parts and tag values between the
+// sender and receiver sides of the same task) do not go through MPI: the packed buffer is queued here and the
+// receive on the same task unpacks it directly. The queues are keyed by communicator and message tag and are
+// first in, first out, as MPI matches messages from one source; as with MPI, the send has to come first.
+namespace
+{
+typedef std::pair< MPI_Fint, int > SelfMessageKey;
+std::map< SelfMessageKey, std::deque< ParallelComm::Buffer* > >& self_messages()
+{
+    static std::map< SelfMessageKey, std::deque< ParallelComm::Buffer* > > queues;
+    return queues;
+}
+}  // namespace
+
+void ParCommGraph::post_to_self( MPI_Comm jcomm, int mtag, ParallelComm::Buffer* buffer )
+{
+    self_messages()[SelfMessageKey( MPI_Comm_c2f( jcomm ), mtag )].push_back( buffer );
+}
+
+ParallelComm::Buffer* ParCommGraph::take_from_self( MPI_Comm jcomm, int mtag )
+{
+    std::map< SelfMessageKey, std::deque< ParallelComm::Buffer* > >::iterator it =
+        self_messages().find( SelfMessageKey( MPI_Comm_c2f( jcomm ), mtag ) );
+    if( it == self_messages().end() || it->second.empty() ) return NULL;
+    ParallelComm::Buffer* buffer = it->second.front();
+    it->second.pop_front();
+    if( it->second.empty() ) self_messages().erase( it );
+    return buffer;
+}
+
+// send a packed buffer (its first int is its size) to a task of the joint communicator: to this task, it is
+// queued (ownership moves to the receive); to another task, it is sent with a nonblocking send and kept,
+// with its request, until release_send_buffers
+ErrorCode ParCommGraph::send_buffer( MPI_Comm jcomm,
+                                     int mtag,
+                                     int dest,
+                                     ParallelComm::Buffer* buffer,
+                                     int size_buffer,
+                                     int& indexReq )
+{
+    // to itself, as MPI matches it: the rank in the communicator used for the message
+    int myRank = -1;
+    if( MPI_SUCCESS != MPI_Comm_rank( jcomm, &myRank ) )
+    {
+        delete buffer;
+        return MB_FAILURE;
+    }
+    if( dest == myRank )
+    {
+        post_to_self( jcomm, mtag, buffer );
+        return MB_SUCCESS;
+    }
+    int ierr = MPI_Isend( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, dest, mtag, jcomm, &sendReqs[indexReq] );
+    if( ierr != MPI_SUCCESS )
+    {
+        delete buffer;
+        return MB_FAILURE;
+    }
+    indexReq++;
+    localSendBuffs.push_back( buffer );
+    return MB_SUCCESS;
+}
+
+// receive a packed buffer from a task of the joint communicator; size_buffer < 0: size not known, probe for
+// it. The returned buffer is owned by the caller, its buff_ptr just after the leading size int
+ErrorCode ParCommGraph::receive_buffer( MPI_Comm jcomm,
+                                        int mtag,
+                                        int source,
+                                        int size_buffer,
+                                        ParallelComm::Buffer*& buffer )
+{
+    buffer     = NULL;
+    int myRank = -1;
+    if( MPI_SUCCESS != MPI_Comm_rank( jcomm, &myRank ) ) return MB_FAILURE;
+    if( source == myRank )
+    {
+        buffer = take_from_self( jcomm, mtag );
+        if( NULL == buffer )
+            MB_SET_ERR( MB_FAILURE, "no message from this task to itself (tag " << mtag
+                                                                                << "); the send has to come first" );
+        // as MPI_Recv: a longer message than expected is an error (truncation), a shorter one is not
+        if( size_buffer >= 0 && *( (int*)buffer->mem_ptr ) > size_buffer )
+        {
+            const int sent = *( (int*)buffer->mem_ptr );
+            delete buffer;
+            buffer = NULL;
+            MB_SET_ERR( MB_FAILURE, "message from this task to itself has " << sent << " bytes, more than the "
+                                                                             << size_buffer << " expected" );
+        }
+        buffer->reset_ptr( sizeof( int ) );
+        return MB_SUCCESS;
+    }
+    MPI_Status status;
+    int ierr;
+    if( size_buffer < 0 )
+    {
+        ierr = MPI_Probe( source, mtag, jcomm, &status );
+        if( ierr != MPI_SUCCESS ) MB_SET_ERR( MB_FAILURE, "MPI_Probe failed, error " << ierr );
+        ierr = MPI_Get_count( &status, MPI_UNSIGNED_CHAR, &size_buffer );
+        if( ierr != MPI_SUCCESS ) MB_SET_ERR( MB_FAILURE, "MPI_Get_count failed, error " << ierr );
+    }
+    buffer = new ParallelComm::Buffer( size_buffer );
+    ierr   = MPI_Recv( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, source, mtag, jcomm, &status );
+    if( ierr != MPI_SUCCESS )
+    {
+        delete buffer;
+        buffer = NULL;
+        MB_SET_ERR( MB_FAILURE, "MPI_Recv failed, error " << ierr );
+    }
+    buffer->reset_ptr( sizeof( int ) );
+    return MB_SUCCESS;
+}
+
 ParCommGraph::ParCommGraph( MPI_Comm joincomm, MPI_Group group1, MPI_Group group2, int coid1, int coid2 )
     : comm( joincomm ), compid1( coid1 ), compid2( coid2 )
 {
@@ -124,77 +242,66 @@ ErrorCode ParCommGraph::compute_trivial_partition( std::vector< int >& numElemsP
 
     // first find out total number of elements to be sent from all senders
     int total_elems = 0;
-    std::vector< int > accum;
-    accum.push_back( 0 );
-
     int num_senders = (int)senderTasks.size();
-
     for( size_t k = 0; k < numElemsPerTaskInGroup1.size(); k++ )
-    {
         total_elems += numElemsPerTaskInGroup1[k];
-        accum.push_back( total_elems );
-    }
 
     int num_recv = ( (int)receiverTasks.size() );
     // in trivial partition, every receiver should get about total_elems/num_receivers elements
     int num_per_receiver = (int)( total_elems / num_recv );
     int leftover         = total_elems - num_per_receiver * num_recv;
 
-    // so receiver k will receive  [starts[k], starts[k+1] ) interval
-    std::vector< int > starts;
-    starts.resize( num_recv + 1 );
-    starts[0] = 0;
+    // receiver k gets quota[k] elements: the first `leftover` receivers one more
+    std::vector< int > quota( num_recv );
     for( int k = 0; k < num_recv; k++ )
-    {
-        starts[k + 1] = starts[k] + num_per_receiver;
-        if( k < leftover ) starts[k + 1]++;
-    }
+        quota[k] = num_per_receiver + ( k < leftover ? 1 : 0 );
 
-    // each sender will send to a number of receivers, based on how the
-    // arrays starts[0:num_recv] and accum[0:sendr] overlap
-    int lastUsedReceiverRank = 0;  // first receiver was not treated yet
+    // a sender task that is also a receiver task (same task in the joint communicator) keeps as many of its
+    // own elements as its receiver quota allows, so they are not moved; later tag transfers between the two
+    // sides of that task are then local copies (see send_tag_values)
+    std::map< int, int > receiverIndex;  // task in the joint communicator -> index in the receiver group
+    for( int k = 0; k < num_recv; k++ )
+        receiverIndex[receiverTasks[k]] = k;
+    std::vector< int > surplus( numElemsPerTaskInGroup1 );  // elements each sender still has to send
+    std::vector< int > deficit( quota );                    // elements each receiver still has to get
     for( int j = 0; j < num_senders; j++ )
     {
-        // we could start the receiver loop with the latest receiver that received from previous
-        // sender
-        for( int k = lastUsedReceiverRank; k < num_recv; k++ )
-        {
-            // if overlap:
-            if( starts[k] < accum[j + 1] && starts[k + 1] > accum[j] )
-            {
-                recv_graph[receiverTasks[k]].push_back( senderTasks[j] );
-                sender_graph[senderTasks[j]].push_back( receiverTasks[k] );
+        std::map< int, int >::iterator rit = receiverIndex.find( senderTasks[j] );
+        if( rit == receiverIndex.end() ) continue;
+        const int k    = rit->second;
+        const int keep = std::min( surplus[j], deficit[k] );
+        if( keep <= 0 ) continue;
+        recv_graph[receiverTasks[k]].push_back( senderTasks[j] );
+        sender_graph[senderTasks[j]].push_back( receiverTasks[k] );
+        recv_sizes[receiverTasks[k]].push_back( keep );
+        sender_sizes[senderTasks[j]].push_back( keep );
+        surplus[j] -= keep;
+        deficit[k] -= keep;
+    }
 
-                // we still need to decide what is the overlap
-                int sizeOverlap = 1;  // at least 1, for sure
-                // 1
-                if( starts[k] >= accum[j] )  // one end is starts[k]
-                {
-                    if( starts[k + 1] >= accum[j + 1] )  // the other end is accum[j+1]
-                        sizeOverlap = accum[j + 1] - starts[k];
-                    else  //
-                        sizeOverlap = starts[k + 1] - starts[k];
-                }
-                else  // one end is accum[j]
-                {
-                    if( starts[k + 1] >= accum[j + 1] )  // the other end is accum[j+1]
-                        sizeOverlap = accum[j + 1] - accum[j];
-                    else
-                        sizeOverlap = starts[k + 1] - accum[j];
-                }
-                recv_sizes[receiverTasks[k]].push_back( sizeOverlap );  // basically, task k will receive from
-                                                                        //   sender j, sizeOverlap elems
-                sender_sizes[senderTasks[j]].push_back( sizeOverlap );
-                if( starts[k] > accum[j + 1] )
-                {
-                    lastUsedReceiverRank = k - 1;  // so next k loop will start a little higher, we
-                                                   // probably finished with first few receivers (up
-                                                   // to receiver lastUsedReceiverRank)
-                    break;  // break the k loop, we distributed all elements from sender j to some
-                            // receivers
-                }
-            }
+    // the remaining elements fill the remaining quotas in order: the senders' leftovers, concatenated in
+    // sender order, are cut into consecutive blocks for the receivers that still need elements, in receiver
+    // order; without common tasks this is the contiguous block distribution of all the elements
+    int j = 0, k = 0;
+    while( j < num_senders && k < num_recv )
+    {
+        if( 0 == surplus[j] )
+        {
+            j++;
+            continue;
         }
+        if( 0 == deficit[k] )
+        {
+            k++;
+            continue;
+        }
+        const int sizeOverlap = std::min( surplus[j], deficit[k] );
+        recv_graph[receiverTasks[k]].push_back( senderTasks[j] );
+        sender_graph[senderTasks[j]].push_back( receiverTasks[k] );
+        recv_sizes[receiverTasks[k]].push_back( sizeOverlap );
+        sender_sizes[senderTasks[j]].push_back( sizeOverlap );
+        surplus[j] -= sizeOverlap;
+        deficit[k] -= sizeOverlap;
     }
 
     return MB_SUCCESS;
@@ -316,6 +423,40 @@ ErrorCode ParCommGraph::send_graph( MPI_Comm jcomm, std::vector< char >& zoltanB
     return MB_SUCCESS;
 }
 
+// diagnostic (MOAB_MIGRATE_STATS set in the environment): how many primary entities stay on their task
+// (sender and receiver are the same task of the joint communicator) and how many move, summed over the
+// sender group, with the number of messages; printed on the sender root
+ErrorCode ParCommGraph::report_migration_stats( ParallelComm* pco )
+{
+    long local[4] = { 0, 0, 0, 0 };  // entities kept, entities moved, messages to self, messages to others
+    for( std::map< int, Range >::iterator it = split_ranges.begin(); it != split_ranges.end(); ++it )
+    {
+        const bool self = ( it->first == rankInJoin );
+        local[self ? 0 : 1] += (long)it->second.size();
+        local[self ? 2 : 3] += 1;
+    }
+    long global[4];
+    if( MPI_SUCCESS != MPI_Reduce( local, global, 4, MPI_LONG, MPI_SUM, 0, pco->comm() ) ) return MB_FAILURE;
+    if( is_root_sender() )
+    {
+        const long total = global[0] + global[1];
+        std::cout << " migration " << compid1 << " -> " << compid2 << ": " << total << " entities, " << global[0]
+                  << " stay on their task (" << ( total ? 100.0 * global[0] / total : 0.0 ) << "%), " << global[1]
+                  << " move; messages: " << global[2] << " to self, " << global[3] << " to other tasks\n";
+    }
+    return MB_SUCCESS;
+}
+
+void ParCommGraph::get_sender_distribution( int senderTask, std::vector< int >& receivers, std::vector< int >& sizes )
+{
+    receivers.clear();
+    sizes.clear();
+    std::map< int, std::vector< int > >::iterator git = sender_graph.find( senderTask );
+    std::map< int, std::vector< int > >::iterator sit = sender_sizes.find( senderTask );
+    if( git != sender_graph.end() ) receivers = git->second;
+    if( sit != sender_sizes.end() ) sizes = sit->second;
+}
+
 // pco has MOAB too get_moab()
 // do we need to store "method" as a member variable ?
 ErrorCode ParCommGraph::send_mesh_parts( MPI_Comm jcomm, ParallelComm* pco, Range& owned )
@@ -330,11 +471,11 @@ ErrorCode ParCommGraph::send_mesh_parts( MPI_Comm jcomm, ParallelComm* pco, Rang
         corr_tasks = sender_graph[senderTasks[rankInGroup1]];  // copy
         corr_sizes = sender_sizes[senderTasks[rankInGroup1]];  // another copy
     }
+    if( std::getenv( "MOAB_MIGRATE_STATS" ) ) MB_CHK_ERR( report_migration_stats( pco ) );
     int mtag     = compid2;
     int indexReq = 0;
-    int ierr;  // MPI error
     if( is_root_sender() ) indexReq = (int)sendReqs.size();  // we could have 1 or 2 MPI_Request's already
-    sendReqs.resize( indexReq + split_ranges.size() );
+    sendReqs.resize( indexReq + split_ranges.size(), MPI_REQUEST_NULL );
     for( std::map< int, Range >::iterator it = split_ranges.begin(); it != split_ranges.end(); it++ )
     {
         int receiver_proc = it->first;
@@ -358,20 +499,10 @@ ErrorCode ParCommGraph::send_mesh_parts( MPI_Comm jcomm, ParallelComm* pco, Rang
             return rval;
         }
         int size_pack = buffer->get_current_size();
-
-        // TODO there could be an issue with endian things; check !!!!!
-        // we are sending the size of the buffer first as an int!!!
-        /// not anymore !
-        /* ierr = MPI_Isend(buffer->mem_ptr, 1, MPI_INT, receiver_proc, 1, jcomm,
-         &sendReqs[indexReq]); // we have to use global communicator if (ierr!=0) return MB_FAILURE;
-         indexReq++;*/
-
-        ierr = MPI_Isend( buffer->mem_ptr, size_pack, MPI_UNSIGNED_CHAR, receiver_proc, mtag, jcomm,
-                          &sendReqs[indexReq] );  // we have to use global communicator
-        if( ierr != 0 ) return MB_FAILURE;
-        indexReq++;
-        localSendBuffs.push_back( buffer );
+        // the receiver gets the size with a probe; a part kept on this task is queued, not sent
+        MB_CHK_ERR( send_buffer( jcomm, mtag, receiver_proc, buffer, size_pack, indexReq ) );
     }
+    sendReqs.resize( indexReq );  // no request for the parts kept on this task
     return MB_SUCCESS;
 }
 
@@ -463,8 +594,6 @@ ErrorCode ParCommGraph::receive_mesh( MPI_Comm jcomm,
                                       std::vector< int >& senders_local )
 {
     ErrorCode rval;
-    int ierr;
-    MPI_Status status;
     // we also need to fill corresponding mesh info on the other side
     corr_tasks = senders_local;
     Range newEnts;
@@ -483,42 +612,9 @@ ErrorCode ParCommGraph::receive_mesh( MPI_Comm jcomm,
         for( size_t k = 0; k < senders_local.size(); k++ )
         {
             int sender1 = senders_local[k];
-            // first receive the size of the buffer using probe
-            /*
-                 * MPI_Probe(
-                int source,
-                int tag,
-                MPI_Comm comm,
-                MPI_Status* status)
-                 *
-                 */
-            ierr = MPI_Probe( sender1, mtag, jcomm, &status );
-            if( 0 != ierr )
-            {
-                std::cout << " MPI_Probe failure in ParCommGraph::receive_mesh " << ierr << "\n";
-                return MB_FAILURE;
-            }
-            // get the count of data received from the MPI_Status structure
-            int size_pack;
-            ierr = MPI_Get_count( &status, MPI_CHAR, &size_pack );
-            if( 0 != ierr )
-            {
-                std::cout << " MPI_Get_count failure in ParCommGraph::receive_mesh  " << ierr << "\n";
-                return MB_FAILURE;
-            }
-
-            /* ierr = MPI_Recv (&size_pack, 1, MPI_INT, sender1, 1, jcomm, &status);
-             if (0!=ierr) return MB_FAILURE;*/
-            // now resize the buffer, then receive it
-            ParallelComm::Buffer* buffer = new ParallelComm::Buffer( size_pack );
-            // buffer->reserve(size_pack);
-
-            ierr = MPI_Recv( buffer->mem_ptr, size_pack, MPI_UNSIGNED_CHAR, sender1, mtag, jcomm, &status );
-            if( 0 != ierr )
-            {
-                std::cout << " MPI_Recv failure in ParCommGraph::receive_mesh " << ierr << "\n";
-                return MB_FAILURE;
-            }
+            // the size is not known: probed (from another task), or the queued buffer (from this task)
+            ParallelComm::Buffer* buffer = NULL;
+            MB_CHK_ERR( receive_buffer( jcomm, mtag, sender1, -1, buffer ) );
             // now unpack the buffer we just received
             Range entities;
             std::vector< std::vector< EntityHandle > > L1hloc, L1hrem;
@@ -526,9 +622,7 @@ ErrorCode ParCommGraph::receive_mesh( MPI_Comm jcomm,
             std::vector< EntityHandle > L2hloc, L2hrem;
             std::vector< unsigned int > L2p;
 
-            buffer->reset_ptr( sizeof( int ) );
-            std::vector< EntityHandle > entities_vec( entities.size() );
-            std::copy( entities.begin(), entities.end(), entities_vec.begin() );
+            std::vector< EntityHandle > entities_vec;
             rval = pco->unpack_buffer( buffer->buff_ptr, false, -1, -1, L1hloc, L1hrem, L1p, L2hloc, L2hrem, L2p,
                                        entities_vec );
             delete buffer;
@@ -641,7 +735,6 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
     if( !localSendBuffs.empty() || !sendReqs.empty() ) release_send_buffers();
     // basically, owned.size() needs to be equal to sum(corr_sizes)
     // get info about the tag size, type, etc
-    int ierr;
     Core* mb = (Core*)pco->get_moab();
     // get info about the tag
     //! Get the size of the specified tag in bytes
@@ -674,7 +767,7 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
     if( graph_type == INITIAL_MIGRATE )  // original send
     {
         // use the buffers data structure to allocate memory for sending the tags
-        sendReqs.resize( split_ranges.size() );
+        sendReqs.resize( split_ranges.size(), MPI_REQUEST_NULL );
 
         for( std::map< int, Range >::iterator it = split_ranges.begin(); it != split_ranges.end(); it++ )
         {
@@ -696,11 +789,8 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
             *( (int*)buffer->mem_ptr ) = size_buffer;
             // int size_pack = buffer->get_current_size(); // debug check
 
-            ierr = MPI_Isend( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, receiver_proc, mtag, jcomm,
-                              &sendReqs[indexReq] );  // we have to use global communicator
-            if( ierr != 0 ) { delete buffer; return MB_FAILURE; }
-            indexReq++;
-            localSendBuffs.push_back( buffer );  // we will release them after nonblocking sends are completed
+            // to this task: queued, not sent; otherwise kept until release_send_buffers
+            MB_CHK_ERR( send_buffer( jcomm, mtag, receiver_proc, buffer, size_buffer, indexReq ) );
         }
     }
     else if( graph_type == COVERAGE )
@@ -720,7 +810,7 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
             gidToHandle[gids[i++]] = eh;
         }
         // now, pack the data and send it
-        sendReqs.resize( involved_IDs_map.size() );
+        sendReqs.resize( involved_IDs_map.size(), MPI_REQUEST_NULL );
         for( std::map< int, std::vector< int > >::iterator mit = involved_IDs_map.begin();
              mit != involved_IDs_map.end(); mit++ )
         {
@@ -773,11 +863,8 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
 #endif
             *( (int*)buffer->mem_ptr ) = size_buffer;
             // int size_pack = buffer->get_current_size(); // debug check
-            ierr = MPI_Isend( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, receiver_proc, mtag, jcomm,
-                              &sendReqs[indexReq] );  // we have to use global communicator
-            if( ierr != 0 ) { delete buffer; return MB_FAILURE; }
-            indexReq++;
-            localSendBuffs.push_back( buffer );  // we will release them after nonblocking sends are completed
+            // to this task: queued, not sent; otherwise kept until release_send_buffers
+            MB_CHK_ERR( send_buffer( jcomm, mtag, receiver_proc, buffer, size_buffer, indexReq ) );
         }
     }
     else if( graph_type == DOF_BASED )
@@ -802,7 +889,7 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
             MB_CHK_ERR( mb->tag_get_data( tag_handles[i], owned, (void*)( valuesTags[i].data() ) ) );
         }
         // now, pack the data and send it
-        sendReqs.resize( involved_IDs_map.size() );
+        sendReqs.resize( involved_IDs_map.size(), MPI_REQUEST_NULL );
         for( std::map< int, std::vector< int > >::iterator mit = involved_IDs_map.begin();
              mit != involved_IDs_map.end(); ++mit )
         {
@@ -840,13 +927,11 @@ ErrorCode ParCommGraph::send_tag_values( MPI_Comm jcomm,
             };
             *( (int*)buffer->mem_ptr ) = size_buffer;
             // int size_pack = buffer->get_current_size(); // debug check
-            ierr = MPI_Isend( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, receiver_proc, mtag, jcomm,
-                              &sendReqs[indexReq] );  // we have to use global communicator
-            if( ierr != 0 ) { delete buffer; return MB_FAILURE; }
-            indexReq++;
-            localSendBuffs.push_back( buffer );  // we will release them after nonblocking sends are completed
+            // to this task: queued, not sent; otherwise kept until release_send_buffers
+            MB_CHK_ERR( send_buffer( jcomm, mtag, receiver_proc, buffer, size_buffer, indexReq ) );
         }
     }
+    sendReqs.resize( indexReq );  // no request for the buffers kept on this task
     return MB_SUCCESS;
 }
 
@@ -856,8 +941,6 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
                                             std::vector< Tag >& tag_handles )
 {
     // opposite to sending, we will use blocking receives
-    int ierr;
-    MPI_Status status;
     // basically, owned.size() needs to be equal to sum(corr_sizes)
     // get info about the tag size, type, etc
     Core* mb = (Core*)pco->get_moab();
@@ -896,15 +979,9 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
             Range ents      = it->second;  // primary entities, with the tag data, we will receive
             int size_buffer = 4 + total_bytes_per_entity *
                                       (int)ents.size();  // hopefully, below 2B; if more, we have a big problem ...
-            ParallelComm::Buffer* buffer = new ParallelComm::Buffer( size_buffer );
-
-            buffer->reset_ptr( sizeof( int ) );
-
-            *( (int*)buffer->mem_ptr ) = size_buffer;
-            // int size_pack = buffer->get_current_size(); // debug check
-
-            ierr = MPI_Recv( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, sender_proc, mtag, jcomm, &status );
-            if( ierr != 0 ) { delete buffer; return MB_FAILURE; }
+            // from another task, or the buffer this task queued for itself
+            ParallelComm::Buffer* buffer = NULL;
+            MB_CHK_ERR( receive_buffer( jcomm, mtag, sender_proc, size_buffer, buffer ) );
             // now set the tag
             // copy to tag
 
@@ -941,13 +1018,9 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
             std::vector< int >& eids = mit->second;
             int size_buffer          = 4 + total_bytes_per_entity *
                                       (int)eids.size();  // hopefully, below 2B; if more, we have a big problem ...
-            ParallelComm::Buffer* buffer = new ParallelComm::Buffer( size_buffer );
-            buffer->reset_ptr( sizeof( int ) );
-            *( (int*)buffer->mem_ptr ) = size_buffer;  // this is really not necessary, it should receive this too
-
-            // receive the buffer
-            ierr = MPI_Recv( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, sender_proc, mtag, jcomm, &status );
-            if( ierr != 0 ) { delete buffer; return MB_FAILURE; }
+            // from another task, or the buffer this task queued for itself
+            ParallelComm::Buffer* buffer = NULL;
+            MB_CHK_ERR( receive_buffer( jcomm, mtag, sender_proc, size_buffer, buffer ) );
 // start copy
 #ifdef VERBOSE
             std::ofstream dbfile;
@@ -1033,12 +1106,9 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
             std::vector< int >& index_in_values = map_index[sender_proc];
             std::vector< int >& index_ptr       = map_ptr[sender_proc];  // this is eids.size()+1;
             int size_buffer                     = 4 + bytes_per_id * (int)eids.size();
-            ParallelComm::Buffer* buffer = new ParallelComm::Buffer( size_buffer );
-            buffer->reset_ptr( sizeof( int ) );
-
-            // receive the buffer
-            ierr = MPI_Recv( buffer->mem_ptr, size_buffer, MPI_UNSIGNED_CHAR, sender_proc, mtag, jcomm, &status );
-            if( ierr != 0 ) { delete buffer; return MB_FAILURE; }
+            // from another task, or the buffer this task queued for itself
+            ParallelComm::Buffer* buffer = NULL;
+            MB_CHK_ERR( receive_buffer( jcomm, mtag, sender_proc, size_buffer, buffer ) );
             // use the values in buffer to populate valuesTag arrays, fill it up!
             int j = 0;
             for( std::vector< int >::iterator it = eids.begin(); it != eids.end(); ++it, ++j )
@@ -1231,14 +1301,16 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
     MB_SET_ERR( MB_FAILURE, "compute_partition: partition method " << (int)met << " requires Zoltan" );
 #endif
 
-    // find first edges that are shared
-    if( owned.empty() ) return MB_SUCCESS;  // nothing to do? empty partition is not allowed, maybe we should return
-                                            // error?
     Core* mb = (Core*)pco->get_moab();
 
     double t1, t2, t3;
-    t1               = MPI_Wtime();
-    int primaryDim   = mb->dimension_from_handle( *owned.rbegin() );
+    t1 = MPI_Wtime();
+    // a sender task can own nothing (more component tasks than parts in the file); it still has to take part
+    // in the collective calls below (Zoltan, the part to task assignment), so get the dimension from the others
+    int localDim   = owned.empty() ? -1 : mb->dimension_from_handle( *owned.rbegin() );
+    int primaryDim = -1;
+    if( MPI_SUCCESS != MPI_Allreduce( &localDim, &primaryDim, 1, MPI_INT, MPI_MAX, pco->comm() ) ) return MB_FAILURE;
+    if( primaryDim < 0 ) MB_SET_ERR( MB_FAILURE, "compute_partition: no entities to send on any sender task" );
     int interfaceDim = primaryDim - 1;  // should be 1 or 2
     Range sharedEdges;
 
@@ -1330,18 +1402,286 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco,
         // in how many tasks do we want to be distributed?
         int numNewPartitions = (int)receiverTasks.size();
         Range primaryCells   = owned.subset_by_dimension( primaryDim );
+        // part index -> index of the receiver task that gets the part
+        std::vector< int > partToReceiver;
+        const bool restoreCuts = ( MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_RESTORE_CUTS == met );
+        // the stored cuts carry the part to receiver assignment used when they were computed; reuse it, so
+        // that the same region goes to the same receiver task for every component
+        if( restoreCuts ) MB_CHK_ERR( extract_part_assignment( pco, zoltanBuffer, numNewPartitions, partToReceiver ) );
         MB_CHK_ERR( mbZTool->partition_owned_cells( primaryCells, extraGraphEdges, extraCellsProc, numNewPartitions,
                                                     distribution, met, zoltanBuffer ) );
+        if( !restoreCuts ) MB_CHK_ERR( assign_parts_to_receivers( pco, distribution, numNewPartitions, partToReceiver ) );
+        // the serialized cuts are on the sender root; store the assignment with them
+        if( MOAB_PARTITION_ZOLTAN_RCB_GNOMONIC_STORE_CUTS == met && 0 == pco->rank() )
+            append_part_assignment( partToReceiver, zoltanBuffer );
         for( std::map< int, Range >::iterator mit = distribution.begin(); mit != distribution.end(); mit++ )
         {
             int part_index = mit->first;
-            assert( part_index < numNewPartitions );
-            split_ranges[receiverTasks[part_index]] = mit->second;
+            if( part_index < 0 || part_index >= numNewPartitions )
+                MB_SET_ERR( MB_FAILURE, "compute_partition: part " << part_index << " out of range" );
+            split_ranges[receiverTasks[partToReceiver[part_index]]] = mit->second;
         }
     }
 #endif
     t3 = MPI_Wtime();
     if( rootSender ) std::cout << " time spent by Zoltan " << t3 - t2 << " seconds. \n";
+    return MB_SUCCESS;
+}
+
+// Maximum weight assignment of n rows (parts) to n columns (receivers), for sparse positive weights:
+// weights[i][j] > 0 for the candidate pairs only. Exact: the Hungarian method with shortest augmenting paths
+// (Dijkstra with potentials) on the sparse graph. Every row also has a private "no candidate" column of weight
+// 0, so a search always ends at a free column after a few steps, and the work grows with the number of
+// candidate pairs, not with n squared. Rows left on their private column get the remaining columns, in
+// increasing order. Integer weights, exact arithmetic; the result depends only on the input.
+void ParCommGraph::max_weight_assignment( const std::vector< std::map< int, long long > >& weights,
+                                          std::vector< int >& rowToCol )
+{
+    const int n                  = (int)weights.size();
+    const long long inf          = std::numeric_limits< long long >::max();
+    const int nCols              = 2 * n;  // real columns 0..n-1, private column of row i is n+i
+    std::vector< long long > piRow( n, 0 ), piCol( nCols, 0 );
+    std::vector< int > matchRow( n, -1 ), matchCol( nCols, -1 );
+    // edges of row i, as (column, cost), cost = -weight; the private column has cost 0
+    std::vector< std::vector< std::pair< int, long long > > > edges( n );
+    for( int i = 0; i < n; i++ )
+    {
+        for( std::map< int, long long >::const_iterator it = weights[i].begin(); it != weights[i].end(); ++it )
+            if( it->second > 0 && it->first >= 0 && it->first < n ) edges[i].push_back( std::make_pair( it->first, -it->second ) );
+        edges[i].push_back( std::make_pair( n + i, 0LL ) );
+    }
+
+    std::vector< long long > distCol( nCols, inf ), distRow( n, inf );
+    std::vector< int > prevRow( nCols, -1 );  // row from which a column was reached
+    std::vector< char > done( nCols, 0 );
+    std::vector< int > touchedCols, visitedRows;
+    typedef std::pair< long long, int > HeapItem;  // (distance, column); ties by column, deterministic
+    for( int s = 0; s < n; s++ )
+    {
+        // potential of the new row, so that the reduced costs of its edges are >= 0
+        long long ps = -inf;
+        for( size_t e = 0; e < edges[s].size(); e++ )
+            ps = std::max( ps, piCol[edges[s][e].first] - edges[s][e].second );
+        piRow[s] = ps;
+
+        std::priority_queue< HeapItem, std::vector< HeapItem >, std::greater< HeapItem > > heap;
+        distRow[s] = 0;
+        visitedRows.push_back( s );
+        for( size_t e = 0; e < edges[s].size(); e++ )
+        {
+            const int j       = edges[s][e].first;
+            const long long d = edges[s][e].second + piRow[s] - piCol[j];
+            if( d < distCol[j] )
+            {
+                if( distCol[j] == inf ) touchedCols.push_back( j );
+                distCol[j] = d;
+                prevRow[j] = s;
+                heap.push( HeapItem( d, j ) );
+            }
+        }
+        int end          = -1;
+        long long dEnd   = 0;
+        std::vector< int > finalized;
+        while( !heap.empty() )
+        {
+            const HeapItem top = heap.top();
+            heap.pop();
+            const int j = top.second;
+            if( done[j] || top.first != distCol[j] ) continue;
+            done[j] = 1;
+            finalized.push_back( j );
+            if( matchCol[j] < 0 )
+            {
+                end  = j;
+                dEnd = top.first;
+                break;
+            }
+            const int r = matchCol[j];  // continue the alternating path through the row matched to j
+            distRow[r]  = top.first;
+            visitedRows.push_back( r );
+            for( size_t e = 0; e < edges[r].size(); e++ )
+            {
+                const int k = edges[r][e].first;
+                if( done[k] ) continue;
+                const long long d = top.first + edges[r][e].second + piRow[r] - piCol[k];
+                if( d < distCol[k] )
+                {
+                    if( distCol[k] == inf ) touchedCols.push_back( k );
+                    distCol[k] = d;
+                    prevRow[k] = r;
+                    heap.push( HeapItem( d, k ) );
+                }
+            }
+        }
+        // the private column of row s is free, so a path always exists
+        assert( end >= 0 );
+        // potentials: lower those of the nodes reached before the end by (dEnd - distance); reduced costs stay
+        // >= 0, and are 0 on the shortest path
+        for( size_t f = 0; f < finalized.size(); f++ )
+            piCol[finalized[f]] -= dEnd - distCol[finalized[f]];
+        for( size_t v = 0; v < visitedRows.size(); v++ )
+            piRow[visitedRows[v]] -= dEnd - distRow[visitedRows[v]];
+        // augment along the path, from the free column back to row s
+        int col = end;
+        while( true )
+        {
+            const int r        = prevRow[col];
+            const int previous = matchRow[r];
+            matchRow[r]        = col;
+            matchCol[col]      = r;
+            if( r == s ) break;
+            col = previous;
+        }
+        // reset the search arrays that were touched
+        for( size_t t = 0; t < touchedCols.size(); t++ )
+        {
+            distCol[touchedCols[t]] = inf;
+            prevRow[touchedCols[t]] = -1;
+            done[touchedCols[t]]    = 0;
+        }
+        for( size_t v = 0; v < visitedRows.size(); v++ )
+            distRow[visitedRows[v]] = inf;
+        touchedCols.clear();
+        visitedRows.clear();
+    }
+
+    // rows on their private column take the free real columns, in increasing order
+    rowToCol.assign( n, -1 );
+    std::vector< char > used( n, 0 );
+    for( int i = 0; i < n; i++ )
+        if( matchRow[i] < n )
+        {
+            rowToCol[i]         = matchRow[i];
+            used[matchRow[i]] = 1;
+        }
+    int next = 0;
+    for( int i = 0; i < n; i++ )
+    {
+        if( rowToCol[i] >= 0 ) continue;
+        while( used[next] )
+            next++;
+        rowToCol[i] = next;
+        used[next]  = 1;
+    }
+}
+
+// The part numbers of a Zoltan partition say nothing about where the cells are now; part p used to go to
+// receiver p. When sender and receiver groups share tasks, choose the receiver of each part so that as many
+// cells as possible stay on their task: the weight of (part p, receiver k) is the number of cells of part p
+// owned by the sender task that is also receiver k, and the assignment is a maximum weight one (exact, see
+// max_weight_assignment). Among the best assignments, the one that keeps the most parts on receiver p (as
+// before) is chosen, so without common tasks this is the identity. The parts themselves, hence the load
+// balance, do not change. Computed on the sender root, broadcast; collective on the sender group.
+ErrorCode ParCommGraph::assign_parts_to_receivers( ParallelComm* pco,
+                                                   const std::map< int, Range >& distribution,
+                                                   int numParts,
+                                                   std::vector< int >& partToReceiver )
+{
+    // local (part, number of cells) pairs, gathered on the sender root
+    std::vector< int > localPairs;
+    for( std::map< int, Range >::const_iterator mit = distribution.begin(); mit != distribution.end(); ++mit )
+    {
+        localPairs.push_back( mit->first );
+        localPairs.push_back( (int)mit->second.size() );
+    }
+    const int nSenders = (int)senderTasks.size();
+    const bool root    = ( 0 == pco->rank() );
+    int nLocal         = (int)localPairs.size();
+    std::vector< int > counts( root ? nSenders : 1 ), displs( root ? nSenders + 1 : 1, 0 );
+    if( MPI_SUCCESS != MPI_Gather( &nLocal, 1, MPI_INT, counts.data(), 1, MPI_INT, 0, pco->comm() ) )
+        return MB_FAILURE;
+    if( root )
+        for( int s = 0; s < nSenders; s++ )
+            displs[s + 1] = displs[s] + counts[s];
+    std::vector< int > allPairs( root ? displs[nSenders] : 0 );
+    if( MPI_SUCCESS != MPI_Gatherv( localPairs.data(), nLocal, MPI_INT, allPairs.data(), counts.data(),
+                                    displs.data(), MPI_INT, 0, pco->comm() ) )
+        return MB_FAILURE;
+
+    partToReceiver.assign( numParts, -1 );
+    if( root )
+    {
+        std::map< int, int > receiverIndex;  // task in the joint communicator -> index in the receiver group
+        for( int k = 0; k < (int)receiverTasks.size(); k++ )
+            receiverIndex[receiverTasks[k]] = k;
+        // weight of (part, receiver): cells of the part on the sender task that is also that receiver, scaled
+        // by numParts + 1, plus 1 if receiver == part; a maximum weight assignment keeps the most cells on their
+        // task, and among those the most parts on the receiver they had before (part p to receiver p)
+        const long long scale = (long long)numParts + 1;
+        std::vector< std::map< int, long long > > weights( numParts );
+        for( int s = 0; s < nSenders; s++ )
+        {
+            std::map< int, int >::iterator rit = receiverIndex.find( senderTasks[s] );
+            if( rit == receiverIndex.end() || rit->second >= numParts ) continue;
+            for( int i = displs[s]; i < displs[s + 1]; i += 2 )
+            {
+                const int part = allPairs[i];
+                if( part < 0 || part >= numParts || allPairs[i + 1] <= 0 ) continue;
+                weights[part][rit->second] += scale * allPairs[i + 1];
+            }
+        }
+        for( int part = 0; part < numParts; part++ )
+            weights[part][part] += 1;
+        max_weight_assignment( weights, partToReceiver );
+    }
+    if( MPI_SUCCESS != MPI_Bcast( partToReceiver.data(), numParts, MPI_INT, 0, pco->comm() ) ) return MB_FAILURE;
+    return MB_SUCCESS;
+}
+
+// The part to receiver assignment travels with the serialized RCB cuts, as a trailer:
+// [serialized cuts][int assignment[n]][int n][8 byte marker]. Buffers stored without it restore with the
+// identity assignment.
+static const char partAssignmentMarker[8] = { 'M', 'B', 'P', 'A', 'R', 'T', 'S', '1' };
+
+void ParCommGraph::append_part_assignment( const std::vector< int >& partToReceiver, std::vector< char >& zoltanBuffer )
+{
+    const int n          = (int)partToReceiver.size();
+    const size_t oldSize = zoltanBuffer.size();
+    zoltanBuffer.resize( oldSize + ( n + 1 ) * sizeof( int ) + sizeof( partAssignmentMarker ) );
+    char* p = zoltanBuffer.data() + oldSize;
+    if( n > 0 ) std::memcpy( p, partToReceiver.data(), n * sizeof( int ) );
+    p += n * sizeof( int );
+    std::memcpy( p, &n, sizeof( int ) );
+    p += sizeof( int );
+    std::memcpy( p, partAssignmentMarker, sizeof( partAssignmentMarker ) );
+}
+
+// on the sender root, strip the assignment from the stored cuts; broadcast it to the sender group (collective)
+ErrorCode ParCommGraph::extract_part_assignment( ParallelComm* pco,
+                                                 std::vector< char >& zoltanBuffer,
+                                                 int numParts,
+                                                 std::vector< int >& partToReceiver )
+{
+    // status: 1 the assignment was stored, 0 none (identity), -1 stored for a different number of parts
+    int status = 0;
+    partToReceiver.resize( numParts );
+    for( int part = 0; part < numParts; part++ )
+        partToReceiver[part] = part;
+    if( 0 == pco->rank() )
+    {
+        const size_t markerSize = sizeof( partAssignmentMarker );
+        const size_t size       = zoltanBuffer.size();
+        if( size >= markerSize + sizeof( int ) &&
+            0 == std::memcmp( zoltanBuffer.data() + size - markerSize, partAssignmentMarker, markerSize ) )
+        {
+            int n = -1;
+            std::memcpy( &n, zoltanBuffer.data() + size - markerSize - sizeof( int ), sizeof( int ) );
+            const size_t trailer = ( n >= 0 ) ? markerSize + ( n + 1 ) * sizeof( int ) : size + 1;
+            if( n != numParts || trailer > size )
+                status = -1;
+            else
+            {
+                std::memcpy( partToReceiver.data(), zoltanBuffer.data() + size - trailer, n * sizeof( int ) );
+                zoltanBuffer.resize( size - trailer );
+                status = 1;
+            }
+        }
+    }
+    if( MPI_SUCCESS != MPI_Bcast( &status, 1, MPI_INT, 0, pco->comm() ) ) return MB_FAILURE;
+    if( status < 0 )
+        MB_SET_ERR( MB_FAILURE, "the stored RCB cuts were computed for a different number of receiver tasks" );
+    if( 1 == status && MPI_SUCCESS != MPI_Bcast( partToReceiver.data(), numParts, MPI_INT, 0, pco->comm() ) )
+        return MB_FAILURE;
     return MB_SUCCESS;
 }
 

@@ -240,6 +240,17 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
   add_test( TestParallel
     ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/parallel_unit_tests ${MPIEXEC_POSTFLAGS} )
 
+  # ParCommGraph: trivial partition keeps entities on tasks that both send and receive; exact part to
+  # receiver assignment for the Zoltan partitions
+  set_source_files_properties( parallel/par_comm_graph_test.cpp
+    COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+  add_executable( par_comm_graph_test parallel/par_comm_graph_test.cpp )
+  target_link_libraries( par_comm_graph_test MOAB )
+  add_test( NAME par_comm_graph_test
+            COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+                    ${EXECUTABLE_OUTPUT_PATH}/par_comm_graph_test ${MPIEXEC_POSTFLAGS} )
+  set_tests_properties( par_comm_graph_test PROPERTIES PROCESSORS 4 TIMEOUT 120 )
+
   set_source_files_properties( parallel/pcomm_serial.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( pcomm_serial parallel/pcomm_serial.cpp )
@@ -278,6 +289,16 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                         ${EXECUTABLE_OUTPUT_PATH}/${noparbase} ${MPIEXEC_POSTFLAGS} )
       set_tests_properties( ${noparbase} PROPERTIES PROCESSORS 2 TIMEOUT 300 )
     endforeach()
+
+    # 9 tasks for the 8 part atm mesh (ne4pg2_p8): one atm task owns nothing and must still take part in
+    # the collective partition (Zoltan RCB here); same outputs as imoab_apg2_ol_coupler, so they do not run
+    # at the same time
+    add_test( NAME imoab_apg2_ol_coupler_empty_sender
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 9 ${MPIEXEC_PREFLAGS}
+                      ${EXECUTABLE_OUTPUT_PATH}/imoab_apg2_ol_coupler ${MPIEXEC_POSTFLAGS} -p 2 )
+    set_tests_properties( imoab_apg2_ol_coupler_empty_sender PROPERTIES PROCESSORS 9 TIMEOUT 300
+                          RESOURCE_LOCK imoab_apg2_ol_coupler_outputs )
+    set_tests_properties( imoab_apg2_ol_coupler PROPERTIES RESOURCE_LOCK imoab_apg2_ol_coupler_outputs )
 
     # SharedDofDirectory + GllRowAssembler: assembled values must be bit-identical to the
     # single-rank result, so the same executable runs at several rank counts.
