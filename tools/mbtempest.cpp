@@ -174,6 +174,7 @@ class ToolContext
     std::string opName;                       ///< Name of current operation being timed
     int nlayers{ 0 };                         ///< Number of ghost layers for parallel operations
     int blockSize{ 5 };                       ///< Block size for vectorized operations
+    int dumpTask{ -1 };                       ///< --export: rank that writes its target/coverage/intersection meshes
 
     // Mesh data
     std::vector< Mesh* > meshes;                 ///< Collection of TempestRemap meshes
@@ -342,6 +343,10 @@ class ToolContext
 
         opts.addOpt< void >( "nobubble", "Do not use bubble on interior of spectral element nodes",
                              &mapOptions.fNoBubble );
+
+        opts.addOpt< int >( "export,x",
+                            "Debugging: the given rank writes its coverage, target and intersection meshes",
+                            &dumpTask );
 
         opts.addOpt< void >(
             "sparseconstraints",
@@ -1454,13 +1459,14 @@ int main( int argc, char* argv[] )
                             "Failed to get elements" );
             MB_CHK_SET_ERR( moab::IntxUtils::fix_degenerate_quads( mbCore, runCtx->meshsets[0] ),
                             "Failed to fix degenerate quads" );
+            // orient the cells first; enforce_convexity relies on a positive orientation
+            MB_CHK_SET_ERR( areaAdaptor.positive_orientation( mbCore, runCtx->meshsets[0], radius_src ),
+                            "Failed to enforce positive orientation" );
             if( runCtx->enforceConvexity )
             {
                 MB_CHK_SET_ERR( moab::IntxUtils::enforce_convexity( mbCore, runCtx->meshsets[0], proc_id ),
                                 "Failed to enforce convexity" );
             }
-            MB_CHK_SET_ERR( areaAdaptor.positive_orientation( mbCore, runCtx->meshsets[0], radius_src ),
-                            "Failed to enforce positive orientation" );
             velist[0] = srcverts.size();
             velist[1] = srcelems.size();
 
@@ -1471,13 +1477,14 @@ int main( int argc, char* argv[] )
                             "Failed to get elements" );
             MB_CHK_SET_ERR( moab::IntxUtils::fix_degenerate_quads( mbCore, runCtx->meshsets[1] ),
                             "Failed to fix degenerate quads" );
+            // orient the cells first; enforce_convexity relies on a positive orientation
+            MB_CHK_SET_ERR( areaAdaptor.positive_orientation( mbCore, runCtx->meshsets[1], radius_dest ),
+                            "Failed to enforce positive orientation" );
             if( runCtx->enforceConvexity )
             {
                 MB_CHK_SET_ERR( moab::IntxUtils::enforce_convexity( mbCore, runCtx->meshsets[1], proc_id ),
                                 "Failed to enforce convexity" );
             }
-            MB_CHK_SET_ERR( areaAdaptor.positive_orientation( mbCore, runCtx->meshsets[1], radius_dest ),
-                            "Failed to enforce positive orientation" );
             velist[2] = tgtverts.size();
             velist[3] = tgtelems.size();
 
@@ -1533,6 +1540,14 @@ int main( int argc, char* argv[] )
                                                        runCtx->useGnomonicProjection, runCtx->nlayers ),
                         "Failed to construct covering set" );
         runCtx->timer_pop();
+        if( runCtx->dumpTask == proc_id )
+        {
+            moab::EntityHandle covSet = remapper.GetMeshSet( moab::Remapper::CoveringMesh );
+            sstr.str( "" );
+            sstr << "InitialCoverage_" << proc_id << ".h5m";
+            MB_CHK_SET_ERR( mbCore->write_file( sstr.str().c_str(), nullptr, nullptr, &covSet, 1 ),
+                            "Failed to write the initial coverage mesh" );
+        }
 
 #ifdef MOAB_HAVE_MPI
         MPI_Reduce( velist, gvelist, 4, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD );
@@ -1559,6 +1574,22 @@ int main( int argc, char* argv[] )
             MB_CHK_SET_ERR( remapper.ComputeOverlapMesh( runCtx->kdtreeSearch, false ),
                             "Failed to compute mesh intersections" );
             runCtx->timer_pop();
+
+            if( runCtx->dumpTask == proc_id )
+            {
+                const moab::Remapper::IntersectionContext ctxs[3] = { moab::Remapper::TargetMesh,
+                                                                     moab::Remapper::CoveringMesh,
+                                                                     moab::Remapper::OverlapMesh };
+                const char* names[3] = { "Target_", "Coverage_", "Intersect_" };
+                for( int i = 0; i < 3; i++ )
+                {
+                    moab::EntityHandle dumpSet = remapper.GetMeshSet( ctxs[i] );
+                    sstr.str( "" );
+                    sstr << names[i] << proc_id << ".h5m";
+                    MB_CHK_SET_ERR( mbCore->write_file( sstr.str().c_str(), nullptr, nullptr, &dumpSet, 1 ),
+                                    "Failed to write " << sstr.str() );
+                }
+            }
         }
 
         // print some diagnostic checks to see if the overlap grid resolved the input meshes
