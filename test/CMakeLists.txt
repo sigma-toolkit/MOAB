@@ -266,6 +266,20 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       add_test( ${noparbase} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/${noparbase} ${MPIEXEC_POSTFLAGS} )
     endforeach()
 
+    # online (inferred) partition tests: Zoltan RCB in gnomonic space, with the RCB cuts
+    # serialized on the coupler root and reused for other components (partition methods 3-5)
+    if(MOAB_HAVE_ZOLTAN)
+      foreach( noparbase imoab_ol_apg2_coupler imoab_ola_base imoab_testB imoab_testE )
+        add_executable( ${noparbase} ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/${noparbase}.cpp )
+        set_target_properties( ${noparbase} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+        target_link_libraries( ${noparbase} MOAB ${TEMPESTREMAP_LIBRARIES} )
+        add_test( NAME ${noparbase}
+                  COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS}
+                          ${EXECUTABLE_OUTPUT_PATH}/${noparbase} ${MPIEXEC_POSTFLAGS} )
+        set_tests_properties( ${noparbase} PROPERTIES PROCESSORS 2 TIMEOUT 300 )
+      endforeach()
+    endif()
+
     # SharedDofDirectory + GllRowAssembler: assembled values must be bit-identical to the
     # single-rank result, so the same executable runs at several rank counts.
     add_executable( gll_assembly_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/gll_assembly_test.cpp )

@@ -117,6 +117,13 @@ if HAVE_EXTMESHES
 # moab-1-full) and the test reads from a directory that does not exist.
   DEFS += -DEXT_DATA_DIR='"$(builddir)/../../sandbox/MeshFiles/"'
   imoab_apg2_ol_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+if HAVE_ZOLTAN
+  HDF5_TESTS += imoab_ol_apg2_coupler imoab_testB imoab_ola_base imoab_testE
+  imoab_ol_apg2_coupler_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  imoab_testB_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  imoab_testE_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  imoab_ola_base_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+endif
 endif
 
 endif # tempestremap
@@ -244,6 +251,10 @@ imoab_scrip_SOURCES = imoab_scrip.cpp
 imoab_coupler_twohop_SOURCES = imoab_coupler_twohop.cpp
 imoab_phatm_ocn_coupler_SOURCES = imoab_phatm_ocn_coupler.cpp
 imoab_apg2_ol_coupler_SOURCES = imoab_apg2_ol_coupler.cpp
+imoab_ol_apg2_coupler_SOURCES = imoab_ol_apg2_coupler.cpp
+imoab_testB_SOURCES = imoab_testB.cpp
+imoab_testE_SOURCES = imoab_testE.cpp
+imoab_ola_base_SOURCES = imoab_ola_base.cpp
 imoab_map_target_SOURCES = imoab_map_target.cpp
 imoab_read_compute_map_SOURCES = imoab_read_compute_map.cpp
 imoab_setwithGid_SOURCES = imoab_setwithGid.cpp

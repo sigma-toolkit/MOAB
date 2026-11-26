@@ -23,7 +23,6 @@
         printf( "%s. ErrorCode = %d\n", message, rc );                        \
         return 1;                                                             \
     }
-
 #define PUSH_TIMER( operation )               \
     {                                         \
         timer_ops = timer.time_since_birth(); \
@@ -31,12 +30,18 @@
     }
 #define POP_TIMER( localcomm, localrank )                                                         \
     {                                                                                             \
-        double locElapsed = timer.time_since_birth() - timer_ops, minElapsed = 0, maxElapsed = 0; \
+        double locElapsed = timer.time_since_birth() - timer_ops, sum = 0, maxElapsed = 0;        \
         MPI_Reduce( &locElapsed, &maxElapsed, 1, MPI_DOUBLE, MPI_MAX, 0, localcomm );             \
-        MPI_Reduce( &locElapsed, &minElapsed, 1, MPI_DOUBLE, MPI_MIN, 0, localcomm );             \
+        MPI_Reduce( &locElapsed, &sum, 1, MPI_DOUBLE, MPI_SUM, 0, localcomm );                    \
+        int procsize;                                                                             \
+        MPI_Comm_size( localcomm, &procsize );                                                    \
         if( !( localrank ) )                                                                      \
+        {                                                                                         \
+            const std::streamsize oldprec = std::cout.precision( 7 );                             \
             std::cout << "[LOG] Time taken to " << opName.c_str() << ": max = " << maxElapsed     \
-                      << ", avg = " << ( maxElapsed + minElapsed ) / 2 << "\n";                   \
+                      << ", avg = " << sum / procsize << "\n";                                    \
+            std::cout.precision( oldprec );                                                       \
+        }                                                                                         \
         opName.clear();                                                                           \
     }
 
@@ -87,10 +92,21 @@ int setup_component_coupler_meshes( iMOAB_AppID cmpId,
     int ierr = 0;
     if( *cmpcomm != MPI_COMM_NULL )
     {
-        // load first mesh
+        // load mesh on component side
         ierr = iMOAB_LoadMesh( cmpId, filename.c_str(), readopts.c_str(), &nghlay );
         CHECKIERR( ierr, "Cannot load component mesh" )
+    }
+    if( *cmpcoucomm != MPI_COMM_NULL && 5 == repartitioner_scheme )
+    {
+        // send the Zoltan buffer from the coupler root towards the component root; it assumes
+        // that scheme 4 was used in advance, so the buffer is stored on the root of the coupler
+        int is_fort = 0;
+        ierr        = iMOAB_RetrieveZBuffer( cmpPEGroup, cplPEGroup, cmpcoucomm, &is_fort );
+        CHECKIERR( ierr, "Cannot retrieve Zoltan buffer" )
+    }
 
+    if( *cmpcomm != MPI_COMM_NULL )
+    {
         // then send mesh to coupler pes
         ierr = iMOAB_SendMesh( cmpId, cmpcoucomm, cplPEGroup, &cmpcouTag,
                                &repartitioner_scheme );  // send to  coupler pes

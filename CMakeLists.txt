@@ -664,6 +664,9 @@ if ( ENABLE_TEMPESTREMAP )
       file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}")
       file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne4pg2_o240")
       file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG")
+      file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ol_ne4pg2")
+      file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ol_ne30pg2")
+      file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/o_ne11pg2")
       # Quote the path into the macro. Unquoted, every path component is macro-expanded first,
       # and GCC predefines "linux" as 1, so a build directory such as moab-linux-full compiles
       # to moab-1-full and the tests look for meshes in a directory that does not exist.
@@ -717,6 +720,13 @@ if ( ENABLE_TEMPESTREMAP )
       moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m")
       moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m")
       moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m")
+
+      # cases for the online (inferred) partition tests: ol_ne4pg2, ol_ne30pg2, o_ne11pg2
+      foreach(_olmesh ol_ne4pg2/land.h5m ol_ne4pg2/ocn.h5m ol_ne30pg2/land.h5m ol_ne30pg2/ocn.h5m
+                      o_ne11pg2/ne11pg2_inf.h5m)
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/${_olmesh}
+                                    "${EXT_E3SM_DATA_DIR}/${_olmesh}")
+      endforeach()
     endif(MOAB_HAVE_TEMPESTREMAP)
   endif (NOT EIGEN3_FOUND)
 endif( ENABLE_TEMPESTREMAP )
