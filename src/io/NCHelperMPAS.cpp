@@ -544,8 +544,9 @@ ErrorCode NCHelperMPAS::create_mesh( Range& faces )
     MB_CHK_SET_ERR( mbImpl->tag_set_data( numCellGroupsTag, &_fileSet, 1, &numCellGroups ),
                     "Trouble setting data to __NUM_CELL_GROUPS tag" );
 
-    if( createGatherSet )
-    {
+    // Only the gather rank reads the gather set mesh, in independent I/O mode; PnetCDF enters and leaves that
+    // mode collectively, so every rank brackets those reads
+    auto create_gather_set_mesh = [&]() -> ErrorCode {
         EntityHandle gather_set;
         MB_CHK_SET_ERR( _readNC->readMeshIface->create_gather_set( gather_set ), "Failed to create gather set" );
 
@@ -572,7 +573,15 @@ ErrorCode NCHelperMPAS::create_mesh( Range& faces )
             MB_CHK_SET_ERR( create_gather_set_cells( gather_set, start_gather_set_vertex ),
                             "Failed to create gather set cells for MPAS mesh" );
         }
-    }
+        return MB_SUCCESS;
+    };
+    const bool gatherSetInUse = ( _readNC->gatherSetRank >= 0 );
+    if( gatherSetInUse && NCFUNC( begin_indep_data )( _fileId ) )
+        MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
+    ErrorCode rval = createGatherSet ? create_gather_set_mesh() : MB_SUCCESS;
+    if( gatherSetInUse && NCFUNC( end_indep_data )( _fileId ) )
+        MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
+    MB_CHK_SET_ERR( rval, "Failed to create gather set for MPAS mesh" );
 
     return MB_SUCCESS;
 }
@@ -1546,54 +1555,24 @@ ErrorCode NCHelperMPAS::create_gather_set_vertices( EntityHandle gather_set, Ent
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of xVertex" );
     NCDF_SIZE read_start = 0;
     NCDF_SIZE read_count = static_cast< NCDF_SIZE >( nVertices );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success = NCFUNCG( _vara_double )( _fileId, xVertexVarId, &read_start, &read_count, xptr );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read xVertex data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success = NCFUNCG( _vara_double )( _fileId, xVertexVarId, &read_start, &read_count, xptr );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read xVertex data" );
-#endif
 
     // Read y coordinates for gather set vertices
     double* yptr = arrays[1];
     int yVertexVarId;
     success = NCFUNC( inq_varid )( _fileId, "yVertex", &yVertexVarId );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of yVertex" );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success = NCFUNCG( _vara_double )( _fileId, yVertexVarId, &read_start, &read_count, yptr );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read yVertex data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success = NCFUNCG( _vara_double )( _fileId, yVertexVarId, &read_start, &read_count, yptr );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read yVertex data" );
-#endif
 
     // Read z coordinates for gather set vertices
     double* zptr = arrays[2];
     int zVertexVarId;
     success = NCFUNC( inq_varid )( _fileId, "zVertex", &zVertexVarId );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of zVertex" );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success = NCFUNCG( _vara_double )( _fileId, zVertexVarId, &read_start, &read_count, zptr );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read zVertex data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success = NCFUNCG( _vara_double )( _fileId, zVertexVarId, &read_start, &read_count, zptr );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read zVertex data" );
-#endif
 
     // Get ptr to GID memory for gather set vertices
     int count  = 0;
@@ -1659,20 +1638,9 @@ ErrorCode NCHelperMPAS::create_gather_set_edges( EntityHandle gather_set, Entity
     int* vertices_on_gather_set_edges = (int*)conn_arr_gather_set_edges;
     NCDF_SIZE read_starts[2]          = { 0, 0 };
     NCDF_SIZE read_counts[2]          = { static_cast< NCDF_SIZE >( nEdges ), 2 };
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success =
         NCFUNCG( _vara_int )( _fileId, verticesOnEdgeVarId, read_starts, read_counts, vertices_on_gather_set_edges );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read verticesOnEdge data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success =
-        NCFUNCG( _vara_int )( _fileId, verticesOnEdgeVarId, read_starts, read_counts, vertices_on_gather_set_edges );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read verticesOnEdge data" );
-#endif
 
     // Populate connectivity data for gather set edges
     // Convert in-place from int (stored in the first half) to EntityHandle
@@ -1699,20 +1667,9 @@ ErrorCode NCHelperMPAS::create_gather_set_cells( EntityHandle gather_set, Entity
     std::vector< int > num_edges_on_gather_set_cells( nCells );
     NCDF_SIZE read_start = 0;
     NCDF_SIZE read_count = static_cast< NCDF_SIZE >( nCells );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success =
         NCFUNCG( _vara_int )( _fileId, nEdgesOnCellVarId, &read_start, &read_count, &num_edges_on_gather_set_cells[0] );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read nEdgesOnCell data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success =
-        NCFUNCG( _vara_int )( _fileId, nEdgesOnCellVarId, &read_start, &read_count, &num_edges_on_gather_set_cells[0] );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read nEdgesOnCell data" );
-#endif
 
     // Read vertices on each gather set cell (connectivity)
     int verticesOnCellVarId;
@@ -1721,20 +1678,9 @@ ErrorCode NCHelperMPAS::create_gather_set_cells( EntityHandle gather_set, Entity
     std::vector< int > vertices_on_gather_set_cells( nCells * maxEdgesPerCell );
     NCDF_SIZE read_starts[2] = { 0, 0 };
     NCDF_SIZE read_counts[2] = { static_cast< NCDF_SIZE >( nCells ), static_cast< NCDF_SIZE >( maxEdgesPerCell ) };
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success = NCFUNCG( _vara_int )( _fileId, verticesOnCellVarId, read_starts, read_counts,
                                     &vertices_on_gather_set_cells[0] );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read verticesOnCell data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success = NCFUNCG( _vara_int )( _fileId, verticesOnCellVarId, read_starts, read_counts,
-                                    &vertices_on_gather_set_cells[0] );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read verticesOnCell data" );
-#endif
 
     // Divide gather set cells into groups based on the number of edges
     Range gather_set_cells_with_n_edges[DEFAULT_MAX_EDGES_PER_CELL + 1];
@@ -1798,20 +1744,9 @@ ErrorCode NCHelperMPAS::create_padded_gather_set_cells( EntityHandle gather_set,
     std::vector< int > num_edges_on_gather_set_cells( nCells );
     NCDF_SIZE read_start = 0;
     NCDF_SIZE read_count = static_cast< NCDF_SIZE >( nCells );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success =
         NCFUNCG( _vara_int )( _fileId, nEdgesOnCellVarId, &read_start, &read_count, &num_edges_on_gather_set_cells[0] );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read nEdgesOnCell data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success =
-        NCFUNCG( _vara_int )( _fileId, nEdgesOnCellVarId, &read_start, &read_count, &num_edges_on_gather_set_cells[0] );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read nEdgesOnCell data" );
-#endif
 
     // Create gather set cells
     EntityHandle start_element;
@@ -1835,20 +1770,9 @@ ErrorCode NCHelperMPAS::create_padded_gather_set_cells( EntityHandle gather_set,
     int* vertices_on_gather_set_cells = (int*)conn_arr_gather_set_cells;
     NCDF_SIZE read_starts[2]          = { 0, 0 };
     NCDF_SIZE read_counts[2] = { static_cast< NCDF_SIZE >( nCells ), static_cast< NCDF_SIZE >( maxEdgesPerCell ) };
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success =
         NCFUNCG( _vara_int )( _fileId, verticesOnCellVarId, read_starts, read_counts, vertices_on_gather_set_cells );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read verticesOnCell data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success =
-        NCFUNCG( _vara_int )( _fileId, verticesOnCellVarId, read_starts, read_counts, vertices_on_gather_set_cells );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read verticesOnCell data" );
-#endif
 
     // Correct gather set cell vertices array in the same way as local cell vertices array,
     // replace the padded vertices with the last vertices in the corresponding cells

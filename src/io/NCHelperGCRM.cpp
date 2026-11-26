@@ -389,8 +389,9 @@ ErrorCode NCHelperGCRM::create_mesh( Range& faces )
     MB_CHK_SET_ERR( create_padded_local_cells( vertices_on_local_cells, start_vertex, faces ),
                     "Failed to create padded local cells for GCRM mesh" );
 
-    if( createGatherSet )
-    {
+    // Only the gather rank reads the gather set mesh, in independent I/O mode; PnetCDF enters and leaves that
+    // mode collectively, so every rank brackets those reads
+    auto create_gather_set_mesh = [&]() -> ErrorCode {
         EntityHandle gather_set;
         MB_CHK_SET_ERR( _readNC->readMeshIface->create_gather_set( gather_set ), "Failed to create gather set" );
 
@@ -409,7 +410,15 @@ ErrorCode NCHelperGCRM::create_mesh( Range& faces )
         // Create gather set cells with padding
         MB_CHK_SET_ERR( create_padded_gather_set_cells( gather_set, start_gather_set_vertex ),
                         "Failed to create padded gather set cells for GCRM mesh" );
-    }
+        return MB_SUCCESS;
+    };
+    const bool gatherSetInUse = ( _readNC->gatherSetRank >= 0 );
+    if( gatherSetInUse && NCFUNC( begin_indep_data )( _fileId ) )
+        MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
+    ErrorCode rval = createGatherSet ? create_gather_set_mesh() : MB_SUCCESS;
+    if( gatherSetInUse && NCFUNC( end_indep_data )( _fileId ) )
+        MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
+    MB_CHK_SET_ERR( rval, "Failed to create gather set for GCRM mesh" );
 
     return MB_SUCCESS;
 }
@@ -1229,36 +1238,16 @@ ErrorCode NCHelperGCRM::create_gather_set_vertices( EntityHandle gather_set, Ent
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of grid_corner_lon" );
     NCDF_SIZE read_start = 0;
     NCDF_SIZE read_count = static_cast< NCDF_SIZE >( nVertices );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success = NCFUNCG( _vara_double )( _fileId, xVertexVarId, &read_start, &read_count, xptr );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read grid_corner_lon data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success = NCFUNCG( _vara_double )( _fileId, xVertexVarId, &read_start, &read_count, xptr );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read grid_corner_lon data" );
-#endif
 
     // Read y coordinates for gather set vertices
     double* yptr = arrays[1];
     int yVertexVarId;
     success = NCFUNC( inq_varid )( _fileId, "grid_corner_lat", &yVertexVarId );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to get variable id of grid_corner_lat" );
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success = NCFUNCG( _vara_double )( _fileId, yVertexVarId, &read_start, &read_count, yptr );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read grid_corner_lat data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success = NCFUNCG( _vara_double )( _fileId, yVertexVarId, &read_start, &read_count, yptr );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read grid_corner_lat data" );
-#endif
 
     // Convert lon/lat/rad to x/y/z
     double* zptr = arrays[2];
@@ -1338,20 +1327,9 @@ ErrorCode NCHelperGCRM::create_gather_set_edges( EntityHandle gather_set, Entity
     int* vertices_on_gather_set_edges = (int*)conn_arr_gather_set_edges;
     NCDF_SIZE read_starts[2]          = { 0, 0 };
     NCDF_SIZE read_counts[2]          = { static_cast< NCDF_SIZE >( nEdges ), 2 };
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success =
         NCFUNCG( _vara_int )( _fileId, verticesOnEdgeVarId, read_starts, read_counts, vertices_on_gather_set_edges );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read edge_corners data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success =
-        NCFUNCG( _vara_int )( _fileId, verticesOnEdgeVarId, read_starts, read_counts, vertices_on_gather_set_edges );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read edge_corners data" );
-#endif
 
     // Populate connectivity data for gather set edges
     // Convert in-place from int (stored in the first half) to EntityHandle
@@ -1393,20 +1371,9 @@ ErrorCode NCHelperGCRM::create_padded_gather_set_cells( EntityHandle gather_set,
     int* vertices_on_gather_set_cells = (int*)conn_arr_gather_set_cells;
     NCDF_SIZE read_starts[2]          = { 0, 0 };
     NCDF_SIZE read_counts[2] = { static_cast< NCDF_SIZE >( nCells ), static_cast< NCDF_SIZE >( EDGES_PER_CELL ) };
-#ifdef MOAB_HAVE_PNETCDF
-    // Enter independent I/O mode, since this read is only for the gather processor
-    success = NCFUNC( begin_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to begin independent I/O mode" );
     success =
         NCFUNCG( _vara_int )( _fileId, verticesOnCellVarId, read_starts, read_counts, vertices_on_gather_set_cells );
     if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read cell_corners data" );
-    success = NCFUNC( end_indep_data )( _fileId );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to end independent I/O mode" );
-#else
-    success =
-        NCFUNCG( _vara_int )( _fileId, verticesOnCellVarId, read_starts, read_counts, vertices_on_gather_set_cells );
-    if( success ) MB_SET_ERR( MB_FAILURE, "Failed to read cell_corners data" );
-#endif
 
     // Correct gather set cell vertices array in the same way as local cell vertices array
     // Pentagons as hexagons should have a connectivity like 123455 and not 122345
