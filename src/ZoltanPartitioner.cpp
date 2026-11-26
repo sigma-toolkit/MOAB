@@ -621,7 +621,12 @@ ErrorCode ZoltanPartitioner::partition_mesh_and_geometry( const double part_geom
     if( NULL == myZZ ) myZZ = new Zoltan( mbpc->comm() );
 
     if( NULL == zmethod || !strcmp( zmethod, "RCB" ) )
-        SetRCB_Parameters( recompute_rcb_box );
+    {
+        if( projection_type == 2 )
+            SetRCB_Parameters( true );
+        else
+            SetRCB_Parameters( recompute_rcb_box );
+    }
     else if( !strcmp( zmethod, "RIB" ) )
         SetRIB_Parameters();
     else if( !strcmp( zmethod, "HSFC" ) )
@@ -1517,7 +1522,8 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
                                                     std::map< int, int > procs,
                                                     int& numNewPartitions,
                                                     std::map< int, Range >& distribution,
-                                                    int partition_method )
+                                                    int partition_method,
+                                                    std::vector< char >& ZoltanBuffer )
 {
     // start copy
     MeshTopoUtil mtu( mbImpl );
@@ -1584,7 +1590,7 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
             std::copy( neighbors, neighbors + size_adjs, std::back_inserter( adjacencies ) );
             std::copy( neib_proc, neib_proc + size_adjs, std::back_inserter( nbor_proc ) );
         }
-        else if( 2 == partition_method )
+        else if( 2 <= partition_method )  // 2: RCB; 3, 4, 5: RCB in gnomonic projection
         {
             if( TYPE_FROM_HANDLE( cell ) == MBVERTEX )
             {
@@ -1593,6 +1599,10 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
             else
             {
                 MB_CHK_ERR( mtu.get_average_position( cell, avg_position ) );
+            }
+            if( 3 <= partition_method )
+            {
+                IntxUtils::transform_coordinates( avg_position, 2 );  // 2 means gnomonic projection
             }
             std::copy( avg_position, avg_position + 3, std::back_inserter( coords ) );
         }
@@ -1631,51 +1641,54 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
     float version;
     Zoltan_Initialize( argcArg, argvArg, &version );
 
-    // Create Zoltan object.  This calls Zoltan_Create.
-    if( NULL == myZZ ) myZZ = new Zoltan( mbpc->comm() );
-
-    // set # requested partitions
-    char buff[10];
-    snprintf( buff, 10, "%d", numNewPartitions );
-    int retval = myZZ->Set_Param( "NUM_GLOBAL_PARTITIONS", buff );
-    if( ZOLTAN_OK != retval ) return MB_FAILURE;
-
-    // request parts assignment
-    retval = myZZ->Set_Param( "RETURN_LISTS", "PARTS" );
-    if( ZOLTAN_OK != retval ) return MB_FAILURE;
-
-    myZZ->Set_Num_Obj_Fn( mbGetNumberOfAssignedObjects, NULL );
-    myZZ->Set_Obj_List_Fn( mbGetObjectList, NULL );
-    // due to a bug in zoltan, if method is graph partitioning, do not pass coordinates!!
-    if( 2 == partition_method )
+    if( partition_method <= 4 )
     {
-        myZZ->Set_Num_Geom_Fn( mbGetObjectSize, NULL );
-        myZZ->Set_Geom_Multi_Fn( mbGetObject, NULL );
-        SetRCB_Parameters();  // geometry
-    }
-    else if( 1 == partition_method )
-    {
-        myZZ->Set_Num_Edges_Multi_Fn( mbGetNumberOfEdges, NULL );
-        myZZ->Set_Edge_List_Multi_Fn( mbGetEdgeList, NULL );
-        SetHypergraph_Parameters( "auto" );
-    }
+        // Create Zoltan object.  This calls Zoltan_Create.
+        if( NULL == myZZ ) myZZ = new Zoltan( mbpc->comm() );
 
-    // Perform the load balancing partitioning
+        // set # requested partitions
+        char buff[10];
+        snprintf( buff, 10, "%d", numNewPartitions );
+        int retval = myZZ->Set_Param( "NUM_GLOBAL_PARTITIONS", buff );
+        if( ZOLTAN_OK != retval ) return MB_FAILURE;
 
-    int changes;
-    int numGidEntries;
-    int numLidEntries;
-    int num_import;
-    ZOLTAN_ID_PTR import_global_ids, import_local_ids;
-    int* import_procs;
-    int* import_to_part;
-    int num_export;
-    ZOLTAN_ID_PTR export_global_ids, export_local_ids;
-    int *assign_procs, *assign_parts;
+        // request parts assignment
+        retval = myZZ->Set_Param( "RETURN_LISTS", "PARTS" );
+        if( ZOLTAN_OK != retval ) return MB_FAILURE;
 
-    // if( mbpc->rank() == 0 )
-    //     std::cout << "Computing partition using method (1-graph, 2-geom): " << partition_method << " for " << numNewPartitions
-    //               << " parts..." << std::endl;
+        myZZ->Set_Num_Obj_Fn( mbGetNumberOfAssignedObjects, NULL );
+        myZZ->Set_Obj_List_Fn( mbGetObjectList, NULL );
+        // due to a bug in zoltan, if method is graph partitioning, do not pass coordinates!!
+        if( 2 <= partition_method )
+        {
+            myZZ->Set_Num_Geom_Fn( mbGetObjectSize, NULL );
+            myZZ->Set_Geom_Multi_Fn( mbGetObject, NULL );
+            // recompute the rcb box for the gnomonic projection variants
+            SetRCB_Parameters( /*recompute_rcb_box*/ 3 <= partition_method );
+        }
+        else if( 1 == partition_method )
+        {
+            myZZ->Set_Num_Edges_Multi_Fn( mbGetNumberOfEdges, NULL );
+            myZZ->Set_Edge_List_Multi_Fn( mbGetEdgeList, NULL );
+            SetHypergraph_Parameters( "auto" );
+        }
+
+        // Perform the load balancing partitioning
+
+        int changes;
+        int numGidEntries;
+        int numLidEntries;
+        int num_import;
+        ZOLTAN_ID_PTR import_global_ids, import_local_ids;
+        int* import_procs;
+        int* import_to_part;
+        int num_export;
+        ZOLTAN_ID_PTR export_global_ids, export_local_ids;
+        int *assign_procs, *assign_parts;
+
+        // if( mbpc->rank() == 0 )
+        //     std::cout << "Computing partition using method (1-graph, 2-geom): " << partition_method << " for " << numNewPartitions
+        //               << " parts..." << std::endl;
 
 #ifndef NDEBUG
 #if 0
@@ -1695,40 +1708,83 @@ ErrorCode ZoltanPartitioner::partition_owned_cells( Range& primary,
   }
 #endif
 #endif
-    retval = myZZ->LB_Partition( changes, numGidEntries, numLidEntries, num_import, import_global_ids, import_local_ids,
-                                 import_procs, import_to_part, num_export, export_global_ids, export_local_ids,
-                                 assign_procs, assign_parts );
-    if( ZOLTAN_OK != retval ) return MB_FAILURE;
+        retval = myZZ->LB_Partition( changes, numGidEntries, numLidEntries, num_import, import_global_ids, import_local_ids,
+                                     import_procs, import_to_part, num_export, export_global_ids, export_local_ids,
+                                     assign_procs, assign_parts );
+        if( ZOLTAN_OK != retval ) return MB_FAILURE;
 
 #ifdef VERBOSE
-    std::stringstream ff3;
-    ff3 << "zoltanOutput_" << mbpc->rank() << ".txt";
-    std::ofstream ofs3;
-    ofs3.open( ff3.str().c_str(), std::ofstream::out );
-    ofs3 << " export elements on rank " << rank << " \n";
-    ofs3 << "\t index \t gb_id \t local \t proc \t part \n";
-    for( int k = 0; k < num_export; k++ )
-    {
-        ofs3 << "\t" << k << "\t" << export_global_ids[k] << "\t" << export_local_ids[k] << "\t" << assign_procs[k]
-             << "\t" << assign_parts[k] << "\n";
-    }
-    ofs3.close();
+        std::stringstream ff3;
+        ff3 << "zoltanOutput_" << mbpc->rank() << ".txt";
+        std::ofstream ofs3;
+        ofs3.open( ff3.str().c_str(), std::ofstream::out );
+        ofs3 << " export elements on rank " << rank << " \n";
+        ofs3 << "\t index \t gb_id \t local \t proc \t part \n";
+        for( int k = 0; k < num_export; k++ )
+        {
+            ofs3 << "\t" << k << "\t" << export_global_ids[k] << "\t" << export_local_ids[k] << "\t" << assign_procs[k]
+                 << "\t" << assign_parts[k] << "\n";
+        }
+        ofs3.close();
 #endif
 
-    // basically each local cell is assigned to a part
+        // basically each local cell is assigned to a part
 
-    assert( num_export == (int)primary.size() );
-    for( i = 0; i < num_export; i++ )
-    {
-        EntityHandle cell = primary[export_local_ids[i]];
-        distribution[assign_parts[i]].insert( cell );
+        // method 4: serialize the RCB tree on the root, so it can be sent to the root of the
+        // coupler and reused later (method 5); sending happens in the caller
+        if( 4 == partition_method && 0 == rank )
+        {
+            size_t bufSize = myZZ->Serialize_Size();
+            ZoltanBuffer.resize( bufSize );
+            if( 0 != myZZ->Serialize( bufSize, &ZoltanBuffer[0] ) ) MB_SET_ERR( MB_FAILURE, "Zoltan serialize failed" );
+        }
+
+        assert( num_export == (int)primary.size() );
+        for( i = 0; i < num_export; i++ )
+        {
+            EntityHandle cell = primary[export_local_ids[i]];
+            distribution[assign_parts[i]].insert( cell );
+        }
+
+        Zoltan::LB_Free_Part( &import_global_ids, &import_local_ids, &import_procs, &import_to_part );
+        Zoltan::LB_Free_Part( &export_global_ids, &export_local_ids, &assign_procs, &assign_parts );
+
+        delete myZZ;
+        myZZ = NULL;
     }
+    else if( 5 == partition_method )
+    {
+        // restore the RCB cuts computed earlier with method 4; the serialized buffer is only on
+        // the root of this group, so broadcast it first
+        if( NULL == myZZ ) myZZ = new Zoltan( mbpc->comm() );
+        unsigned long bufSize = ( 0 == rank ) ? (unsigned long)ZoltanBuffer.size() : 0;
+        MPI_Bcast( &bufSize, 1, MPI_UNSIGNED_LONG, 0, mbpc->comm() );
+        if( 0 == bufSize )
+        {
+            delete myZZ;
+            myZZ = NULL;
+            MB_SET_ERR( MB_FAILURE, "partition method 5 requires a Zoltan buffer from a previous method 4 partition" );
+        }
+        if( 0 != rank ) ZoltanBuffer.resize( bufSize );
+        MPI_Bcast( &ZoltanBuffer[0], (int)bufSize, MPI_CHAR, 0, mbpc->comm() );
+        if( 0 != myZZ->Deserialize( ZoltanBuffer.size(), &ZoltanBuffer[0] ) )
+            MB_SET_ERR( MB_FAILURE, "Zoltan deserialize failed" );
 
-    Zoltan::LB_Free_Part( &import_global_ids, &import_local_ids, &import_procs, &import_to_part );
-    Zoltan::LB_Free_Part( &export_global_ids, &export_local_ids, &assign_procs, &assign_parts );
-
-    delete myZZ;
-    myZZ = NULL;
+        // coords hold the cell centers in the gnomonic plane; assign each to a part of the restored tree
+        i = 0;
+        for( Range::iterator rit = primary.begin(); rit != primary.end(); ++rit, i++ )
+        {
+            int proc = 0, part = 0;
+            myZZ->LB_Point_PP_Assign( &coords[3 * i], proc, part );
+            distribution[part].insert( *rit );
+        }
+        delete myZZ;
+        myZZ = NULL;
+    }
+    else
+    {
+        MB_SET_ERR( MB_FAILURE, "unknown partition method " << partition_method );
+    }
 
     // clear arrays that were resized locally, to free up local memory
 

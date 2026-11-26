@@ -364,6 +364,15 @@ module iMOAB
         integer(c_int), intent(in) :: scompid
       end function iMOAB_ReceiveMesh
 
+      integer(c_int) function iMOAB_RetrieveZBuffer(cmpGrp, cplGrp, joint_comm, is_fortran) &
+                                                    bind(C, name='iMOAB_RetrieveZBuffer')
+        use, intrinsic :: iso_c_binding, only: c_int
+        integer, intent(in) :: cmpGrp     ! MPI_Group
+        integer, intent(in) :: cplGrp     ! MPI_Group
+        integer, intent(in) :: joint_comm ! MPI_Comm
+        integer(c_int), intent(in) :: is_fortran
+      end function iMOAB_RetrieveZBuffer
+
       integer(c_int) function iMOAB_FreeSenderBuffers(pid, context_id) bind(C, name='iMOAB_FreeSenderBuffers')
         use, intrinsic :: iso_c_binding, only: c_int
         integer(c_int), intent(in) :: pid
@@ -417,11 +426,13 @@ module iMOAB
       end function iMOAB_CoverageGraph
 #endif
 
-      integer(c_int) function iMOAB_DumpCommGraph(pid, context_id, is_sender, prefix) bind(C, name='iMOAB_DumpCommGraph')
+      integer(c_int) function iMOAB_DumpCommGraph(pid, context_id, is_sender, verbose, prefix) &
+                                                  bind(C, name='iMOAB_DumpCommGraph')
         use, intrinsic :: iso_c_binding, only: c_int, c_char
         integer(c_int), intent(in) :: pid
         integer(c_int), intent(in) :: context_id
         integer(c_int), intent(in) :: is_sender
+        integer(c_int), intent(in) :: verbose
         character(kind=c_char), intent(in) :: prefix(*)
       end function iMOAB_DumpCommGraph
 

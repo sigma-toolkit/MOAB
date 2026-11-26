@@ -199,6 +199,13 @@ struct GlobalContext
     int globalrank, worldprocs;
     bool MPI_initialized;
 
+#ifdef MOAB_HAVE_MPI
+    // buffer with the serialized Zoltan RCB cuts (partition method 4), from which the Zoltan structure
+    // can be restored for partition method 5; it lives on the root of the coupler (receiver of method 4),
+    // and on the root of the component after iMOAB_RetrieveZBuffer
+    std::vector< char > uniqueZoltanBuffer;
+#endif
+
     GlobalContext()
     {
         MBI        = 0;
@@ -1267,6 +1274,7 @@ ErrCode iMOAB_UpdateMeshInfo( iMOAB_AppID pid )
             {
                 // no elements of dimension 1 or 2 or 3; it could happen for point clouds
                 data.dimension = 0;
+                if( data.all_verts.empty() ) data.dimension = -1;  // nothing on this task
             }
         }
     }
@@ -3240,6 +3248,9 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     // Determine which entities to send: primary elements or vertices (for point clouds)
     std::vector< int > number_elems_per_part;
     Range owned = context.appDatas[*pid].owned_elems;
+    // serialized Zoltan RCB cuts: filled on the sender root with method 4, or used to restore the cuts
+    // with method 5 (which requires a previous method 4 and iMOAB_RetrieveZBuffer)
+    std::vector< char > zoltanBuffer;
     if( owned.size() == 0 )
     {
         // If no elements, this must be a point cloud - send vertices instead
@@ -3282,17 +3293,18 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
 
         // Send the partition mapping to all receiver processes
         // This tells receivers which senders will send them data
-        MB_CHK_ERR( cgraph->send_graph( global ) );
+        MB_CHK_ERR( cgraph->send_graph( global, zoltanBuffer ) );  // zoltanBuffer is empty here
     }
     else  // Advanced partitioning: graph-based or geometric partitioning
     {
         // Use sophisticated partitioning that considers entity connectivity or spatial distribution
         // This can lead to better load balancing and reduced communication
-        MB_CHK_ERR( cgraph->compute_partition( pco, owned, *method ) );
+        if( *method == 5 ) zoltanBuffer = context.uniqueZoltanBuffer;
+        MB_CHK_ERR( cgraph->compute_partition( pco, owned, *method, zoltanBuffer ) );
 
         // Send the computed partition mapping to receiver processes
         // This includes more complex sender->receiver mappings than trivial partition
-        MB_CHK_ERR( cgraph->send_graph_partition( pco, global ) );
+        MB_CHK_ERR( cgraph->send_graph_partition( pco, global, zoltanBuffer ) );
     }
     // Execute the actual mesh transfer based on the communication graph
     // This packs mesh entities and sends them to appropriate receiver processes
@@ -3380,7 +3392,11 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     // Receive the communication graph from sender processes
     // This graph tells this receiver which senders will send it data
     std::vector< int > pack_array;
-    MB_CHK_ERR( cgraph->receive_comm_graph( global, pco, pack_array ) );
+    std::vector< char > zoltanBuff;
+    MB_CHK_ERR( cgraph->receive_comm_graph( global, pco, pack_array, zoltanBuff ) );
+    // only on the receiver root, and only if the sender used partition method 4: keep the serialized
+    // RCB cuts, so they can be sent back to the component root with iMOAB_RetrieveZBuffer
+    if( !zoltanBuff.empty() ) context.uniqueZoltanBuffer = zoltanBuff;
 
     // Determine this receiver's index within the receiver group
     int current_receiver = cgraph->receiver( receiver_rank );
@@ -3436,8 +3452,13 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     Range local_ents;
     MB_CHK_ERR( context.MBI->get_entities_by_handle( local_set, local_ents ) );
 
-    // Only perform vertex merging for regular meshes (not point clouds)
-    if( !local_ents.all_of_type( MBVERTEX ) )
+    // Only perform vertex merging for regular meshes (not point clouds); a task could receive nothing
+    if( local_ents.empty() )
+    {
+        // nothing received on this task (possible with some partition methods); it is not a point cloud,
+        // and it still has to participate in the collective resolve_shared_ents below
+    }
+    else if( !local_ents.all_of_type( MBVERTEX ) )
     {
         // Merge vertices only if we received data from multiple senders
         if( (int)senders_local.size() >= 2 )  // Need to remove duplicate vertices
@@ -3520,6 +3541,54 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     // Clean up temporary MPI group to prevent memory leaks
     MPI_Group_free( &receiverGroup );
 
+    return moab::MB_SUCCESS;
+}
+
+// send the Zoltan buffer (serialized RCB cuts from partition method 4) from the root of the coupler
+// towards the root of the component, so it can be used later with partition method 5
+ErrCode iMOAB_RetrieveZBuffer( MPI_Group* cmpGrp, MPI_Group* cplGrp, MPI_Comm* joint, int* is_fortran )
+{
+    assert( cmpGrp != nullptr );
+    assert( cplGrp != nullptr );
+    assert( joint != nullptr );
+    assert( is_fortran != nullptr );
+
+    MPI_Group cmpGroup = ( *is_fortran ? MPI_Group_f2c( *reinterpret_cast< MPI_Fint* >( cmpGrp ) ) : *cmpGrp );
+    MPI_Group cplGroup = ( *is_fortran ? MPI_Group_f2c( *reinterpret_cast< MPI_Fint* >( cplGrp ) ) : *cplGrp );
+    MPI_Comm jointComm = ( *is_fortran ? MPI_Comm_f2c( *reinterpret_cast< MPI_Fint* >( joint ) ) : *joint );
+
+    // find the ranks of the component root and of the coupler root in the joint communicator
+    int rootRank        = 0;
+    int rankCompRoot    = -1;  // this will receive the buffer
+    int rankCouplerRoot = -1;  // this will send the buffer
+    int rank, ierr;
+    MPI_Group global_grp;
+    ierr = MPI_Comm_group( jointComm, &global_grp );CHK_MPI_ERR( ierr );
+    ierr = MPI_Group_translate_ranks( cmpGroup, 1, &rootRank, global_grp, &rankCompRoot );CHK_MPI_ERR( ierr );
+    ierr = MPI_Group_translate_ranks( cplGroup, 1, &rootRank, global_grp, &rankCouplerRoot );CHK_MPI_ERR( ierr );
+    ierr = MPI_Comm_rank( jointComm, &rank );CHK_MPI_ERR( ierr );
+    MPI_Group_free( &global_grp );
+
+    // blocking send/recv, only if the roots are different tasks
+    if( rankCouplerRoot != rankCompRoot )
+    {
+        const int ztag = 123;
+        if( rank == rankCouplerRoot )
+        {
+            ierr = MPI_Send( context.uniqueZoltanBuffer.data(), (int)context.uniqueZoltanBuffer.size(), MPI_CHAR,
+                             rankCompRoot, ztag, jointComm );CHK_MPI_ERR( ierr );
+        }
+        if( rank == rankCompRoot )
+        {
+            MPI_Status status;
+            ierr = MPI_Probe( rankCouplerRoot, ztag, jointComm, &status );CHK_MPI_ERR( ierr );
+            int size_buff;
+            ierr = MPI_Get_count( &status, MPI_CHAR, &size_buff );CHK_MPI_ERR( ierr );
+            context.uniqueZoltanBuffer.resize( size_buff );
+            ierr = MPI_Recv( context.uniqueZoltanBuffer.data(), size_buff, MPI_CHAR, rankCouplerRoot, ztag, jointComm,
+                             &status );CHK_MPI_ERR( ierr );
+        }
+    }
     return moab::MB_SUCCESS;
 }
 
@@ -4725,6 +4794,10 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
 
         // Pack requirements into TupleList for crystal router communication
         // Format: (destination_processor, required_global_id)
+        size_t nbIds = 0;
+        for( std::map< int, std::set< int > >::iterator mit = idsFromProcs.begin(); mit != idsFromProcs.end(); ++mit )
+            nbIds += mit->second.size();
+        TLcovIDs.resize( TLcovIDs.get_n() + nbIds );  // size it once, avoid repeated reallocations
         for( std::map< int, std::set< int > >::iterator mit = idsFromProcs.begin(); mit != idsFromProcs.end(); ++mit )
         {
             int procToSendTo       = mit->first;  // Source task that owns these IDs
@@ -4770,15 +4843,16 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
 #endif  // #ifdef MOAB_HAVE_TEMPESTREMAP
 
 // iMOAB_DumpCommGraph only dumps a ParCommGraph and only needs MPI.
-ErrCode iMOAB_DumpCommGraph( iMOAB_AppID pid, int* context_id, int* is_sender, const iMOAB_String prefix )
+ErrCode iMOAB_DumpCommGraph( iMOAB_AppID pid, int* context_id, int* is_sender, int* verbose, const iMOAB_String prefix )
 {
     assert( prefix && strlen( prefix ) );
+    assert( verbose );
 
     ParCommGraph* cgraph = context.appDatas[*pid].pgraph[*context_id];
     std::string prefix_str( prefix );
 
     if( nullptr != cgraph )
-        cgraph->dump_comm_information( prefix_str, *is_sender );
+        cgraph->dump_comm_information( prefix_str, *is_sender, *verbose );
     else
     {
         std::cout << " cannot find ParCommGraph on app with pid " << *pid << " name: " << context.appDatas[*pid].name

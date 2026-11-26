@@ -324,14 +324,16 @@ int main( int argc, char* argv[] )
     {
 
         int is_sender = 1;
-        int context   = -1;
-        iMOAB_DumpCommGraph( cmpAtmPID, &context, &is_sender, "AtmMigS" );
+        int context   = cplatm;  // migration graph is stored with the receiver component id
+        int verbose = 0;
+        iMOAB_DumpCommGraph( cmpAtmPID, &context, &is_sender, &verbose, "AtmMigS" );
     }
     if( couComm != MPI_COMM_NULL )
     {
         int is_sender = 0;
-        int context   = -1;
-        iMOAB_DumpCommGraph( cplAtmPID, &context, &is_sender, "AtmMigR" );
+        int context   = cmpatm;  // migration graph is stored with the sender component id
+        int verbose = 0;
+        iMOAB_DumpCommGraph( cplAtmPID, &context, &is_sender, &verbose, "AtmMigR" );
     }
 #endif
     MPI_Barrier( MPI_COMM_WORLD );
@@ -645,7 +647,8 @@ int main( int argc, char* argv[] )
 #ifdef GRAPH_INFO
             int is_sender = 1;
             int context   = cplocn;
-            iMOAB_DumpCommGraph( cmpAtmPID, &context, &is_sender, "AtmCovOcnS" );
+            int verbose = 0;
+            iMOAB_DumpCommGraph( cmpAtmPID, &context, &is_sender, &verbose, "AtmCovOcnS" );
 #endif
         }
         if( couComm != MPI_COMM_NULL )
@@ -656,7 +659,8 @@ int main( int argc, char* argv[] )
 #ifdef GRAPH_INFO
             int is_sender = 0;
             int context   = cplocn;  // the same context, cplocn
-            iMOAB_DumpCommGraph( cmpAtmPID, &context, &is_sender, "AtmCovOcnR" );
+            int verbose = 0;
+            iMOAB_DumpCommGraph( cmpAtmPID, &context, &is_sender, &verbose, "AtmCovOcnR" );
 #endif
         }
         POP_TIMER( MPI_COMM_WORLD, rankInGlobalComm )

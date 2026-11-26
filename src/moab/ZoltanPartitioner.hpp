@@ -179,7 +179,8 @@ class ZoltanPartitioner : public PartitionerBase< int >
                                      std::map< int, int > procs,
                                      int& numNewPartitions,
                                      std::map< int, Range >& distribution,
-                                     int met );
+                                     int met,
+                                     std::vector< char >& ZoltanBuffer );
 
     // put closure of entities in the part sets too
     ErrorCode include_closure();

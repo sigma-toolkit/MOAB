@@ -945,8 +945,15 @@ ErrCode iMOAB_GetGlobalInfo( iMOAB_AppID pid, int* num_global_verts, int* num_gl
  * \param[in]  joint_communicator (MPI_Comm)      The joint communicator that overlaps both the sender and receiver groups.
  * \param[in]  receivingGroup (MPI_Group *)       Receiving group information.
  * \param[in]  rcompid  (int*)                    External id of application that receives the mesh
- * \param[in]  method (int*)                      Partitioning ethod to use when sending the mesh;
- *                                                0=trivial, 1=Zoltan Graph (PHG), 2=Zoltan Geometric (RCB).
+ * \param[in]  method (int*)                      Partitioning method to use when sending the mesh:
+ *                                                0 = trivial partitioning;
+ *                                                1 = Zoltan graph partitioning (PHG);
+ *                                                2 = Zoltan geometric partitioning (RCB);
+ *                                                3 = Zoltan RCB in gnomonic space;
+ *                                                4 = Zoltan RCB in gnomonic space, and the cuts are serialized
+ *                                                    in a buffer stored on the receiver root (the coupler root);
+ *                                                5 = Zoltan RCB with cuts restored from a buffer obtained earlier
+ *                                                    with method 4 (see iMOAB_RetrieveZBuffer).
  * \return ErrCode                                The error code indicating success or failure.
  */
 ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
@@ -1021,6 +1028,21 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
                                  int* context_id );
 
 /**
+ * \brief Send the Zoltan buffer (serialized RCB cuts, obtained with partition method 4) from the root of the
+ * coupler to the root of the component, so that it can be reused later with partition method 5.
+ *
+ * \note **Operations:** Collective over the joint communicator; only the root of the coupler and the root of
+ * the component actually move data.
+ *
+ * \param[in]  cmpGrp (MPI_Group*)                     Component (sender) group.
+ * \param[in]  cplGrp (MPI_Group*)                     Coupler (receiver) group.
+ * \param[in]  joint  (MPI_Comm*)                      Joint communicator.
+ * \param[in]  is_fortran (int*)                       1 in case of a Fortran call.
+ * \return ErrCode                                     The error code indicating success or failure.
+ */
+ErrCode iMOAB_RetrieveZBuffer( MPI_Group* cmpGrp, MPI_Group* cplGrp, MPI_Comm* joint, int* is_fortran );
+
+/**
  * \brief Compute a communication graph between 2 iMOAB applications, based on ID matching of key data.
  *
  * \note **Operations:** Collective
@@ -1087,10 +1109,11 @@ ErrCode iMOAB_CoverageGraph( MPI_Comm* joint_communicator,
  * \param[in] context_id  (int*)          The context used to identify the communication graph,
  *                                        as in the tag migration calls.
  * \param[in] is_sender (int*)            Specify whether it is called from sender or receiver side.
+ * \param[in] verbose (int*)              Level of verbosity; >= 1 also dumps the entity ids exchanged.
  * \param[in] prefix  (iMOAB_String)      The prefix for file names in order to differentiate different stages.
  * \return ErrCode                        The error code indicating success or failure.
  */
-ErrCode iMOAB_DumpCommGraph( iMOAB_AppID pid, int* context_id, int* is_sender, const iMOAB_String prefix );
+ErrCode iMOAB_DumpCommGraph( iMOAB_AppID pid, int* context_id, int* is_sender, int* verbose, const iMOAB_String prefix );
 
 /**
  * \brief merge vertices in an explicit, parallel mesh; it will also reassign global IDs on vertices,
