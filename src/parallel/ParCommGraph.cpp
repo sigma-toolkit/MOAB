@@ -1110,9 +1110,14 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
             ParallelComm::Buffer* buffer = NULL;
             MB_CHK_ERR( receive_buffer( jcomm, mtag, sender_proc, size_buffer, buffer ) );
             // use the values in buffer to populate valuesTag arrays, fill it up!
+            // an id held by several sender tasks comes from each of them; only the value from the task that
+            // holds the canonical copy is used (see accepted_ids_map), whatever order the messages are read in
+            std::map< int, std::vector< char > >::iterator ait = accepted_ids_map.find( sender_proc );
+            const std::vector< char >* accepted = ( ait != accepted_ids_map.end() ) ? &ait->second : NULL;
             int j = 0;
             for( std::vector< int >::iterator it = eids.begin(); it != eids.end(); ++it, ++j )
             {
+                const bool use = ( NULL == accepted || ( *accepted )[j] );
                 for( size_t i = 0; i < tag_handles.size(); i++ )
                 {
                     // right now, move just doubles; but it could be any type of tag
@@ -1120,6 +1125,7 @@ ErrorCode ParCommGraph::receive_tag_values( MPI_Comm jcomm,
                     {
                         double val = *( (double*)( buffer->buff_ptr ) );
                         buffer->buff_ptr += 8;  // we know we are working with doubles only !!!
+                        if( !use ) continue;
                         for( int k = index_ptr[j]; k < index_ptr[j + 1]; k++ )
                             valuesTags[i][(size_t)index_in_values[k] * perId[i] + c] = val;
                     }
@@ -1188,20 +1194,25 @@ void ParCommGraph::SetReceivingAfterCoverage(
     return;
 }
 
-void ParCommGraph::settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::vector< int >& valuesComp )
+void ParCommGraph::settle_comm_by_ids( int comp,
+                                       TupleList& TLBackToComp,
+                                       std::vector< int >& valuesComp,
+                                       const std::vector< int >& positionGids )
 {
     // settle comm graph on comp
     if( rootSender || rootReceiver ) std::cout << " settle comm graph by id on component " << comp << "\n";
     int n = TLBackToComp.get_n();
     // third_method = true; // do not rely only on involved_IDs_map.size(); this can be 0 in some
     // cases
-    std::map< int, std::set< int > > uniqueIDs;
+    // tuples: (this task, id, other task, 1 if the values of id received from the other task are used)
+    std::map< int, std::map< int, char > > uniqueIDs;
     for( int i = 0; i < n; i++ )
     {
-        int to_proc  = TLBackToComp.vi_wr[3 * i + 2];
-        int globalId = TLBackToComp.vi_wr[3 * i + 1];
-        uniqueIDs[to_proc].insert( globalId );
+        int to_proc                   = TLBackToComp.vi_wr[4 * i + 2];
+        int globalId                  = TLBackToComp.vi_wr[4 * i + 1];
+        uniqueIDs[to_proc][globalId] = (char)TLBackToComp.vi_wr[4 * i + 3];
     }
+    accepted_ids_map.clear();
 
     // Vector to store element
     // with respective present index
@@ -1224,18 +1235,20 @@ void ParCommGraph::settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::v
     // count now how many times some value appears in ordered (so in valuesComp)
     for( auto it = uniqueIDs.begin(); it != uniqueIDs.end(); ++it )
     {
-        int procId                  = it->first;
-        std::set< int >& nums       = it->second;
-        std::vector< int >& indx    = map_ptr[procId];
-        std::vector< int >& indices = map_index[procId];
+        int procId                     = it->first;
+        std::map< int, char >& nums    = it->second;
+        std::vector< int >& indx       = map_ptr[procId];
+        std::vector< int >& indices    = map_index[procId];
+        std::vector< char >& accepted  = accepted_ids_map[procId];
         indx.resize( nums.size() + 1 );
         int indexInVp = 0;
         int indexVal  = 0;
         indx[0]       = 0;  // start from 0
         for( auto sst = nums.begin(); sst != nums.end(); ++sst, ++indexVal )
         {
-            int val = *sst;
+            int val = sst->first;
             involved_IDs_map[procId].push_back( val );
+            accepted.push_back( sst->second );
             indx[indexVal + 1] = indx[indexVal];
             while( ( indexInVp < (int)valuesComp.size() ) && ( vp[indexInVp].first <= val ) )  // should be equal !
             {
@@ -1245,6 +1258,17 @@ void ParCommGraph::settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::v
                     indices.push_back( vp[indexInVp].second );
                 }
                 indexInVp++;
+            }
+            // the value sent for this id is the one at the first position: make it the copy of the element
+            // with the largest GLOBAL_ID (positions hold the same id in different elements; see
+            // iMOAB_ComputeCommGraph), so that it does not depend on the order of the local elements
+            if( !positionGids.empty() )
+            {
+                const int first = indx[indexVal];
+                int best        = first;
+                for( int k = first + 1; k < indx[indexVal + 1]; k++ )
+                    if( positionGids[indices[k]] > positionGids[indices[best]] ) best = k;
+                std::swap( indices[first], indices[best] );
             }
         }
     }

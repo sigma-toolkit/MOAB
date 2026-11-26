@@ -256,7 +256,13 @@ class ParCommGraph
     // strideComp is np x np, or 1, in our cases
     // will fill up ordered lists for corresponding IDs on the other component
     // will form back and forth information, from ordered list of IDs, to valuesComp
-    void settle_comm_by_ids( int comp, TupleList& TLBackToComp, std::vector< int >& valuesComp );
+    // tuples (this task, id, other task, 1 if values of id from the other task are used); positionGids, if
+    // not empty: GLOBAL_ID of the element at each position of valuesComp (a spectral element DoF), the copy
+    // of the element with the largest one is sent
+    void settle_comm_by_ids( int comp,
+                             TupleList& TLBackToComp,
+                             std::vector< int >& valuesComp,
+                             const std::vector< int >& positionGids );
 
     // new partition calculation
     ErrorCode compute_partition( ParallelComm* pco,
@@ -365,6 +371,10 @@ class ParCommGraph
     // iMOAB_CoverageGraph
     TypeGraph graph_type;  // this should be false , set to true in settle send graph, to use send_IDs_map
     std::map< int, std::vector< int > > involved_IDs_map;  // replace send and recv IDs_mapp with involved_IDs_map
+    // DOF_BASED: for each other task, aligned with involved_IDs_map: 1 if the values received from it for that
+    // id are used. A spectral element DoF is held by several tasks of the sender; only the one holding the
+    // element with the largest GLOBAL_ID is used, so the value does not depend on the partition
+    std::map< int, std::vector< char > > accepted_ids_map;
     // used only for third method: DOF_BASED
     std::map< int, std::vector< int > >
         map_index;  // from index in involved[] to index in values[] of tag, for each corr task

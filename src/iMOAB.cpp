@@ -4011,9 +4011,11 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
     // Initialize TupleLists for rendezvous algorithm
     // Each tuple contains: (target_process, entity_id) pairs for hash-based distribution
     TupleList TLcomp1;
-    TLcomp1.initialize( 2, 0, 0, 0, 0 );  // 2 integers: target_proc, entity_id
+    // 3 integers: target_proc, entity_id, largest GLOBAL_ID of the local elements that hold the id (a spectral
+    // element DoF, type 1, is held by every element around its node; for types 2 and 3, the id itself)
+    TLcomp1.initialize( 3, 0, 0, 0, 0 );
     TupleList TLcomp2;
-    TLcomp2.initialize( 2, 0, 0, 0, 0 );  // 2 integers: target_proc, entity_id
+    TLcomp2.initialize( 3, 0, 0, 0, 0 );  // as TLcomp1
 
     // Enable write access for building the tuple lists
     TLcomp1.enableWriteAccess();
@@ -4032,7 +4034,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
     Tag gidTag = context.MBI->globalId_tag();  // Standard GLOBAL_ID tag
 
     // Collect entity IDs from component 1 for rendezvous algorithm
-    std::vector< int > valuesComp1;
+    std::vector< int > valuesComp1, positionGids1;
     if( *pid1 >= 0 )
     {
         appData& data1     = context.appDatas[*pid1];
@@ -4074,15 +4076,33 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
 
         // Build tuple list for component 1: (target_process, entity_id) pairs
         // Use hash-based distribution: entity_id % numProcs determines target process
-        std::set< int > uniq( valuesComp1.begin(), valuesComp1.end() );  // Remove duplicates
-        TLcomp1.resize( uniq.size() );
-        for( std::set< int >::iterator sit = uniq.begin(); sit != uniq.end(); sit++ )
+        // GLOBAL_ID of the element that holds each value (for types 2 and 3, the value is that id)
+        positionGids1 = valuesComp1;
+        if( *type1 == 1 && !ents_of_interest.empty() )
         {
-            int marker               = *sit;               // Entity ID
+            std::vector< int > elemGids( ents_of_interest.size() );
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, elemGids.data() ) );
+            for( size_t i = 0; i < valuesComp1.size(); i++ )
+                positionGids1[i] = elemGids[i / lenTagType1];
+        }
+        std::map< int, int > uniq;  // id -> largest GLOBAL_ID of a local element holding it
+        for( size_t i = 0; i < valuesComp1.size(); i++ )
+        {
+            std::map< int, int >::iterator uit = uniq.find( valuesComp1[i] );
+            if( uit == uniq.end() )
+                uniq[valuesComp1[i]] = positionGids1[i];
+            else
+                uit->second = std::max( uit->second, positionGids1[i] );
+        }
+        TLcomp1.resize( uniq.size() );
+        for( std::map< int, int >::iterator sit = uniq.begin(); sit != uniq.end(); sit++ )
+        {
+            int marker               = sit->first;         // Entity ID
             int to_proc              = marker % numProcs;  // Hash-based target process
             int n                    = TLcomp1.get_n();
-            TLcomp1.vi_wr[2 * n]     = to_proc;  // Target process
-            TLcomp1.vi_wr[2 * n + 1] = marker;   // Entity ID
+            TLcomp1.vi_wr[3 * n]     = to_proc;      // Target process
+            TLcomp1.vi_wr[3 * n + 1] = marker;       // Entity ID
+            TLcomp1.vi_wr[3 * n + 2] = sit->second;  // largest GLOBAL_ID of a local element holding it
             TLcomp1.inc_n();
         }
     }
@@ -4109,7 +4129,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
     TLcomp2.enableWriteAccess();
 
     // Collect entity IDs from component 2 for rendezvous algorithm
-    std::vector< int > valuesComp2;
+    std::vector< int > valuesComp2, positionGids2;
     if( *pid2 >= 0 )
     {
         appData& data2     = context.appDatas[*pid2];
@@ -4151,15 +4171,33 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         }
         // Build tuple list for component 2: (target_process, entity_id) pairs
         // Use hash-based distribution: entity_id % numProcs determines target process
-        std::set< int > uniq( valuesComp2.begin(), valuesComp2.end() );  // Remove duplicates
-        TLcomp2.resize( uniq.size() );
-        for( std::set< int >::iterator sit = uniq.begin(); sit != uniq.end(); sit++ )
+        // GLOBAL_ID of the element that holds each value (for types 2 and 3, the value is that id)
+        positionGids2 = valuesComp2;
+        if( *type2 == 1 && !ents_of_interest.empty() )
         {
-            int marker               = *sit;               // Entity ID
+            std::vector< int > elemGids( ents_of_interest.size() );
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, elemGids.data() ) );
+            for( size_t i = 0; i < valuesComp2.size(); i++ )
+                positionGids2[i] = elemGids[i / lenTagType1];
+        }
+        std::map< int, int > uniq;  // id -> largest GLOBAL_ID of a local element holding it
+        for( size_t i = 0; i < valuesComp2.size(); i++ )
+        {
+            std::map< int, int >::iterator uit = uniq.find( valuesComp2[i] );
+            if( uit == uniq.end() )
+                uniq[valuesComp2[i]] = positionGids2[i];
+            else
+                uit->second = std::max( uit->second, positionGids2[i] );
+        }
+        TLcomp2.resize( uniq.size() );
+        for( std::map< int, int >::iterator sit = uniq.begin(); sit != uniq.end(); sit++ )
+        {
+            int marker               = sit->first;         // Entity ID
             int to_proc              = marker % numProcs;  // Hash-based target process
             int n                    = TLcomp2.get_n();
-            TLcomp2.vi_wr[2 * n]     = to_proc;  // Target process
-            TLcomp2.vi_wr[2 * n + 1] = marker;   // Entity ID
+            TLcomp2.vi_wr[3 * n]     = to_proc;      // Target process
+            TLcomp2.vi_wr[3 * n + 1] = marker;       // Entity ID
+            TLcomp2.vi_wr[3 * n + 2] = sit->second;  // largest GLOBAL_ID of a local element holding it
             TLcomp2.inc_n();
         }
     }
@@ -4187,11 +4225,12 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
     // Tuple lists for sending communication info back to components
     // Format: (target_process, entity_id, source_process_from_other_component)
     TupleList TLBackToComp1;
-    TLBackToComp1.initialize( 3, 0, 0, 0, 0 );  // 3 integers: target_proc, entity_id, source_proc_from_comp2
+    // 4 integers: target_proc, entity_id, source_proc_from_comp2, 1 if the values from that process are used
+    TLBackToComp1.initialize( 4, 0, 0, 0, 0 );
     TLBackToComp1.enableWriteAccess();
 
     TupleList TLBackToComp2;
-    TLBackToComp2.initialize( 3, 0, 0, 0, 0 );  // 3 integers: target_proc, entity_id, source_proc_from_comp1
+    TLBackToComp2.initialize( 4, 0, 0, 0, 0 );  // as TLBackToComp1, with source_proc_from_comp1
     TLBackToComp2.enableWriteAccess();
 
     // Get sizes of both tuple lists for synchronized iteration
@@ -4206,8 +4245,8 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         while( indexInTLComp1 < n1 && indexInTLComp2 < n2 )  // Continue until either list is exhausted
         {
             // Get current entity IDs from both components
-            int currentValue1 = TLcomp1.vi_rd[2 * indexInTLComp1 + 1];  // Entity ID from comp1
-            int currentValue2 = TLcomp2.vi_rd[2 * indexInTLComp2 + 1];  // Entity ID from comp2
+            int currentValue1 = TLcomp1.vi_rd[3 * indexInTLComp1 + 1];  // Entity ID from comp1
+            int currentValue2 = TLcomp2.vi_rd[3 * indexInTLComp2 + 1];  // Entity ID from comp2
 
             if( currentValue1 < currentValue2 )
             {
@@ -4226,10 +4265,31 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
             // Found matching entity ID! Count consecutive entries with same ID in both lists
             int size1 = 1;
             int size2 = 1;
-            while( indexInTLComp1 + size1 < n1 && currentValue1 == TLcomp1.vi_rd[2 * ( indexInTLComp1 + size1 ) + 1] )
+            while( indexInTLComp1 + size1 < n1 && currentValue1 == TLcomp1.vi_rd[3 * ( indexInTLComp1 + size1 ) + 1] )
                 size1++;  // Count consecutive entries with same entity ID in comp1
-            while( indexInTLComp2 + size2 < n2 && currentValue2 == TLcomp2.vi_rd[2 * ( indexInTLComp2 + size2 ) + 1] )
+            while( indexInTLComp2 + size2 < n2 && currentValue2 == TLcomp2.vi_rd[3 * ( indexInTLComp2 + size2 ) + 1] )
                 size2++;  // Count consecutive entries with same entity ID in comp2
+
+            // A spectral element DoF (type 1) is held by every element around its node, and their copies of
+            // the value can differ in the last bits. The value a task receives must not depend on how the
+            // elements are distributed: it is the copy of the element with the largest GLOBAL_ID (the copy
+            // the projection uses when all the elements are on one task, the coverage being ordered by
+            // GLOBAL_ID). So the sender task that holds that element (lowest task on a tie, same element,
+            // same copy) is the one whose value is accepted. For types 2 and 3 each id is one entity and all
+            // its copies are equal: every value is accepted, as before.
+            int best1 = 0, best2 = 0;
+            for( int i1 = 1; i1 < size1; i1++ )
+            {
+                const int* c = &TLcomp1.vi_rd[3 * ( indexInTLComp1 + i1 )];
+                const int* b = &TLcomp1.vi_rd[3 * ( indexInTLComp1 + best1 )];
+                if( c[2] > b[2] || ( c[2] == b[2] && c[0] < b[0] ) ) best1 = i1;
+            }
+            for( int i2 = 1; i2 < size2; i2++ )
+            {
+                const int* c = &TLcomp2.vi_rd[3 * ( indexInTLComp2 + i2 )];
+                const int* b = &TLcomp2.vi_rd[3 * ( indexInTLComp2 + best2 )];
+                if( c[2] > b[2] || ( c[2] == b[2] && c[0] < b[0] ) ) best2 = i2;
+            }
 
             // Create communication pairs for all combinations of processes that share this entity ID
             for( int i1 = 0; i1 < size1; i1++ )
@@ -4239,20 +4299,23 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
                     // Send communication info back to component 1 processes
                     int n = TLBackToComp1.get_n();
                     TLBackToComp1.reserve();
-                    TLBackToComp1.vi_wr[3 * n] =
-                        TLcomp1.vi_rd[2 * ( indexInTLComp1 + i1 )];  // Target process from comp1
-                    TLBackToComp1.vi_wr[3 * n + 1] = currentValue1;  // Shared entity ID
-                    TLBackToComp1.vi_wr[3 * n + 2] =
-                        TLcomp2.vi_rd[2 * ( indexInTLComp2 + i2 )];  // Source process from comp2
+                    TLBackToComp1.vi_wr[4 * n] =
+                        TLcomp1.vi_rd[3 * ( indexInTLComp1 + i1 )];  // Target process from comp1
+                    TLBackToComp1.vi_wr[4 * n + 1] = currentValue1;  // Shared entity ID
+                    TLBackToComp1.vi_wr[4 * n + 2] =
+                        TLcomp2.vi_rd[3 * ( indexInTLComp2 + i2 )];  // Source process from comp2
+                    // values of this id received from that comp2 process are used
+                    TLBackToComp1.vi_wr[4 * n + 3] = ( *type2 != 1 || i2 == best2 ) ? 1 : 0;
 
                     // Send communication info back to component 2 processes
                     n = TLBackToComp2.get_n();
                     TLBackToComp2.reserve();
-                    TLBackToComp2.vi_wr[3 * n] =
-                        TLcomp2.vi_rd[2 * ( indexInTLComp2 + i2 )];  // Target process from comp2
-                    TLBackToComp2.vi_wr[3 * n + 1] = currentValue1;  // Shared entity ID
-                    TLBackToComp2.vi_wr[3 * n + 2] =
-                        TLcomp1.vi_rd[2 * ( indexInTLComp1 + i1 )];  // Source process from comp1
+                    TLBackToComp2.vi_wr[4 * n] =
+                        TLcomp2.vi_rd[3 * ( indexInTLComp2 + i2 )];  // Target process from comp2
+                    TLBackToComp2.vi_wr[4 * n + 1] = currentValue1;  // Shared entity ID
+                    TLBackToComp2.vi_wr[4 * n + 2] =
+                        TLcomp1.vi_rd[3 * ( indexInTLComp1 + i1 )];  // Source process from comp1
+                    TLBackToComp2.vi_wr[4 * n + 3] = ( *type1 != 1 || i1 == best1 ) ? 1 : 0;
                 }
             }
 
@@ -4283,7 +4346,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
 
         // Set up communication graph for component 1 based on discovered communication patterns
         // This establishes which processes component 1 needs to communicate with
-        cgraph->settle_comm_by_ids( *comp1, TLBackToComp1, valuesComp1 );
+        cgraph->settle_comm_by_ids( *comp1, TLBackToComp1, valuesComp1, positionGids1 );
     }
     // Process communication information on component 2 processes
     if( *pid2 >= 0 )
@@ -4303,7 +4366,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
 
         // Set up reverse communication graph for component 2 based on discovered communication patterns
         // This establishes which processes component 2 needs to communicate with
-        cgraph_rev->settle_comm_by_ids( *comp2, TLBackToComp2, valuesComp2 );
+        cgraph_rev->settle_comm_by_ids( *comp2, TLBackToComp2, valuesComp2, positionGids2 );
     }
 
     // Communication graph computation complete - both components now know their communication partners
