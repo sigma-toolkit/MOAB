@@ -49,6 +49,11 @@ class ReadUtilIface;
 
 struct ReadBlockData
 {
+    ReadBlockData()
+        : blockId( 0 ), startExoId( 0 ), startMBId( 0 ), numElements( 0 ), reading_in( false ),
+          elemType( EXOII_MAX_ELEM_TYPE )
+    {
+    }
     int blockId;
     int startExoId;
     EntityHandle startMBId;
