@@ -251,6 +251,27 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                     ${EXECUTABLE_OUTPUT_PATH}/par_comm_graph_test ${MPIEXEC_POSTFLAGS} )
   set_tests_properties( par_comm_graph_test PROPERTIES PROCESSORS 4 TIMEOUT 120 )
 
+  # Parallel reads of MPAS and GCRM files, with a gather set on one rank; as in autotools, GCRM needs NetCDF
+  set( NC_PAR_TESTS )
+  if( MOAB_HAVE_NETCDF OR MOAB_HAVE_PNETCDF )
+    list( APPEND NC_PAR_TESTS mpastrvpart )
+  endif()
+  if( MOAB_HAVE_NETCDF )
+    list( APPEND NC_PAR_TESTS gcrm_par )
+  endif()
+  foreach( base ${NC_PAR_TESTS} )
+    set_source_files_properties( parallel/${base}.cpp
+      COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+    add_executable( ${base} parallel/${base}.cpp )
+    target_link_libraries( ${base} MOAB )
+    foreach( np 2 4 )
+      add_test( NAME ${base}_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/${base} ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( ${base}_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 )
+    endforeach()
+  endforeach()
+
   set_source_files_properties( parallel/pcomm_serial.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( pcomm_serial parallel/pcomm_serial.cpp )
