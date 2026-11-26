@@ -96,7 +96,7 @@ jobs:
     - run:
         name: CMake tests (including the mbtempest regression matrix)
         no_output_timeout: 60m
-        command: ctest --output-on-failure
+        command: circleci testsuite run "cmake tests"
     - run:
         name: Collect test diagnostics
         when: always
