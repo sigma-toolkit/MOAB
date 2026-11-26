@@ -90,7 +90,9 @@ int IntxUtils::borderPointsOfXinY2( double* X, int nX, double* Y, int nY, double
             const double* C = Y + 2 * j1;  // no copy of data
 
             double area2 = ( B[0] - A[0] ) * ( C[1] - A[1] ) - ( C[0] - A[0] ) * ( B[1] - A[1] );
-            if( area2 < -epsilon_area )
+            // looser tolerance for the interior test: corners very close to a side of Y are
+            // considered interior; otherwise some corners are missed in the intersection
+            if( area2 < -epsilon_area * 200 )
             {
                 inside = 0;
                 break;

@@ -301,7 +301,7 @@ int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigne
                                                       DataArray2D< double >& dVertexLat,
                                                       std::vector< int >& masks,
                                                       unsigned& N,  // will have the local, after
-                                                      int nv,
+                                                      int& nv,
                                                       int& maxdof )
 {
     // first decide maxdof, for partitioning
@@ -309,8 +309,14 @@ int moab::TempestOnlineMap::rearrange_arrays_by_dofs( const std::vector< unsigne
     for( unsigned i = 0; i < N; i++ )
         if( gdofmap[i] > localmax ) localmax = gdofmap[i];
 
+    // we also need the maximum of nv; if nv is 0 (no cells on a task), it would lead to
+    // problems in gs_transfer, because the size of the tuple depends on nv
+    int localMax[2]  = { (int)localmax, nv };
+    int globalMax[2] = { 0, 0 };
     // decide partitioning based on maxdof/size
-    MPI_Allreduce( &localmax, &maxdof, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+    MPI_Allreduce( localMax, globalMax, 2, MPI_INT, MPI_MAX, m_pcomm->comm() );
+    maxdof = globalMax[0];
+    nv     = globalMax[1];
     // maxdof is 0 based, so actual number is +1
     // maxdof
     int size_per_task = ( maxdof + 1 ) / size;  // based on this, processor to process dof x is x/size_per_task
@@ -995,7 +1001,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             const int localColInd = e.first - rank * nAbase;  // < local nA
             auto itMap = areaAtRow.find( rRowInd );
             if( itMap != areaAtRow.end() )
+            {
+                assert( localColInd < (int)vecSourceFaceArea.GetRows() );
                 dFracA[localColInd] += tlValCol.vr_wr[i] / vecSourceFaceArea[localColInd] * itMap->second;
+            }
         }
     }
 
