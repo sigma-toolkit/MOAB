@@ -2392,69 +2392,49 @@ moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEn
     return moab::MB_SUCCESS;
 }
 
+moab::TempestOnlineMap::ApplyEntities moab::TempestOnlineMap::GetApplyEntities(
+    moab::Remapper::IntersectionContext ctx ) const
+{
+    // Same rule for both sides and for the per-field and batched applies, so both read and write
+    // the same entities in the same order: vertices for a point cloud, else ordered cells with
+    // np*np values each.
+    const bool source         = ( ctx == moab::Remapper::CoveringMesh );
+    const bool pointCloud     = source ? m_remapper->point_cloud_source : m_remapper->point_cloud_target;
+    const moab::TempestRemapper* remapper = m_remapper;
+    ApplyEntities e;
+    if( pointCloud )
+    {
+        e.vertices  = &remapper->GetMeshVertices( ctx );
+        e.nEntities = e.vertices->size();
+        e.nValues   = e.nEntities;
+    }
+    else
+    {
+        const int np = source ? m_nDofsPEl_Src : m_nDofsPEl_Dest;
+        e.cells      = &remapper->GetMeshEntitiesOrdered( ctx );
+        e.nEntities  = e.cells->size();
+        e.nValues    = e.nEntities * static_cast< size_t >( np ) * static_cast< size_t >( np );
+    }
+    return e;
+}
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       moab::Tag tgtSolutionTag,
                                                       bool transpose,
                                                       CAASType caasType,
                                                       double default_projection )
 {
-    std::vector< double > solSTagVals;
-    std::vector< double > solTTagVals;
+    // Views of the remapper's own entity lists, nothing copied. No early return when this rank
+    // has no targets: the CAAS iterations below are collective.
+    const ApplyEntities sents = GetApplyEntities( moab::Remapper::CoveringMesh );
+    const ApplyEntities tents = GetApplyEntities( moab::Remapper::TargetMesh );
+    std::vector< double > solSTagVals( sents.nValues, default_projection );
+    std::vector< double > solTTagVals( tents.nValues, default_projection );
 
-    std::vector< moab::EntityHandle > sents, tents;
-    if( m_remapper->point_cloud_source || m_remapper->point_cloud_target )
-    {
-        if( m_remapper->point_cloud_source )
-        {
-            moab::Range& covSrcEnts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
-            solSTagVals.resize( covSrcEnts.size(), default_projection );
-            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
-        }
-        else
-        {
-            const std::vector< moab::EntityHandle >& covSrcEnts =
-                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
-            solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
-                                default_projection );
-            sents = covSrcEnts;
-        }
-        if( m_remapper->point_cloud_target )
-        {
-            moab::Range& tgtEnts = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
-            solTTagVals.resize( tgtEnts.size(), default_projection );
-            tents.assign( tgtEnts.begin(), tgtEnts.end() );
-        }
-        else
-        {
-            const std::vector< moab::EntityHandle >& tgtEnts =
-                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
-            solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
-                                    this->GetDestinationNDofsPerElement(),
-                                default_projection );
-            tents = tgtEnts;
-        }
-    }
-    else
-    {
-        const std::vector< moab::EntityHandle >& covSrcEnts =
-            m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
-        const std::vector< moab::EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
-        solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
-                            default_projection );
-        solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
-                                this->GetDestinationNDofsPerElement(),
-                            default_projection );
-
-        sents = covSrcEnts;
-        tents = tgtEnts;
-    }
-
-    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeights" ) );
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.nEntities, tents.nEntities, "ApplyWeights" ) );
 
     // The tag data is np*np*n_el_src
-    if( sents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
-                        "Getting local tag data failed" );
+    MB_CHK_SET_ERR( sents.get( m_interface, srcSolutionTag, solSTagVals.data() ), "Getting local tag data failed" );
 
     // Compute the application of weights on the suorce solution data and store it in the
     // destination solution vector data Optionally, can also perform the transpose application of
@@ -2463,9 +2443,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                     "Applying remap operator onto source vector data failed" );
 
     // The tag data is np*np*n_el_dest
-    if( tents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                        "Setting target tag data failed" );
+    MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTag, solTTagVals.data() ), "Setting target tag data failed" );
 
     if( caasType != CAAS_NONE )
     {
@@ -2498,10 +2476,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
             mismatch = dMassDiffPostGlobal;
 
             // The tag data is np*np*n_el_dest
-            if( tents.size() )
-                MB_CHK_SET_ERR(
-                    m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                    "Setting local tag data failed" );
+            MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTag, solTTagVals.data() ),
+                            "Setting local tag data failed" );
         }
     }
 

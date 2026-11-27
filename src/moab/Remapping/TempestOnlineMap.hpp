@@ -596,8 +596,9 @@ class TempestOnlineMap : public OfflineMap
     ///	<summary>
     ///		Apply the weight matrix onto N source tags at once (sparse matrix times dense block)
     ///     and write N target tags. Each field's result is bit-for-bit identical to a call of
-    ///     ApplyWeights(srcTag, tgtTag) because the per-row accumulation order (ascending column,
-    ///     multiply then add) is unchanged. Forward application only (no transpose), no CAAS.
+    ///     ApplyWeights(srcTag, tgtTag) because both read the same forward-apply plan (every row
+    ///     in ascending global column id) with the same per-row accumulation. Forward application
+    ///     only (no transpose), no CAAS.
     ///	</summary>
     moab::ErrorCode ApplyWeights( const std::vector< moab::Tag >& srcSolutionTags,
                                   const std::vector< moab::Tag >& tgtSolutionTags,
@@ -729,14 +730,14 @@ class TempestOnlineMap : public OfflineMap
     WeightMatrix m_weightMatrix;
     WeightRowVector m_rowVector;
     WeightColVector m_colVector;
-    // Batched (sparse times dense) application. The kernel reads either the weight matrix itself
-    // or, when the natural row order gathers X incoherently, a copy of it in the remapper's shared
-    // dof reordering (rows permuted, columns relabelled, every row's stored order unchanged).
+    // Batched (sparse times dense) application. The kernel reads either the forward-apply plan
+    // (m_applyRowPtr/Col/Val) itself or, when the natural row order gathers X incoherently, a copy
+    // of it in the remapper's shared dof reordering (rows permuted, columns relabelled, every
+    // row's entry order unchanged).
     struct ReorderedWeights
     {
-        const void* key = nullptr;  // valuePtr() of the matrix this view was built for
-        long nnz        = -1;
-        bool permuted   = false;
+        unsigned long planGen = 0;  // m_applyPlanGen of the plan this view was built from
+        bool permuted         = false;
         std::vector< WeightMatrix::StorageIndex > outer, inner;
         std::vector< double > vals;
         std::vector< int > colmap, rowmap;  // local entity -> relabelled column / permuted row
@@ -814,7 +815,8 @@ class TempestOnlineMap : public OfflineMap
      * lazily from m_weightMatrix on the first apply after the matrix was (re)filled. */
     std::vector< int > m_applyRowPtr, m_applyCol;
     std::vector< double > m_applyVal;
-    bool m_applyPlanStale = true;
+    bool m_applyPlanStale        = true;
+    unsigned long m_applyPlanGen = 0;  // bumped by every BuildApplyPlan; keys derived views
     void InvalidateApplyPlan()
     {
         m_applyPlanStale = true;
@@ -857,6 +859,33 @@ class TempestOnlineMap : public OfflineMap
     ///     with the local weight matrix, and MB_SUCCESS when there is genuinely nothing to do.
     /// </summary>
     moab::ErrorCode CheckEmptyApplyContext( size_t nCovSrcEnts, size_t nTgtEnts, const char* caller );
+
+    /* The entities a forward apply reads (covering source) or writes (target), in the order the
+     * dof maps (col_dtoc_dofmap / row_dtoc_dofmap) index: the remapper's ordered cell list, which
+     * includes coverage cells appended out of handle order, or its vertex Range for a point cloud
+     * (Range order is the order the point-cloud dof maps were built in). A non-owning view:
+     * nothing is copied, so it is valid only while the remapper's lists are unchanged. */
+    struct ApplyEntities
+    {
+        const std::vector< moab::EntityHandle >* cells = nullptr;
+        const moab::Range* vertices                    = nullptr;
+        size_t nEntities                               = 0;
+        size_t nValues                                 = 0;  // per field: entities x dofs per entity
+
+        moab::ErrorCode get( moab::Interface* mb, moab::Tag tag, double* values ) const
+        {
+            if( !nEntities ) return moab::MB_SUCCESS;
+            return vertices ? mb->tag_get_data( tag, *vertices, values )
+                            : mb->tag_get_data( tag, cells->data(), nEntities, values );
+        }
+        moab::ErrorCode set( moab::Interface* mb, moab::Tag tag, const double* values ) const
+        {
+            if( !nEntities ) return moab::MB_SUCCESS;
+            return vertices ? mb->tag_set_data( tag, *vertices, values )
+                            : mb->tag_set_data( tag, cells->data(), nEntities, values );
+        }
+    };
+    ApplyEntities GetApplyEntities( moab::Remapper::IntersectionContext ctx ) const;
 
     /// Limits the empty-partition notice to one line per rank per map instance.
     bool m_warnedEmptyApply = false;

@@ -25,6 +25,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -185,10 +186,11 @@ inline void deterministicSparseMatVecMulClean( const typename moab::TempestOnlin
 //     reads one contiguous line per column whatever the total field count; Xb points at the pass's
 //     first field inside its fill block and xstride is that block's nb
 //   Y is row-interleaved (rows x NB): Y[row*NB + j] -> the NB results of a row are one contiguous line
-// For every field the operations on a row are exactly those of deterministicSparseMatVecMulClean:
-// acc starts at 0.0, then for each nonzero in stored (ascending original column) order p = a * x
-// (one statement) and acc += p (a second statement). Blocking only picks which independent
-// accumulator receives the add; it never reorders a field's sequence.
+// For every field the operations on a row are exactly those of deterministicSparseMatVecMulSorted
+// (the per-field forward apply): acc starts at 0.0, then for each entry in plan order (ascending
+// global column id, see BuildApplyPlan) acc += a * x, written as that same single expression so
+// the compiler makes the same FMA-contraction choice in both kernels. Blocking only picks which
+// independent accumulator receives the add; it never reorders a field's sequence.
 template < int NB >
 static inline void spmmRowsBlock( const SpmvIndex* outer,
                                   const SpmvIndex* inner,
@@ -213,10 +215,7 @@ static inline void spmmRowsBlock( const SpmvIndex* outer,
             const double a   = vals[k];
             const double* xk = Xb + static_cast< size_t >( inner[k] ) * xstride;
             for( int j = 0; j < NB; ++j )
-            {
-                const double p = a * xk[j];
-                acc[j] += p;
-            }
+                acc[j] += a * xk[j];
         }
         double* yr = Y + static_cast< size_t >( row ) * NB;
         for( int j = 0; j < NB; ++j )
@@ -225,8 +224,9 @@ static inline void spmmRowsBlock( const SpmvIndex* outer,
 }
 
 // One pass of NB fields: kernel, then scatter each row's NB results to the NB target tags.
-// Unmapped target entities (row < 0) receive default_projection.
-template < int NB >
+// Unmapped target entities (row < 0) receive default_projection. Targets is
+// TempestOnlineMap::ApplyEntities (deduced, as that type is private to the class).
+template < int NB, class Targets >
 static moab::ErrorCode spmmApplyBlock( moab::Interface* mb,
                                        const SpmvIndex* outer,
                                        const SpmvIndex* inner,
@@ -239,13 +239,13 @@ static moab::ErrorCode spmmApplyBlock( moab::Interface* mb,
                                        const bool threaded,
                                        const bool threadedScatter,
                                        const int* rmap,
-                                       const size_t ntgt,
-                                       const moab::Range& tents,
+                                       const Targets& tents,
                                        const std::vector< moab::Tag >& tgtTags,
                                        const double default_projection,
                                        double* scratch )
 {
     spmmRowsBlock< NB >( outer, inner, vals, Xb, xstride, Y, nrows, threaded );
+    const size_t ntgt = tents.nValues;
     (void)threadedScatter;
 #ifdef _OPENMP
 #pragma omp parallel for schedule( static ) if( threadedScatter )
@@ -264,10 +264,7 @@ static moab::ErrorCode spmmApplyBlock( moab::Interface* mb,
             scratch[j * ntgt + i] = yr[j];
     }
     for( int j = 0; j < NB; ++j )
-    {
-        MB_CHK_SET_ERR( mb->tag_set_data( tgtTags[f0 + j], tents, scratch + j * ntgt ),
-                        "Setting target tag data failed" );
-    }
+        MB_CHK_SET_ERR( tents.set( mb, tgtTags[f0 + j], scratch + j * ntgt ), "Setting target tag data failed" );
     return moab::MB_SUCCESS;
 }
 
@@ -333,28 +330,27 @@ void spmvComputeReordering( const SpmvIndex* outer,
 }
 }  // namespace
 
-// Builds, once per weight matrix, the view the batched application reads. With an incoherent
-// natural row order (or MOAB_SPMV_REORDER set), that view is a copy of the matrix in the
-// remapper's shared dof reordering, so every map between the same source and target applies
-// in one numbering. Each row's stored nonzero order is kept: the accumulation sequence of every
+// Builds, once per forward-apply plan, the view the batched application reads. The source is
+// the plan of the per-field apply (BuildApplyPlan: every row in ascending global column id). With
+// an incoherent natural row order (or MOAB_SPMV_REORDER set), that view is a copy of the plan in
+// the remapper's shared dof reordering, so every map between the same source and target applies
+// in one numbering. Each row's entry order is kept: the accumulation sequence of every
 // (row, field) is identical to the per-field kernel's, only the row and column labels move.
 moab::ErrorCode moab::TempestOnlineMap::PrepareBatchedApply()
 {
-    const long nnz      = static_cast< long >( m_weightMatrix.nonZeros() );
-    const void* key     = m_weightMatrix.valuePtr();
+    if( m_applyPlanStale ) this->BuildApplyPlan();
     ReorderedWeights& R = m_reordered;
-    if( R.key == key && R.nnz == nnz ) return moab::MB_SUCCESS;
-    R     = ReorderedWeights();
-    R.key = key;
-    R.nnz = nnz;
-    if( !m_weightMatrix.isCompressed() )
-        MB_SET_ERR( moab::MB_FAILURE, "Weight matrix must be compressed before it is applied" );
+    if( R.planGen == m_applyPlanGen ) return moab::MB_SUCCESS;
+    R         = ReorderedWeights();
+    R.planGen = m_applyPlanGen;
 
-    const int nrows        = m_weightMatrix.outerSize();
+    static_assert( sizeof( SpmvIndex ) == sizeof( int ), "apply plan indices are int" );
+    const long nnz         = static_cast< long >( m_applyVal.size() );
+    const int nrows        = static_cast< int >( m_applyRowPtr.size() ) - 1;
     const int ncols        = static_cast< int >( m_weightMatrix.cols() );
-    const SpmvIndex* outer = m_weightMatrix.outerIndexPtr();
-    const SpmvIndex* inner = m_weightMatrix.innerIndexPtr();
-    const double* vals     = m_weightMatrix.valuePtr();
+    const SpmvIndex* outer = m_applyRowPtr.data();
+    const SpmvIndex* inner = m_applyCol.data();
+    const double* vals     = m_applyVal.data();
 
     // A pass gathers one 64-byte line per column; below this footprint the gathers mostly hit in
     // cache whatever their order, and the reordered fill/scatter would only add random traffic.
@@ -478,7 +474,13 @@ inline void deterministicSparseMatVecMulSorted( const std::vector< int >& rowPtr
                                                 const typename moab::TempestOnlineMap::WeightColVector& x,
                                                 typename moab::TempestOnlineMap::WeightRowVector& result )
 {
-    const int nrows = (int)rowPtr.size() - 1;
+    // Rows are independent: threading over them keeps every row's summation order (BfB).
+    const int nrows     = (int)rowPtr.size() - 1;
+    const bool threaded = spmvUseThreads( static_cast< long >( val.size() ) );
+    (void)threaded;
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( threaded )
+#endif
     for( int r = 0; r < nrows; ++r )
     {
         double sum = 0.0;
@@ -524,6 +526,7 @@ void moab::TempestOnlineMap::BuildApplyPlan()
         m_applyRowPtr[r + 1] = (int)m_applyCol.size();
     }
     m_applyPlanStale = false;
+    ++m_applyPlanGen;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -672,29 +675,14 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( const std::vector< moab::T
     if( tgtSolutionTags.size() != srcSolutionTags.size() )
         MB_SET_ERR( moab::MB_FAILURE, "Source and target tag lists must have the same length" );
 
-    // Entity ranges and per-field value counts: same rules as ApplyWeights(Tag, Tag, ...)
-    moab::Range sents, tents;
-    size_t nsrc = 0, ntgt = 0;
-    if( m_remapper->point_cloud_source )
-    {
-        sents = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
-        nsrc  = sents.size();
-    }
-    else
-    {
-        sents = m_remapper->GetMeshEntities( moab::Remapper::CoveringMesh );
-        nsrc  = sents.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement();
-    }
-    if( m_remapper->point_cloud_target )
-    {
-        tents = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
-        ntgt  = tents.size();
-    }
-    else
-    {
-        tents = m_remapper->GetMeshEntities( moab::Remapper::TargetMesh );
-        ntgt  = tents.size() * this->GetDestinationNDofsPerElement() * this->GetDestinationNDofsPerElement();
-    }
+    // The same entities, in the same order, as ApplyWeights(Tag, Tag, ...) (views, nothing copied)
+    const ApplyEntities sents = GetApplyEntities( moab::Remapper::CoveringMesh );
+    const ApplyEntities tents = GetApplyEntities( moab::Remapper::TargetMesh );
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.nEntities, tents.nEntities, "ApplyWeights(batched)" ) );
+    // Nothing to write on this rank (and, per the check above, no local weights): skip the source
+    // reads and the gather. Safe to leave early: the batched apply has no collective steps.
+    if( !tents.nEntities ) return moab::MB_SUCCESS;
+    const size_t nsrc = sents.nValues, ntgt = tents.nValues;
 
     const size_t ncols = static_cast< size_t >( m_weightMatrix.cols() );
     const size_t nrows = static_cast< size_t >( m_weightMatrix.rows() );
@@ -704,10 +692,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( const std::vector< moab::T
     const bool permuted    = m_reordered.permuted;
     const int* cmap        = permuted ? m_reordered.colmap.data() : col_dtoc_dofmap.data();
     const int* rmap        = permuted ? m_reordered.rowmap.data() : row_dtoc_dofmap.data();
-    const SpmvIndex* outer = permuted ? m_reordered.outer.data() : m_weightMatrix.outerIndexPtr();
-    const SpmvIndex* inner = permuted ? m_reordered.inner.data() : m_weightMatrix.innerIndexPtr();
-    const double* vals     = permuted ? m_reordered.vals.data() : m_weightMatrix.valuePtr();
-    const bool threaded    = spmvUseThreads( static_cast< long >( m_weightMatrix.nonZeros() ) );
+    const SpmvIndex* outer = permuted ? m_reordered.outer.data() : m_applyRowPtr.data();
+    const SpmvIndex* inner = permuted ? m_reordered.inner.data() : m_applyCol.data();
+    const double* vals     = permuted ? m_reordered.vals.data() : m_applyVal.data();
+    const bool threaded    = spmvUseThreads( static_cast< long >( m_applyVal.size() ) );
     const bool threadedMaps = permuted && threaded;  // reordered fill and scatter are random access
 
     // Scratch blocks are members so repeated calls do not reallocate.
@@ -722,10 +710,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( const std::vector< moab::T
         const int nb = std::min( NB, nf - f0 );
         double* xb   = m_spmmX.data() + static_cast< size_t >( f0 ) * ncols;
         for( int j = 0; j < nb; ++j )
-        {
-            MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTags[f0 + j], sents, &m_spmmScratch[j * nsrc] ),
+            MB_CHK_SET_ERR( sents.get( m_interface, srcSolutionTags[f0 + j], &m_spmmScratch[j * nsrc] ),
                             "Getting local tag data failed" );
-        }
         (void)threadedMaps;
 #ifdef _OPENMP
 #pragma omp parallel for schedule( static ) if( threadedMaps )
@@ -750,32 +736,22 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( const std::vector< moab::T
         xstride      = std::min( NB, nf - fb );
         Xb           = m_spmmX.data() + static_cast< size_t >( fb ) * ncols + ( f0 - fb );
     };
-    const double* Xb = nullptr;
-    int xstride      = 0;
-    int f0           = 0;
-    for( ; f0 + 8 <= nf; f0 += 8 )
-    {
-        xblock( f0, Xb, xstride );
-        MB_CHK_ERR( spmmApplyBlock< 8 >( m_interface, outer, inner, vals, nr, Xb, xstride, Y, f0, threaded, threadedMaps,
-                                         rmap, ntgt, tents, tgtSolutionTags, default_projection, S ) );
-    }
-    for( ; f0 + 4 <= nf; f0 += 4 )
-    {
-        xblock( f0, Xb, xstride );
-        MB_CHK_ERR( spmmApplyBlock< 4 >( m_interface, outer, inner, vals, nr, Xb, xstride, Y, f0, threaded, threadedMaps,
-                                         rmap, ntgt, tents, tgtSolutionTags, default_projection, S ) );
-    }
-    for( ; f0 + 2 <= nf; f0 += 2 )
-    {
-        xblock( f0, Xb, xstride );
-        MB_CHK_ERR( spmmApplyBlock< 2 >( m_interface, outer, inner, vals, nr, Xb, xstride, Y, f0, threaded, threadedMaps,
-                                         rmap, ntgt, tents, tgtSolutionTags, default_projection, S ) );
-    }
-    for( ; f0 < nf; f0 += 1 )
-    {
-        xblock( f0, Xb, xstride );
-        MB_CHK_ERR( spmmApplyBlock< 1 >( m_interface, outer, inner, vals, nr, Xb, xstride, Y, f0, threaded, threadedMaps,
-                                         rmap, ntgt, tents, tgtSolutionTags, default_projection, S ) );
-    }
+    int f0      = 0;
+    auto blocks = [&]( auto width ) -> moab::ErrorCode {
+        constexpr int B = decltype( width )::value;
+        for( ; f0 + B <= nf; f0 += B )
+        {
+            const double* Xb = nullptr;
+            int xstride      = 0;
+            xblock( f0, Xb, xstride );
+            MB_CHK_ERR( spmmApplyBlock< B >( m_interface, outer, inner, vals, nr, Xb, xstride, Y, f0, threaded,
+                                             threadedMaps, rmap, tents, tgtSolutionTags, default_projection, S ) );
+        }
+        return moab::MB_SUCCESS;
+    };
+    MB_CHK_ERR( blocks( std::integral_constant< int, 8 >() ) );
+    MB_CHK_ERR( blocks( std::integral_constant< int, 4 >() ) );
+    MB_CHK_ERR( blocks( std::integral_constant< int, 2 >() ) );
+    MB_CHK_ERR( blocks( std::integral_constant< int, 1 >() ) );
     return moab::MB_SUCCESS;
 }
