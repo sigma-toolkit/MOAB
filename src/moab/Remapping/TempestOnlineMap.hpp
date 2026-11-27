@@ -872,20 +872,57 @@ class TempestOnlineMap : public OfflineMap
         size_t nEntities                               = 0;
         size_t nValues                                 = 0;  // per field: entities x dofs per entity
 
-        moab::ErrorCode get( moab::Interface* mb, moab::Tag tag, double* values ) const
+        // Fast path for cells: when the remapper's cell Range holds exactly the ordered cells, a tag
+        // is read and written through the Range (contiguous runs, no per-handle lookup) and
+        // gathered into / scattered from the ordered layout: cell i sits at rangePos[i] in the
+        // Range. Only values move, so the result is the same as the per-handle path.
+        const moab::Range* cellRange      = nullptr;
+        const std::vector< int >* rangePos = nullptr;
+        std::vector< double >* scratch    = nullptr;
+
+        // perEntity: values per entity in the tag; 0 means the apply layout (nValues / nEntities)
+        moab::ErrorCode get( moab::Interface* mb, moab::Tag tag, double* values, size_t perEntity = 0 ) const
         {
             if( !nEntities ) return moab::MB_SUCCESS;
-            return vertices ? mb->tag_get_data( tag, *vertices, values )
-                            : mb->tag_get_data( tag, cells->data(), nEntities, values );
+            if( vertices ) return mb->tag_get_data( tag, *vertices, values );
+            if( !rangePos ) return mb->tag_get_data( tag, cells->data(), nEntities, values );
+            const size_t len = perEntity ? perEntity : nValues / nEntities;  // values per cell
+            scratch->resize( nEntities * len );
+            moab::ErrorCode rval = mb->tag_get_data( tag, *cellRange, scratch->data() );
+            if( moab::MB_SUCCESS != rval ) return rval;
+            const double* src = scratch->data();
+            const int* pos    = rangePos->data();
+            for( size_t i = 0; i < nEntities; ++i )
+                for( size_t k = 0; k < len; ++k )
+                    values[i * len + k] = src[(size_t)pos[i] * len + k];
+            return moab::MB_SUCCESS;
         }
-        moab::ErrorCode set( moab::Interface* mb, moab::Tag tag, const double* values ) const
+        moab::ErrorCode set( moab::Interface* mb, moab::Tag tag, const double* values, size_t perEntity = 0 ) const
         {
             if( !nEntities ) return moab::MB_SUCCESS;
-            return vertices ? mb->tag_set_data( tag, *vertices, values )
-                            : mb->tag_set_data( tag, cells->data(), nEntities, values );
+            if( vertices ) return mb->tag_set_data( tag, *vertices, values );
+            if( !rangePos ) return mb->tag_set_data( tag, cells->data(), nEntities, values );
+            const size_t len = perEntity ? perEntity : nValues / nEntities;
+            scratch->resize( nEntities * len );
+            double* dst    = scratch->data();
+            const int* pos = rangePos->data();
+            for( size_t i = 0; i < nEntities; ++i )
+                for( size_t k = 0; k < len; ++k )
+                    dst[(size_t)pos[i] * len + k] = values[i * len + k];
+            return mb->tag_set_data( tag, *cellRange, dst );
         }
     };
     ApplyEntities GetApplyEntities( moab::Remapper::IntersectionContext ctx ) const;
+    // Per side (0 covering source, 1 target): position of each ordered cell in the remapper's cell
+    // Range, revalidated against both lists on every use (see GetApplyEntities)
+    struct RangeOrder
+    {
+        std::vector< moab::EntityHandle > rangeHandles;  // the Range, as a vector, when last built
+        std::vector< int > pos;                           // pos[i]: index of ordered cell i in the Range
+        bool usable = false;
+    };
+    mutable RangeOrder m_rangeOrder[2];
+    mutable std::vector< double > m_tagScratch[2];
 
     /// Limits the empty-partition notice to one line per rank per map instance.
     bool m_warnedEmptyApply = false;

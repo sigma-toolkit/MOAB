@@ -2415,6 +2415,49 @@ moab::TempestOnlineMap::ApplyEntities moab::TempestOnlineMap::GetApplyEntities(
         e.cells      = &remapper->GetMeshEntitiesOrdered( ctx );
         e.nEntities  = e.cells->size();
         e.nValues    = e.nEntities * static_cast< size_t >( np ) * static_cast< size_t >( np );
+
+        // Tag I/O through the cell Range when it holds exactly the ordered cells: a Range access
+        // copies contiguous runs, a handle array looks every handle up. The positions are checked
+        // against both lists on every call (O(n), no lookups) and rebuilt if either list changed;
+        // without a one-to-one match the per-handle path is used.
+        const std::vector< moab::EntityHandle >& cells = *e.cells;
+        const moab::Range& range                       = remapper->GetMeshEntities( ctx );
+        RangeOrder& ro                                 = m_rangeOrder[source ? 0 : 1];
+        const size_t n                                 = cells.size();
+        bool valid = ro.usable && ro.pos.size() == n && ro.rangeHandles.size() == n && range.size() == n;
+        if( valid )
+        {
+            size_t j = 0;
+            for( auto it = range.begin(); valid && it != range.end(); ++it, ++j )
+                valid = ( *it == ro.rangeHandles[j] );
+            for( size_t i = 0; valid && i < n; ++i )
+                valid = ( ro.rangeHandles[ro.pos[i]] == cells[i] );
+        }
+        if( !valid )
+        {
+            ro.rangeHandles.assign( range.begin(), range.end() );
+            ro.pos.assign( n, -1 );
+            ro.usable = ( ro.rangeHandles.size() == n );
+            std::vector< char > taken( n, 0 );
+            for( size_t i = 0; ro.usable && i < n; ++i )
+            {
+                auto it = std::lower_bound( ro.rangeHandles.begin(), ro.rangeHandles.end(), cells[i] );
+                const size_t k = it - ro.rangeHandles.begin();
+                if( it == ro.rangeHandles.end() || *it != cells[i] || taken[k] )
+                    ro.usable = false;
+                else
+                {
+                    taken[k]  = 1;
+                    ro.pos[i] = (int)k;
+                }
+            }
+        }
+        if( ro.usable && n > 0 )
+        {
+            e.cellRange = &range;
+            e.rangePos  = &ro.pos;
+            e.scratch   = &m_tagScratch[source ? 0 : 1];
+        }
     }
     return e;
 }
@@ -2490,57 +2533,13 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                                                                   TempestOnlineMap* loWeightMap,
                                                                   CAASType caasType )
 {
-    // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
-    std::vector< double > solSTagVals, solTTagVals;
-    std::vector< moab::EntityHandle > sents, tents;
+    // The same entities, in the same order, as ApplyWeights(Tag, Tag): views of the remapper's lists
+    // (no copies), with tag I/O through the cell Range where possible (see GetApplyEntities)
+    const ApplyEntities sents = GetApplyEntities( moab::Remapper::CoveringMesh );
+    const ApplyEntities tents = GetApplyEntities( moab::Remapper::TargetMesh );
+    std::vector< double > solSTagVals( sents.nValues, 0.0 ), solTTagVals( tents.nValues, 0.0 );
 
-    if( m_remapper->point_cloud_source || m_remapper->point_cloud_target )
-    {
-        if( m_remapper->point_cloud_source )
-        {
-            moab::Range& covSrcEnts = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
-            solSTagVals.resize( covSrcEnts.size(), 0.0 );
-            sents.assign( covSrcEnts.begin(), covSrcEnts.end() );
-        }
-        else
-        {
-            const std::vector< moab::EntityHandle >& covSrcEnts =
-                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
-            solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() *
-                                    this->GetSourceNDofsPerElement(),
-                                0.0 );
-            sents = covSrcEnts;
-        }
-        if( m_remapper->point_cloud_target )
-        {
-            moab::Range& tgtEnts = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
-            solTTagVals.resize( tgtEnts.size(), 0.0 );
-            tents.assign( tgtEnts.begin(), tgtEnts.end() );
-        }
-        else
-        {
-            const std::vector< moab::EntityHandle >& tgtEnts =
-                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
-            solTTagVals.resize( tgtEnts.size() * this->GetDestinationNDofsPerElement() *
-                                    this->GetDestinationNDofsPerElement(),
-                                0.0 );
-            tents = tgtEnts;
-        }
-    }
-    else
-    {
-        const std::vector< moab::EntityHandle >& covSrcEnts =
-                m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
-        const std::vector< moab::EntityHandle >& tgtEnts = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
-        solSTagVals.resize( covSrcEnts.size() * this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement(),
-                            0.0 );
-        solTTagVals.resize(
-            tgtEnts.size() * this->GetDestinationNDofsPerElement() * this->GetDestinationNDofsPerElement(), 0.0 );
-        sents = covSrcEnts;
-        tents = tgtEnts;
-    }
-
-    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeightsWithDualMap" ) );
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.nEntities, tents.nEntities, "ApplyWeightsWithDualMap" ) );
 
     // Opt-in sub-phase timing (MOAB_APPLY_TIMERS); each next() closes the running phase
     namespace at = moab::apply_timers;
@@ -2548,9 +2547,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     clock.next( at::CAAS_TAG_IO );
 
     // Read source tag data from coverage mesh
-    if( sents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
-                        "Getting source tag data failed" );
+    MB_CHK_SET_ERR( sents.get( m_interface, srcSolutionTag, solSTagVals.data() ), "Getting source tag data failed" );
 
     // Apply high-order projection only (no CAAS — bounds come from the low-order map)
     clock.next( at::CAAS_HI_SPMV );
@@ -2559,9 +2556,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 
     // Write initial projection to target tag
     clock.next( at::CAAS_TAG_IO );
-    if( tents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                        "Setting target tag data failed" );
+    MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTag, solTTagVals.data() ), "Setting target tag data failed" );
 
     if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
     clock.next( at::CAAS_LIMITER );
@@ -2745,12 +2740,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // (e.g. SE) the per-cell norm8wt cannot be unambiguously expanded
             // to per-DOF values here; bail to the constant-1 fallback rather
             // than guess.
-            srcNorm8wt.resize( sents.size(), 0.0 );
+            srcNorm8wt.resize( sents.nEntities, 0.0 );
             // Nothing to read when this rank has no coverage; an empty (handles, count) pair
             // would be taken for a whole-mesh tag request (see CheckEmptyApplyContext).
             moab::ErrorCode rvalD = MB_SUCCESS;
-            if( sents.size() )
-                rvalD = m_interface->tag_get_data( normTag, sents.data(), sents.size(), srcNorm8wt.data() );
+            if( sents.nEntities ) rvalD = sents.get( m_interface, normTag, srcNorm8wt.data(), 1 );  // one per entity
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
             {
                 hasNorm8wt = true;
@@ -3042,7 +3036,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // results.
     std::vector< double > tgtAreas( nTargetDofs, 0.0 );
     {
-        const std::vector< moab::EntityHandle >& tentVec = tents;
 
         bool got_areas = false;
 
@@ -3051,11 +3044,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         // to the 'aream' field MCT uses in seq_nlmap_avNormArr.
         moab::Tag aream_tag = nullptr;
         moab::ErrorCode rval = m_interface->tag_get_handle( "aream", aream_tag );
-        if( MB_SUCCESS == rval && aream_tag != nullptr && !tentVec.empty() )
+        if( MB_SUCCESS == rval && aream_tag != nullptr && tents.nEntities > 0 )
         {
-            const size_t nents = std::min< size_t >( tentVec.size(), nTargetDofs );
-            std::vector< double > aream_vals( nents, 0.0 );
-            rval = m_interface->tag_get_data( aream_tag, &tentVec[0], (int)nents, &aream_vals[0] );
+            // one area per target entity; nTargetDofs >= nEntities, so this reads every entity
+            const size_t nents = std::min< size_t >( tents.nEntities, nTargetDofs );
+            std::vector< double > aream_vals( tents.nEntities, 0.0 );
+            rval = tents.get( m_interface, aream_tag, aream_vals.data(), 1 );
             if( MB_SUCCESS == rval )
             {
                 for( size_t i = 0; i < nents; i++ ) tgtAreas[i] = aream_vals[i];
@@ -3271,9 +3265,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 
     // Store result back to the target tag
     clock.next( at::CAAS_TAG_IO );
-    if( tents.size() )
-        MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                        "Setting target tag data failed" );
+    MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTag, solTTagVals.data() ), "Setting target tag data failed" );
 
     return moab::MB_SUCCESS;
 }
