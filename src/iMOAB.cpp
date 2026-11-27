@@ -6803,12 +6803,19 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
                                                           : moab::apply_timers::APPLY_PLAIN );
     if( useDualMapBounds )
     {
-        for( size_t i = 0; i < srcTagHandles.size(); i++ )
+        // All fields in one call: field-independent work and the limiter's reductions are shared
+        // (4 collectives a call instead of 5 per field), with the same results per field.
+        // MOAB_CAAS_PER_FIELD=1 applies the fields one at a time instead (A/B switch, read per call).
+        const char* perFieldEnv = std::getenv( "MOAB_CAAS_PER_FIELD" );
+        if( perFieldEnv && std::string( perFieldEnv ) == "1" )
         {
-            // Apply high-order projection with dual-map CAAS bounds from low-order map
-            // If caasType == CAAS_NONE, this just returns the low-order projection back
-            MB_CHK_ERR(
-                weightMap->ApplyWeightsWithDualMap( srcTagHandles[i], tgtTagHandles[i], loWeightMap, caasType ) );
+            for( size_t i = 0; i < srcTagHandles.size(); i++ )
+                MB_CHK_ERR(
+                    weightMap->ApplyWeightsWithDualMap( srcTagHandles[i], tgtTagHandles[i], loWeightMap, caasType ) );
+        }
+        else
+        {
+            MB_CHK_ERR( weightMap->ApplyWeightsWithDualMap( srcTagHandles, tgtTagHandles, loWeightMap, caasType ) );
         }
 
         // Store diagnostic per-row bounds from the HIGH-ORDER stencil on

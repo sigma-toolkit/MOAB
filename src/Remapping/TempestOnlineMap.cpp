@@ -2533,32 +2533,64 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                                                                   TempestOnlineMap* loWeightMap,
                                                                   CAASType caasType )
 {
+    return ApplyWeightsWithDualMap( std::vector< moab::Tag >( 1, srcSolutionTag ),
+                                    std::vector< moab::Tag >( 1, tgtSolutionTag ), loWeightMap, caasType );
+}
+
+// All fields of one call together. Every field goes through exactly the arithmetic of the former
+// one-field routine, expression for expression; what changed is only what is shared between them:
+//   - work that does not depend on the field (source norm8wt, the stencil's valid source indices,
+//     the mapped norm8wt, target areas, row ownership) is done once per call;
+//   - the reductions are made once per call for all fields: the stencil error flag (one
+//     MPI_Allreduce), the global bounds g_lo / g_hi of every field (one MPI_Allreduce: min of
+//     {g_lo, -g_hi}, negation is exact), and the five mass sums of every field (one
+//     IntegerReprosum batch, equivalent to separate sums by its contract). 100 collectives for 20
+//     fields became 4, with bit-for-bit the same results.
+moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vector< moab::Tag >& srcSolutionTags,
+                                                                  const std::vector< moab::Tag >& tgtSolutionTags,
+                                                                  TempestOnlineMap* loWeightMap,
+                                                                  CAASType caasType )
+{
+    const size_t nf = srcSolutionTags.size();
+    if( tgtSolutionTags.size() != nf )
+        MB_CHK_SET_ERR( moab::MB_FAILURE, "Source and target tag lists must have the same length" );
+    if( nf == 0 ) return moab::MB_SUCCESS;
+
     // The same entities, in the same order, as ApplyWeights(Tag, Tag): views of the remapper's lists
     // (no copies), with tag I/O through the cell Range where possible (see GetApplyEntities)
     const ApplyEntities sents = GetApplyEntities( moab::Remapper::CoveringMesh );
     const ApplyEntities tents = GetApplyEntities( moab::Remapper::TargetMesh );
-    std::vector< double > solSTagVals( sents.nValues, 0.0 ), solTTagVals( tents.nValues, 0.0 );
 
     MB_CHK_ERR( CheckEmptyApplyContext( sents.nEntities, tents.nEntities, "ApplyWeightsWithDualMap" ) );
 
     // Opt-in sub-phase timing (MOAB_APPLY_TIMERS); each next() closes the running phase
     namespace at = moab::apply_timers;
     at::PhaseClock clock;
-    clock.next( at::CAAS_TAG_IO );
 
-    // Read source tag data from coverage mesh
-    MB_CHK_SET_ERR( sents.get( m_interface, srcSolutionTag, solSTagVals.data() ), "Getting source tag data failed" );
+    const size_t nTargetDofs = tents.nValues;
+    const size_t nSourceDofs = sents.nValues;
+    std::vector< std::vector< double > > solS( nf, std::vector< double >( nSourceDofs, 0.0 ) );
+    std::vector< std::vector< double > > solT( nf, std::vector< double >( nTargetDofs, 0.0 ) );
 
-    // Apply high-order projection only (no CAAS — bounds come from the low-order map)
-    clock.next( at::CAAS_HI_SPMV );
-    MB_CHK_SET_ERR( this->ApplyWeights( solSTagVals, solTTagVals, false ),
-                    "High-order projection failed" );
+    // High-order projection of every field (no CAAS: bounds come from the low-order map)
+    for( size_t f = 0; f < nf; ++f )
+    {
+        clock.next( at::CAAS_TAG_IO );
+        MB_CHK_SET_ERR( sents.get( m_interface, srcSolutionTags[f], solS[f].data() ),
+                        "Getting source tag data failed" );
+        clock.next( at::CAAS_HI_SPMV );
+        MB_CHK_SET_ERR( this->ApplyWeights( solS[f], solT[f], false ), "High-order projection failed" );
+    }
 
-    // Write initial projection to target tag
-    clock.next( at::CAAS_TAG_IO );
-    MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTag, solTTagVals.data() ), "Setting target tag data failed" );
-
-    if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
+    // Without CAAS the high-order projection is the answer
+    if( caasType == CAAS_NONE || loWeightMap == nullptr )
+    {
+        clock.next( at::CAAS_TAG_IO );
+        for( size_t f = 0; f < nf; ++f )
+            MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTags[f], solT[f].data() ),
+                            "Setting target tag data failed" );
+        return moab::MB_SUCCESS;
+    }
     clock.next( at::CAAS_LIMITER );
 
     // =====================================================================
@@ -2653,252 +2685,97 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     //   activates it with a non-null low-order map and a non-CAAS_NONE
     //   filter type.
 
-    const size_t nTargetDofs = solTTagVals.size();
-    const size_t nSourceDofs = solSTagVals.size();
-
-    // Map from target tag index to matrix row index. Both A and Am must share
-    // the same row layout (same target mesh, same partitioning); this is true
-    // because both maps are loaded onto the same intersection application.
     if( row_dtoc_dofmap.size() < nTargetDofs )
     {
         MB_CHK_SET_ERR( moab::MB_FAILURE, "row_dtoc_dofmap smaller than target tag size" );
     }
 
-    // ----- Step 2: low-order projection y_lo = Am * x ---------------------
-    std::vector< double > yLow( nTargetDofs, 0.0 );
+    // ----- Step 2: low-order projection y_lo = Am * x, every field ----------
+    std::vector< std::vector< double > > yLow( nf, std::vector< double >( nTargetDofs, 0.0 ) );
     clock.next( at::CAAS_LO_SPMV );
-    MB_CHK_SET_ERR( loWeightMap->ApplyWeights( solSTagVals, yLow, false ),
-                    "Low-order projection failed" );
+    for( size_t f = 0; f < nf; ++f )
+        MB_CHK_SET_ERR( loWeightMap->ApplyWeights( solS[f], yLow[f], false ), "Low-order projection failed" );
     clock.next( at::CAAS_LIMITER );
 
-    // ----- Step 2b: pull source norm8wt side-channel (if present) ---------
-    //
-    // BACKGROUND
-    //   When the E3SM driver coupler asks for a normalized projection
-    //   (lnorm=.true.), it does NOT send raw source values x to the
-    //   remapper. Instead, in seq_map_avNormArr it pre-multiplies each
-    //   source data field by a fractional-coverage weight `frac`, and
-    //   sends the products (frac * x) over to the intersection app
-    //   together with a parallel single-component tag named "norm8wt"
-    //   that carries (frac) on each source coverage cell.
-    //
-    //   The driver later UN-DOES this pre-norm on the target side by
-    //   dividing each mapped data field by the mapped norm8wt — so the
-    //   final value on the target is (Am*(frac*x)) / (Am*frac). That
-    //   per-cell weighted average is the conservative answer when source
-    //   cells are only partially covered (e.g. land/ocean coastlines).
-    //
-    // WHY THE CAAS KERNEL NEEDS TO SEE norm8wt
-    //   To match MCT's seq_nlmap_avNormArr bit-for-bit, two things have
-    //   to happen INSIDE the CAAS kernel — neither can be done by the
-    //   driver as a post-pass:
-    //
-    //     (a) Per-row bounds [lo, hi] must be the min/max of RECOVERED x
-    //         over the high-order stencil, not the min/max of (frac*x).
-    //         MCT does
-    //             tmp = solSTagVals[srcIdx]
-    //             tmp = tmp / xPrimeAV(natt+1, col)   ! divide by frac
-    //         in sMat_avMult_and_calc_bounds before extending bounds, and
-    //         skips columns where frac == 0 (the field can't say anything
-    //         meaningful at a cell with no source coverage). Without this
-    //         divide, bounds would be 0-suppressed in coastal regions and
-    //         the CAAS clip would lose accuracy.
-    //
-    //     (b) The mapped-norm8wt scale factor used in Step 4d must be the
-    //         LOW-ORDER projection of the ACTUAL source `frac`, not the
-    //         low-order projection of constant-1. MCT computes this in
-    //         the same mct_sMat_avMult call that produces avp_o data — the
-    //         natt+1 column gets sum_l w_lo[j,l] * frac(l), and that's
-    //         what the bounds get scaled by.
-    //
-    // FALLBACK
-    //   If no "norm8wt" tag exists on the intersection-side mesh (callers
-    //   that never pre-normed), we set hasNorm8wt=false. In that branch
-    //   srcNorm8wt is treated as constant-1 for both (a) and (b), which is
-    //   mathematically correct: with no pre-norm, frac would have been
-    //   1.0 everywhere and the divide / scale are no-ops.
-    //
-    // SHAPE CONSTRAINT
-    //   norm8wt is single-component (one double per source coverage cell).
-    //   For the FV-FV configuration on the active CAAS path,
-    //   sents.size() == nSourceDofs and the tag values map directly to
-    //   solSTagVals indices. If a future caller wires an SE source layout
-    //   where nSourceDofs > sents.size() (multi-DOF per cell), the
-    //   per-cell norm8wt cannot be unambiguously expanded to per-DOF
-    //   values here — we deliberately fall back to the constant-1 path
-    //   rather than guess an expansion that would silently break BfB.
+    // ----- Step 2b: source norm8wt side-channel (if present); field-independent
     std::vector< double > srcNorm8wt;
     bool hasNorm8wt = false;
     {
-        moab::Tag normTag = nullptr;
+        moab::Tag normTag     = nullptr;
         moab::ErrorCode rvalN = m_interface->tag_get_handle( "norm8wt", normTag );
         if( MB_SUCCESS == rvalN && normTag != nullptr )
         {
-            // Single-component tag (one double per source coverage entity).
-            // For FV-FV (the only configuration on the active CAAS path)
-            // sents.size() == nSourceDofs. If the source layout is multi-DOF
-            // (e.g. SE) the per-cell norm8wt cannot be unambiguously expanded
-            // to per-DOF values here; bail to the constant-1 fallback rather
-            // than guess.
+            // Single-component tag (one double per source coverage entity). For FV-FV (the only
+            // configuration on the active CAAS path) nEntities == nSourceDofs. A multi-DOF source
+            // (e.g. SE) cannot expand the per-cell norm8wt unambiguously: fall back to constant 1.
             srcNorm8wt.resize( sents.nEntities, 0.0 );
-            // Nothing to read when this rank has no coverage; an empty (handles, count) pair
-            // would be taken for a whole-mesh tag request (see CheckEmptyApplyContext).
             moab::ErrorCode rvalD = MB_SUCCESS;
             if( sents.nEntities ) rvalD = sents.get( m_interface, normTag, srcNorm8wt.data(), 1 );  // one per entity
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
-            {
                 hasNorm8wt = true;
-            }
             else
-            {
                 srcNorm8wt.clear();
-            }
         }
     }
 
-    // ----- Step 3: per-row bounds from HIGH-ORDER stencil -----------------
-    // bounds(A, x): for each target row r, [lo, hi] = [min, max] of x over
-    // A(r,:)'s nonzero columns. The proof in the reference paper requires
-    // bounds to come from the larger (high-order) stencil so the constraint
-    // set is provably nonempty.
+    // ----- Step 3: per-row bounds from the HIGH-ORDER stencil ----------------
+    // The stencil is field-independent: walk it once, keeping for every target dof the source
+    // indices of its nonzero entries (in stored order) and flagging any entry whose column cannot be
+    // resolved to a local source value. Each field's bounds are then the min / max over those
+    // indices of the same values the former per-field walk visited (min / max do not depend on the
+    // visiting order).
     clock.next( at::CAAS_BOUNDS );
-    std::vector< double > lcl_lo( nTargetDofs, 1e308 );
-    std::vector< double > lcl_hi( nTargetDofs, -1e308 );
-
     WeightMatrix& hiW = this->m_weightMatrix;
-    for( size_t i = 0; i < nTargetDofs; i++ )
-    {
-        int r = row_dtoc_dofmap[i];
-        if( r < 0 || r >= hiW.outerSize() ) continue;
-        for( WeightMatrix::InnerIterator it( hiW, r ); it; ++it )
-        {
-            // it.col() is a matrix column index; map it to source vector index
-            // by inverting col_dtoc_dofmap. For FV-FV with cell-based DOFs
-            // and one-to-one mapping, this is the identity for owned columns.
-            int mc = (int)it.col();
-            // Search col_dtoc_dofmap[k]==mc; for typical FV cases the mapping
-            // is dense and contiguous, so a linear scan over solSTagVals is
-            // avoided by precomputing an inverse (below). For correctness we
-            // fall back to scanning if the inverse is not available.
-            // Build inverse once outside the loop (see below).
-            (void)mc;
-        }
-    }
-
-    // Precompute matrix-col -> source-vector-index inverse (cached per call;
-    // O(nSourceDofs) construction). col_dtoc_dofmap has size nSourceDofs and
-    // maps source-vector-index -> matrix-col.
-    int maxMatCol = -1;
+    int maxMatCol     = -1;
     for( size_t k = 0; k < nSourceDofs && k < col_dtoc_dofmap.size(); k++ )
         if( col_dtoc_dofmap[k] > maxMatCol ) maxMatCol = col_dtoc_dofmap[k];
     std::vector< int > col_inv( maxMatCol + 1, -1 );
     for( size_t k = 0; k < nSourceDofs && k < col_dtoc_dofmap.size(); k++ )
         if( col_dtoc_dofmap[k] >= 0 ) col_inv[col_dtoc_dofmap[k]] = (int)k;
 
-    // Track whether any owned row's high-order stencil column failed to
-    // resolve into the local coverage source vector. If that happens the
-    // [lcl_lo, lcl_hi] bounds are computed over an INCOMPLETE stencil and
-    // the CAAS clip + redistribute will produce decomposition-dependent
-    // values — exactly the symptom seen as 1-2 ULP cross-rank-count drift
-    // on file-loaded maps. Fail loudly with the offending coordinates so
-    // the coverage layout (nghlay_cov in the calling code) can be widened.
-    int    bndsLocalErr   = 0;
-    int    bndsFirstRowG  = -1;   // global target row id where the first failure happened
-    int    bndsFirstMc    = -1;   // matrix col index that failed to resolve
-    double bndsFirstWgt   = 0.0;  // the dropped (nonzero) weight value
-    int    bndsFirstKind  = 0;    // 1 = mc out of maxMatCol; 2 = col_inv -> -1; 3 = srcIdx OOB
-
+    int bndsLocalErr     = 0;
+    int bndsFirstRowG    = -1;   // global target row id where the first failure happened
+    int bndsFirstMc      = -1;   // matrix col index that failed to resolve
+    double bndsFirstWgt  = 0.0;  // the dropped (nonzero) weight value
+    int bndsFirstKind    = 0;    // 1 = mc out of maxMatCol; 2 = col_inv -> -1; 3 = srcIdx OOB
+    std::vector< int > stPtr( nTargetDofs + 1, 0 ), stIdx;
+    std::vector< char > stRow( nTargetDofs, 0 );  // the row was walked (valid matrix row)
+    stIdx.reserve( hiW.nonZeros() );
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
         int r = row_dtoc_dofmap[i];
-        if( r < 0 || r >= hiW.outerSize() ) continue;
-        for( WeightMatrix::InnerIterator it( hiW, r ); it; ++it )
+        if( r >= 0 && r < hiW.outerSize() )
         {
-            // Skip explicit-zero entries. Eigen's InnerIterator visits any
-            // stored coefficient regardless of value; TempestRemap offline
-            // maps routinely emit explicit zeros. MCT's
-            // sMat_avMult_and_calc_bounds explicitly does
-            //     if (wgt == 0) cycle
-            // before extending bounds (seq_nlmap_mod.F90:855). We can't use
-            // an exact-zero compare here (FP-fragile), but 1e-50 is below
-            // any physically meaningful map weight while still robust to
-            // sign and denormal noise — entries this small can't shift the
-            // per-row [lo, hi] enough to cross a clip threshold either.
-            if( fabs( it.value() ) < 1e-50 ) continue;
-            const int mc = (int)it.col();
-
-            // Hard checks: a nonzero high-order weight at column mc means
-            // this owned row genuinely depends on source-coverage column mc.
-            // If we cannot resolve mc to a local source-vector index, the
-            // 3-ring coverage on this rank is too narrow for the high-order
-            // stencil. Either the caller asked for too few ghost layers,
-            // or the map file references columns not present in any rank's
-            // coverage (a catastrophic mismatch). Either way, silently
-            // skipping corrupts the bounds and breaks BFB.
-            if( mc < 0 || mc > maxMatCol )
+            stRow[i] = 1;
+            for( WeightMatrix::InnerIterator it( hiW, r ); it; ++it )
             {
-                if( !bndsLocalErr )
+                if( fabs( it.value() ) < 1e-50 ) continue;
+                const int mc = (int)it.col();
+                int kind     = 0;
+                int srcIdx   = -1;
+                if( mc < 0 || mc > maxMatCol )
+                    kind = 1;
+                else if( ( srcIdx = col_inv[mc] ) < 0 )
+                    kind = 2;
+                else if( srcIdx >= (int)nSourceDofs )
+                    kind = 3;
+                if( kind )
                 {
-                    bndsLocalErr  = 1;
-                    bndsFirstRowG = (r >= 0 && r < (int)row_gdofmap.size()) ? (int)row_gdofmap[r] : -1;
-                    bndsFirstMc   = mc;
-                    bndsFirstWgt  = it.value();
-                    bndsFirstKind = 1;
+                    if( !bndsLocalErr )
+                    {
+                        bndsLocalErr  = 1;
+                        bndsFirstRowG = ( r >= 0 && r < (int)row_gdofmap.size() ) ? (int)row_gdofmap[r] : -1;
+                        bndsFirstMc   = mc;
+                        bndsFirstWgt  = it.value();
+                        bndsFirstKind = kind;
+                    }
+                    continue;
                 }
-                continue;
+                stIdx.push_back( srcIdx );
             }
-            const int srcIdx = col_inv[mc];
-            if( srcIdx < 0 )
-            {
-                if( !bndsLocalErr )
-                {
-                    bndsLocalErr  = 1;
-                    bndsFirstRowG = (r >= 0 && r < (int)row_gdofmap.size()) ? (int)row_gdofmap[r] : -1;
-                    bndsFirstMc   = mc;
-                    bndsFirstWgt  = it.value();
-                    bndsFirstKind = 2;
-                }
-                continue;
-            }
-            if( srcIdx >= (int)nSourceDofs )
-            {
-                if( !bndsLocalErr )
-                {
-                    bndsLocalErr  = 1;
-                    bndsFirstRowG = (r >= 0 && r < (int)row_gdofmap.size()) ? (int)row_gdofmap[r] : -1;
-                    bndsFirstMc   = mc;
-                    bndsFirstWgt  = it.value();
-                    bndsFirstKind = 3;
-                }
-                continue;
-            }
-            // solSTagVals[srcIdx] holds (frac * x) when the driver pre-normed
-            // (hasNorm8wt true); divide by frac to recover x for bounds, and
-            // skip the source cell when frac == 0 (matches MCT
-            // seq_nlmap_mod.F90:857 "if xPrimeAV(natt+1,col) == 0 cycle").
-            // When hasNorm8wt is false, solSTagVals already holds raw x.
-            double v = solSTagVals[srcIdx];
-            if( hasNorm8wt )
-            {
-                const double n = srcNorm8wt[srcIdx];
-                if( fabs(n) < 1E-20 ) continue;
-                v /= n;
-            }
-            if( v < lcl_lo[i] ) lcl_lo[i] = v;
-            if( v > lcl_hi[i] ) lcl_hi[i] = v;
         }
-        // If row had no nonzero columns in the high-order stencil, set bounds
-        // to 0 (matching MCT's sMat_avMult_and_calc_bounds: "lop = 0; hip = 0").
-        // Together with the y_lo == 0 masking step below, this forces the cell
-        // to 0 — a "rare, local reduction in order to one" per the reference.
-        if( lcl_lo[i] > lcl_hi[i] )
-        {
-            lcl_lo[i] = 0.0;
-            lcl_hi[i] = 0.0;
-        }
+        stPtr[i + 1] = (int)stIdx.size();
     }
-
-    // Globalize: any rank with bndsLocalErr triggers a collective failure.
 #ifdef MOAB_HAVE_MPI
     {
         MPI_Comm comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
@@ -2941,54 +2818,75 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         return moab::MB_FAILURE;
     }
 #endif
-
-    // ----- Step 4: mask -- where y_lo == 0, zero out y_hi and bounds ------
-    // (Per reference: "An exact 0 in the low-order field will mask the
-    //  high-order field unnecessarily, but that's OK: it's a rare, local
-    //  reduction in order to one, not a wrong value.")
-    for( size_t i = 0; i < nTargetDofs; i++ )
+    // per field: bounds, the y_lo == 0 masking, and the local part of the global bounds
+    std::vector< std::vector< double > > lcl_lo( nf ), lcl_hi( nf );
+    std::vector< double > gBounds( 2 * nf );  // { g_lo[f], -g_hi[f] }, reduced with MPI_MIN
+    clock.next( at::CAAS_BOUNDS );
+    for( size_t f = 0; f < nf; ++f )
     {
-        if( yLow[i] == 0.0 )
+        const std::vector< double >& x = solS[f];
+        std::vector< double >& lo      = lcl_lo[f];
+        std::vector< double >& hi      = lcl_hi[f];
+        lo.assign( nTargetDofs, 1e308 );
+        hi.assign( nTargetDofs, -1e308 );
+        for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            solTTagVals[i] = 0.0;
-            lcl_lo[i]      = 0.0;
-            lcl_hi[i]      = 0.0;
+            // a row without a valid matrix row keeps its initial (empty) bounds, as before
+            if( !stRow[i] ) continue;
+            for( int k = stPtr[i]; k < stPtr[i + 1]; ++k )
+            {
+                const int srcIdx = stIdx[k];
+                double v         = x[srcIdx];
+                if( hasNorm8wt )
+                {
+                    const double n = srcNorm8wt[srcIdx];
+                    if( fabs( n ) < 1E-20 ) continue;
+                    v /= n;
+                }
+                if( v < lo[i] ) lo[i] = v;
+                if( v > hi[i] ) hi[i] = v;
+            }
+            if( lo[i] > hi[i] )
+            {
+                lo[i] = 0.0;
+                hi[i] = 0.0;
+            }
         }
-    }
-
-    // ----- Step 4b: compute UNSCALED global extrema for the final safety
-    // clip (Item 4). MCT's seq_nlmap_avNormArr clips the redistributed result
-    // against gmins/gmaxs = global min/max of the per-row (post-mask) bounds,
-    // not against the per-row bounds themselves. Snapshot here, BEFORE the
-    // bounds get scaled by the mapped norm in Step 4d below.
-    double g_lo = 1e308, g_hi = -1e308;
-    for( size_t i = 0; i < nTargetDofs; i++ )
-    {
-        int r = row_dtoc_dofmap[i];
-        if( r < 0 || r >= (int)row_gdofmap.size() ) continue;  // not owned
-        if( lcl_lo[i] < g_lo ) g_lo = lcl_lo[i];
-        if( lcl_hi[i] > g_hi ) g_hi = lcl_hi[i];
+        // ----- Step 4: zero the bounds and the projection where y_lo == 0
+        std::vector< double >& y        = solT[f];
+        const std::vector< double >& yl = yLow[f];
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            if( yl[i] == 0.0 )
+            {
+                y[i]  = 0.0;
+                lo[i] = 0.0;
+                hi[i] = 0.0;
+            }
+        }
+        // ----- Step 4b: global bounds, local part (owned rows only)
+        double g_lo = 1e308, g_hi = -1e308;
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            int r = row_dtoc_dofmap[i];
+            if( r < 0 || r >= (int)row_gdofmap.size() ) continue;  // not owned
+            if( lo[i] < g_lo ) g_lo = lo[i];
+            if( hi[i] > g_hi ) g_hi = hi[i];
+        }
+        gBounds[2 * f]     = g_lo;
+        gBounds[2 * f + 1] = -g_hi;
     }
 #ifdef MOAB_HAVE_MPI
     {
         MPI_Comm comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
-        double tmp_min = g_lo, tmp_max = g_hi;
+        std::vector< double > local( gBounds );
         clock.next( at::CAAS_COLLECTIVES );
-        MPI_Allreduce( &tmp_min, &g_lo, 1, MPI_DOUBLE, MPI_MIN, comm );
-        MPI_Allreduce( &tmp_max, &g_hi, 1, MPI_DOUBLE, MPI_MAX, comm );
-        clock.next( at::CAAS_LIMITER );
+        MPI_Allreduce( local.data(), gBounds.data(), (int)gBounds.size(), MPI_DOUBLE, MPI_MIN, comm );
     }
 #endif
+    clock.next( at::CAAS_LIMITER );
 
-    // ----- Step 4c: compute mapped norm8wt = low-order map applied to a
-    // source-norm8wt vector. For target row i this equals
-    //   sum_l w_lo[i,l] * srcNorm8wt(l)
-    // — equivalently, the value MCT carries in the natt+1 column of avp_o
-    // after mct_sMat_avMult is applied to avp_i (whose norm8wt slot holds
-    // frac post-pre-norm). When no "norm8wt" tag is available on the intx
-    // side, fall back to applying the low-order map to a constant-1 vector
-    // (equivalent to srcNorm8wt(l) == 1 everywhere — consistent with the
-    // bounds-extraction fallback above).
+    // ----- Step 4c: mapped norm8wt (low-order map of the source norm8wt, or of ones), field-independent
     std::vector< double > mappedNorm8wt( nTargetDofs, 0.0 );
     clock.next( at::CAAS_LO_SPMV );
     if( hasNorm8wt )
@@ -3004,46 +2902,14 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
     clock.next( at::CAAS_LIMITER );
 
-    // ----- Step 4d: scale per-row bounds by mapped norm8wt (Item 2).
-    // MCT does this inside the CAAS loop:
-    //     if (lnorm) then
-    //        lo = lo*avp_o%rAttr(natt+1,j)
-    //        hi = hi*avp_o%rAttr(natt+1,j)
-    //     end if
-    // Doing it once here propagates correctly into Step 5 (clipping) and
-    // Step 9 (redistribution) which both use lcl_lo/lcl_hi. Note: g_lo/g_hi
-    // were already snapshotted above and remain UNSCALED (matching MCT's
-    // gmins/gmaxs which are the global min/max of the unscaled per-row bounds).
-    for( size_t i = 0; i < nTargetDofs; i++ )
-    {
-        const double w = mappedNorm8wt[i];
-        lcl_lo[i] *= w;
-        lcl_hi[i] *= w;
-    }
-
-    // ----- Get target areas (per matrix-row) ------------------------------
-    // For BFB with MCT we MUST use the same area values MCT does. MCT uses
-    // 'aream' (= area_b from the netcdf map file, loaded once when the map
-    // is read). iMOAB_LoadMapFile populates the 'aream' tag on the target
-    // mesh from area_b when arearead != 0 (e.g. arearead=3 for F-maps).
-    //
-    // The CAAS path MUST NOT recompute spherical-polygon areas from mesh
-    // geometry via lHuiller (or any other re-derivation): doing so differs
-    // from area_b at FP precision and silently breaks BfB with MCT. If the
-    // caller has not loaded an area-bearing map and there are no online
-    // areas (m_dTargetAreas) either, fail the run loudly so the caller can
-    // fix their map-load configuration instead of getting silent non-BfB
-    // results.
+    // ----- Step 5 inputs, field-independent: target areas and row ownership
+    // Areas come from the 'aream' tag (area_b of the loaded map, byte-identical to what MCT uses) or
+    // from the online areas; re-deriving them geometrically would break BfB with MCT.
     std::vector< double > tgtAreas( nTargetDofs, 0.0 );
     {
-
-        bool got_areas = false;
-
-        // Preferred: pull the 'aream' tag from the target MOAB mesh — this
-        // is the area_b value loaded by iMOAB_LoadMapFile and is byte-identical
-        // to the 'aream' field MCT uses in seq_nlmap_avNormArr.
-        moab::Tag aream_tag = nullptr;
-        moab::ErrorCode rval = m_interface->tag_get_handle( "aream", aream_tag );
+        bool got_areas         = false;
+        moab::Tag aream_tag    = nullptr;
+        moab::ErrorCode rval   = m_interface->tag_get_handle( "aream", aream_tag );
         if( MB_SUCCESS == rval && aream_tag != nullptr && tents.nEntities > 0 )
         {
             // one area per target entity; nTargetDofs >= nEntities, so this reads every entity
@@ -3052,33 +2918,25 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             rval = tents.get( m_interface, aream_tag, aream_vals.data(), 1 );
             if( MB_SUCCESS == rval )
             {
-                for( size_t i = 0; i < nents; i++ ) tgtAreas[i] = aream_vals[i];
+                for( size_t i = 0; i < nents; i++ )
+                    tgtAreas[i] = aream_vals[i];
                 got_areas = true;
             }
         }
-
-        // Fallback: areas were computed online and live in OfflineMap's
-        // m_dTargetAreas (indexed by matrix row). This is BFB with MCT only
-        // when the same online-area code path is used on both couplers; it
-        // is acceptable for runs that build the map online.
         if( !got_areas )
         {
             const DataArray1D< double >& dTargetAreas = this->GetTargetAreas();
-            const size_t nRows = dTargetAreas.GetRows();
+            const size_t nRows                        = dTargetAreas.GetRows();
             if( nRows >= nTargetDofs )
             {
                 for( size_t i = 0; i < nTargetDofs; i++ )
                 {
                     int r = row_dtoc_dofmap[i];
-                    if( r >= 0 && (size_t)r < nRows )
-                        tgtAreas[i] = dTargetAreas[r];
+                    if( r >= 0 && (size_t)r < nRows ) tgtAreas[i] = dTargetAreas[r];
                 }
                 got_areas = true;
             }
         }
-
-        // No fallback to lHuiller. Recomputing areas from mesh geometry is
-        // not BFB with MCT and there is no safe silent default — abort.
         if( !got_areas )
         {
             MB_SET_ERR( moab::MB_FAILURE,
@@ -3092,17 +2950,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                         "or build the online map so target areas are populated." );
         }
     }
-
-    // ----- Step 5: build per-cell CAAS weights ----------------------------
-    // For BFB summation, we accumulate per-row (gid, value) pairs and reduce
-    // them deterministically.
-    std::vector< int >    rowGids( nTargetDofs, -1 );
-    std::vector< double > massLowPerRow( nTargetDofs, 0.0 );
-    std::vector< double > massHiUnclippedPerRow( nTargetDofs, 0.0 );  // y_hi BEFORE clipping
-    std::vector< double > clipDefectPerRow( nTargetDofs, 0.0 );
-    std::vector< double > capLowPerRow( nTargetDofs, 0.0 );
-    std::vector< double > capHighPerRow( nTargetDofs, 0.0 );
-
+    std::vector< int > rowGids( nTargetDofs, -1 );
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
         int r = row_dtoc_dofmap[i];
@@ -3110,163 +2958,114 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             rowGids[i] = -1;  // not owned by this rank
         else
             rowGids[i] = (int)row_gdofmap[r];
-
-        const double area = tgtAreas[i];
-        const double y    = solTTagVals[i];        // y_hi (pre-clip)
-        const double lo   = lcl_lo[i];
-        const double hi   = lcl_hi[i];
-        double yc         = y;                     // clipped value
-        double dm         = 0.0;
-        if( y < lo )
-        {
-            yc = lo;
-            dm = ( y - lo ) * area;                // negative: cell exceeded below
-        }
-        else if( y > hi )
-        {
-            yc = hi;
-            dm = ( y - hi ) * area;                // positive: cell exceeded above
-        }
-        clipDefectPerRow[i]      = dm;
-        capLowPerRow[i]          = ( yc - lo ) * area;  // room to subtract
-        capHighPerRow[i]         = ( hi - yc ) * area;  // room to add
-        massLowPerRow[i]         = yLow[i] * area;
-        // Per-row mass of the UNCLIPPED high-order projection. MCT reduces
-        // exactly this quantity to obtain glbl_masses(natt+k) (M_hi_unclipped),
-        // and then computes dM_total = dM_clip + (M_low - M_hi_unclipped) in
-        // that 2-step order. We store the unclipped y here (rather than the
-        // clipped yc as before) so MOAB's reprosum byte-matches MCT's, which
-        // in turn lets the MCT-matching dM_total formula below produce the
-        // same last bits as MCT.
-        massHiUnclippedPerRow[i] = y * area;
-        // Update solTTagVals to the clipped value for the next stage
-        solTTagVals[i] = yc;
     }
 
+    // ----- Step 5: per field, scale the bounds by mapped norm8wt, clip, and the per-row CAAS
+    // quantities (clip defect, room to lower / raise, low-order and unclipped masses)
+    std::vector< std::vector< double > > caasFields( 5 * nf, std::vector< double >( nTargetDofs, 0.0 ) );
+    for( size_t f = 0; f < nf; ++f )
+    {
+        std::vector< double >& lo = lcl_lo[f];
+        std::vector< double >& hi = lcl_hi[f];
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            const double w = mappedNorm8wt[i];
+            lo[i] *= w;
+            hi[i] *= w;
+        }
+        std::vector< double >& y        = solT[f];
+        const std::vector< double >& yl = yLow[f];
+        std::vector< double >& massLowPerRow         = caasFields[5 * f + 0];
+        std::vector< double >& massHiUnclippedPerRow = caasFields[5 * f + 1];
+        std::vector< double >& clipDefectPerRow      = caasFields[5 * f + 2];
+        std::vector< double >& capLowPerRow          = caasFields[5 * f + 3];
+        std::vector< double >& capHighPerRow         = caasFields[5 * f + 4];
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            const double area = tgtAreas[i];
+            const double yv   = y[i];  // y_hi (pre-clip)
+            const double lov  = lo[i];
+            const double hiv  = hi[i];
+            double yc         = yv;  // clipped value
+            double dm         = 0.0;
+            if( yv < lov )
+            {
+                yc = lov;
+                dm = ( yv - lov ) * area;  // negative: cell exceeded below
+            }
+            else if( yv > hiv )
+            {
+                yc = hiv;
+                dm = ( yv - hiv ) * area;  // positive: cell exceeded above
+            }
+            clipDefectPerRow[i]      = dm;
+            capLowPerRow[i]          = ( yc - lov ) * area;  // room to subtract
+            capHighPerRow[i]         = ( hiv - yc ) * area;  // room to add
+            massLowPerRow[i]         = yl[i] * area;
+            massHiUnclippedPerRow[i] = yv * area;
+            y[i]                     = yc;
+        }
+    }
 
-    // ----- Step 6: BFB-deterministic global reductions --------------------
-
-    // Reproducible global reductions via Worley's integer-vector algorithm
-    // (moab::IntegerReprosum) — bit-identical to MCT's shr_reprosum_int
-    // regardless of MPI rank count, mesh decomposition, or local iteration
-    // order. This is MCT's default reprosum path (the namelist default
-    // repro_sum_use_ddpdd=.false. on the MCT side). The integer-vector
-    // algorithm is order-independent by construction (MPI_Allreduce with
-    // MPI_SUM on int64), which eliminates the cross-rank-count ULP drift
-    // that an order-sensitive reducer (e.g. Kahan or DDPDD) would otherwise
-    // leak into the CAAS bounds and mass totals.
+    // ----- Step 6: global mass sums of every field, order-independent (integer reproducible sums
+    // over owned rows; one batch for all fields)
 #ifdef MOAB_HAVE_MPI
     MPI_Comm reduce_comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
-#else
-    int reduce_comm = 0;  // serial build: comm unused but kept for API symmetry
-#endif
-#ifdef MOAB_HAVE_MPI
     moab::IntegerReprosum repro( reduce_comm );
 #else
     moab::IntegerReprosum repro;
 #endif
-    // Build the ownership mask once (rowGids[i] >= 0 ↔ owned).
-    const std::vector< int >& reduce_mask = rowGids;
-    // Batched reduction: one MPI_Allreduce for the per-field metadata
-    // (gmax_exp / gmin_exp / max_nsummands across the 5 fields) and one
-    // MPI_Allreduce for the concatenated integer-vector encoding of all 5
-    // fields. Bit-for-bit identical to calling sum_masked() five times
-    // separately (each field still uses its own per-field metadata and
-    // decode pass), but goes from 10 collective calls to 2.
-    const std::vector< std::vector< double > > caasFields = {
-        massLowPerRow, massHiUnclippedPerRow, clipDefectPerRow,
-        capLowPerRow, capHighPerRow };
     std::vector< double > caasGsums;
     clock.next( at::CAAS_COLLECTIVES );
-    repro.sum_masked_batch( caasFields, reduce_mask, caasGsums );
+    repro.sum_masked_batch( caasFields, rowGids, caasGsums );
     clock.next( at::CAAS_LIMITER );
-    const double M_low          = caasGsums[0];
-    const double M_hi_unclipped = caasGsums[1];
-    const double dM_clip        = caasGsums[2];
-    const double cap_low_g      = caasGsums[3];
-    const double cap_high_g     = caasGsums[4];
 
-    // ----- Step 8: total mass deficit between low-order and clipped high-order
-    // The redistribution must drive the (clipped) high-order solution back to
-    // the low-order mass. MCT's seq_nlmap_avNormArr (line 616) computes this
-    // in EXACTLY the following 2-step form, and floating-point rounding makes
-    // it FP-different from the algebraically-equivalent (M_low - M_hi_clip):
-    //
-    //     ! MCT (Fortran array assignment, evaluated element-wise)
-    //     gwts(k) = gwts(k)          ! gwts(k) holds dM_clip after reprosum
-    //             + (glbl_masses(k)  ! M_low
-    //                - glbl_masses(natt+k))   ! M_hi_unclipped
-    //
-    // Reproducing MCT's exact bit pattern requires:
-    //   (a) reducing the UNCLIPPED per-cell high-order mass directly via
-    //       reprosum, NOT deriving it as M_hi_clip + dM_clip — that derivation
-    //       drops 1-2 ULP because reprosum is exact only on its inputs.
-    //       => see massHiUnclippedPerRow above.
-    //   (b) computing dM_total in MCT's order: subtract first, then add.
-    //
-    // Sign: dM_total > 0 means low-order carries more mass than the clipped
-    // high-order, so we need to ADD mass; dM_total < 0 means we need to REMOVE.
-    //
-    const double diff     = M_low - M_hi_unclipped;           // step 1: subtraction
-    const double dM_total = dM_clip + diff;                   // step 2: addition (MCT order)
-
-    // ----- Step 9: redistribute -------------------------------------------
-    // For BfB with MCT seq_nlmap_avNormArr we MUST match its FP operation
-    // order exactly. MCT does, per cell:
-    //     y = max(lo, min(hi, nl_avp_o(k,j)))                 ! re-clip
-    //     nl_avp_o(k,j) = y + ((hi - y)/tmp)*gwts(k)           ! line 648 / 662
-    // i.e. divide-then-multiply, with the loop-invariant denominator
-    // (cap_high_g or cap_low_g) and numerator (dM_total) NOT precomputed
-    // into a single `scale = dM_total/cap_g`. Doing so introduces ULP-level
-    // per-cell differences (a/b*c reorders to (c/b)*a). Similarly the
-    // earlier MOAB pattern computed `room = (hi-yc)*area` and then
-    // `room/area`, which doesn't algebraically cancel in FP and added two
-    // extra roundings per cell. The straightforward `(hi - yc)/cap_g *
-    // dM_total` form below matches MCT bit-for-bit.
-    if( dM_total > 0.0 && cap_high_g > 0.0 )
+    // ----- Steps 7-9, per field: redistribute the mass defect within the bounds (MCT's operation
+    // order), clip to the global bounds, store
+    for( size_t f = 0; f < nf; ++f )
     {
+        const double M_low          = caasGsums[5 * f + 0];
+        const double M_hi_unclipped = caasGsums[5 * f + 1];
+        const double dM_clip        = caasGsums[5 * f + 2];
+        const double cap_low_g      = caasGsums[5 * f + 3];
+        const double cap_high_g     = caasGsums[5 * f + 4];
+        const double diff           = M_low - M_hi_unclipped;  // step 1: subtraction
+        const double dM_total       = dM_clip + diff;          // step 2: addition (MCT order)
+        std::vector< double >& y        = solT[f];
+        const std::vector< double >& lo = lcl_lo[f];
+        const std::vector< double >& hi = lcl_hi[f];
+        if( dM_total > 0.0 && cap_high_g > 0.0 )
+        {
+            for( size_t i = 0; i < nTargetDofs; i++ )
+            {
+                const double area = tgtAreas[i];
+                const double yc   = y[i];
+                if( area > 0.0 ) y[i] = yc + ( ( hi[i] - yc ) / cap_high_g ) * dM_total;
+            }
+        }
+        else if( dM_total < 0.0 && cap_low_g > 0.0 )
+        {
+            for( size_t i = 0; i < nTargetDofs; i++ )
+            {
+                const double area = tgtAreas[i];
+                const double yc   = y[i];
+                if( area > 0.0 ) y[i] = yc + ( ( yc - lo[i] ) / cap_low_g ) * dM_total;
+            }
+        }
+        // global bounds (MCT clips to the field's global range, not the tighter per-row bounds)
+        const double g_lo               = gBounds[2 * f];
+        const double g_hi               = -gBounds[2 * f + 1];
+        const std::vector< double >& yl = yLow[f];
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            const double area = tgtAreas[i];
-            const double yc   = solTTagVals[i];
-            if( area > 0.0 )
-                solTTagVals[i] = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
+            if( fabs( yl[i] ) < 1E-40 ) continue;
+            if( y[i] < g_lo ) y[i] = g_lo;
+            if( y[i] > g_hi ) y[i] = g_hi;
         }
+        clock.next( at::CAAS_TAG_IO );
+        MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTags[f], y.data() ), "Setting target tag data failed" );
+        clock.next( at::CAAS_LIMITER );
     }
-    else if( dM_total < 0.0 && cap_low_g > 0.0 )
-    {
-        for( size_t i = 0; i < nTargetDofs; i++ )
-        {
-            const double area = tgtAreas[i];
-            const double yc   = solTTagVals[i];
-            if( area > 0.0 )
-                solTTagVals[i] = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
-        }
-    }
-
-    // Final hard clip for floating-point safety, against UNSCALED global
-    // extrema (Item 4). MCT's seq_nlmap_avNormArr does:
-    //   if (avp_o(k,j) == 0) cycle             ! 0-mask skip
-    //   nl_avp_o%rAttr(k,j) = max(gmins(k), min(gmaxs(k), nl_avp_o%rAttr(k,j)))
-    // Per-row bounds (lcl_lo/lcl_hi) are now SCALED by mapped_norm8wt and so
-    // would be a tighter clip than MCT applies; using global g_lo/g_hi keeps
-    // the safety net loose, as the reference algorithm intends. The 0-mask
-    // skip is critical: without it, target cells that were zeroed in Step 4
-    // (yLow == 0) get bumped from 0 up to g_lo when g_lo > 0 (e.g.
-    // positive-only fields like temperature/pressure), and the post-norm
-    // divide in the driver then amplifies that wrong value by 1/wghts at
-    // coastal coverage cells where wghts is tiny but nonzero.
-    for( size_t i = 0; i < nTargetDofs; i++ )
-    {
-        if( fabs(yLow[i]) < 1E-40 ) continue;
-        if( solTTagVals[i] < g_lo ) solTTagVals[i] = g_lo;
-        if( solTTagVals[i] > g_hi ) solTTagVals[i] = g_hi;
-    }
-
-    // Store result back to the target tag
-    clock.next( at::CAAS_TAG_IO );
-    MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTag, solTTagVals.data() ), "Setting target tag data failed" );
-
     return moab::MB_SUCCESS;
 }
 

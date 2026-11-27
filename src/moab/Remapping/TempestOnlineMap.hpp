@@ -593,6 +593,13 @@ class TempestOnlineMap : public OfflineMap
                                              TempestOnlineMap* loWeightMap,
                                              CAASType caasType = CAAS_LOCAL );
 
+    /// All fields of one call at once: the same per-field results as calling the one-field form for
+    /// each field, with the field-independent work and the reductions shared (4 collectives a call).
+    moab::ErrorCode ApplyWeightsWithDualMap( const std::vector< moab::Tag >& srcSolutionTags,
+                                             const std::vector< moab::Tag >& tgtSolutionTags,
+                                             TempestOnlineMap* loWeightMap,
+                                             CAASType caasType );
+
     ///	<summary>
     ///		Apply the weight matrix onto N source tags at once (sparse matrix times dense block)
     ///     and write N target tags. Each field's result is bit-for-bit identical to a call of
