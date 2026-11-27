@@ -2818,40 +2818,67 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         return moab::MB_FAILURE;
     }
 #endif
-    // per field: bounds, the y_lo == 0 masking, and the local part of the global bounds
-    std::vector< std::vector< double > > lcl_lo( nf ), lcl_hi( nf );
+    // per field: bounds, the y_lo == 0 masking, and the local part of the global bounds.
+    // The normalized source value v = x / norm8wt of each source dof is computed once per field
+    // (not once per stencil entry, about nnz / nSourceDofs times as often): the same division of the
+    // same operands, so the same bits. Fields are interleaved, so one pass over the stencil updates
+    // the bounds of all of them; min / max do not depend on the order.
+    std::vector< std::vector< double > > lcl_lo( nf, std::vector< double >( nTargetDofs, 1e308 ) ),
+        lcl_hi( nf, std::vector< double >( nTargetDofs, -1e308 ) );
     std::vector< double > gBounds( 2 * nf );  // { g_lo[f], -g_hi[f] }, reduced with MPI_MIN
     clock.next( at::CAAS_BOUNDS );
-    for( size_t f = 0; f < nf; ++f )
     {
-        const std::vector< double >& x = solS[f];
-        std::vector< double >& lo      = lcl_lo[f];
-        std::vector< double >& hi      = lcl_hi[f];
-        lo.assign( nTargetDofs, 1e308 );
-        hi.assign( nTargetDofs, -1e308 );
+        std::vector< double > xv( nSourceDofs * nf );  // xv[j * nf + f]
+        std::vector< char > skip( nSourceDofs, 0 );     // norm8wt ~ 0: the entry does not bound the row
+        for( size_t j = 0; j < nSourceDofs; ++j )
+        {
+            double n = 1.0;
+            if( hasNorm8wt )
+            {
+                n = srcNorm8wt[j];
+                if( fabs( n ) < 1E-20 )
+                {
+                    skip[j] = 1;
+                    continue;
+                }
+            }
+            for( size_t f = 0; f < nf; ++f )
+                xv[j * nf + f] = hasNorm8wt ? solS[f][j] / n : solS[f][j];
+        }
+        std::vector< double > rlo( nf ), rhi( nf );
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
             // a row without a valid matrix row keeps its initial (empty) bounds, as before
             if( !stRow[i] ) continue;
+            std::fill( rlo.begin(), rlo.end(), 1e308 );
+            std::fill( rhi.begin(), rhi.end(), -1e308 );
             for( int k = stPtr[i]; k < stPtr[i + 1]; ++k )
             {
                 const int srcIdx = stIdx[k];
-                double v         = x[srcIdx];
-                if( hasNorm8wt )
+                if( skip[srcIdx] ) continue;
+                const double* v = &xv[(size_t)srcIdx * nf];
+                for( size_t f = 0; f < nf; ++f )
                 {
-                    const double n = srcNorm8wt[srcIdx];
-                    if( fabs( n ) < 1E-20 ) continue;
-                    v /= n;
+                    if( v[f] < rlo[f] ) rlo[f] = v[f];
+                    if( v[f] > rhi[f] ) rhi[f] = v[f];
                 }
-                if( v < lo[i] ) lo[i] = v;
-                if( v > hi[i] ) hi[i] = v;
             }
-            if( lo[i] > hi[i] )
+            for( size_t f = 0; f < nf; ++f )
             {
-                lo[i] = 0.0;
-                hi[i] = 0.0;
+                if( rlo[f] > rhi[f] )
+                {
+                    rlo[f] = 0.0;
+                    rhi[f] = 0.0;
+                }
+                lcl_lo[f][i] = rlo[f];
+                lcl_hi[f][i] = rhi[f];
             }
         }
+    }
+    for( size_t f = 0; f < nf; ++f )
+    {
+        std::vector< double >& lo = lcl_lo[f];
+        std::vector< double >& hi = lcl_hi[f];
         // ----- Step 4: zero the bounds and the projection where y_lo == 0
         std::vector< double >& y        = solT[f];
         const std::vector< double >& yl = yLow[f];
