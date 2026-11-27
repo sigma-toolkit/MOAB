@@ -103,6 +103,11 @@ if(MOAB_HAVE_TEMPESTREMAP)
   set_target_properties( imoab_spmv_bench PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
   target_link_libraries( imoab_spmv_bench MOAB ${TEMPESTREMAP_LIBRARIES} )
 
+  # Coupler map application benchmark (dual-map CAAS + low-order apply, E3SM field counts, real maps)
+  add_executable( imoab_caas_bench imoab_caas_bench.cpp )
+  set_target_properties( imoab_caas_bench PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES}" )
+  target_link_libraries( imoab_caas_bench MOAB ${TEMPESTREMAP_LIBRARIES} )
+
 endif()
 
 if(ENABLE_PYMOAB)
