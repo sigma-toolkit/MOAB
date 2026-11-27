@@ -27,6 +27,7 @@
 #include "LinearRemapFV.h"
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/ApplyTimers.hpp"
 #include "moab/Remapping/IntegerReprosum.hpp"
 #include "moab/IntxMesh/IntxUtils.hpp"
 #include "DebugOutput.hpp"
@@ -2541,21 +2542,29 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 
     MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeightsWithDualMap" ) );
 
+    // Opt-in sub-phase timing (MOAB_APPLY_TIMERS); each next() closes the running phase
+    namespace at = moab::apply_timers;
+    at::PhaseClock clock;
+    clock.next( at::CAAS_TAG_IO );
+
     // Read source tag data from coverage mesh
     if( sents.size() )
         MB_CHK_SET_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), solSTagVals.data() ),
                         "Getting source tag data failed" );
 
     // Apply high-order projection only (no CAAS — bounds come from the low-order map)
+    clock.next( at::CAAS_HI_SPMV );
     MB_CHK_SET_ERR( this->ApplyWeights( solSTagVals, solTTagVals, false ),
                     "High-order projection failed" );
 
     // Write initial projection to target tag
+    clock.next( at::CAAS_TAG_IO );
     if( tents.size() )
         MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
                         "Setting target tag data failed" );
 
     if( caasType == CAAS_NONE || loWeightMap == nullptr ) return moab::MB_SUCCESS;
+    clock.next( at::CAAS_LIMITER );
 
     // =====================================================================
     // Dual-map CAAS (Clip-And-Assured-Sum) — bit-for-bit port of MCT's
@@ -2662,8 +2671,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 
     // ----- Step 2: low-order projection y_lo = Am * x ---------------------
     std::vector< double > yLow( nTargetDofs, 0.0 );
+    clock.next( at::CAAS_LO_SPMV );
     MB_CHK_SET_ERR( loWeightMap->ApplyWeights( solSTagVals, yLow, false ),
                     "Low-order projection failed" );
+    clock.next( at::CAAS_LIMITER );
 
     // ----- Step 2b: pull source norm8wt side-channel (if present) ---------
     //
@@ -2756,6 +2767,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // A(r,:)'s nonzero columns. The proof in the reference paper requires
     // bounds to come from the larger (high-order) stencil so the constraint
     // set is provably nonempty.
+    clock.next( at::CAAS_BOUNDS );
     std::vector< double > lcl_lo( nTargetDofs, 1e308 );
     std::vector< double > lcl_hi( nTargetDofs, -1e308 );
 
@@ -2897,7 +2909,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     {
         MPI_Comm comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
         int bndsGlobalErr = 0;
+        clock.next( at::CAAS_COLLECTIVES );
         MPI_Allreduce( &bndsLocalErr, &bndsGlobalErr, 1, MPI_INT, MPI_MAX, comm );
+        clock.next( at::CAAS_LIMITER );
         if( bndsGlobalErr )
         {
             int myRank = 0;
@@ -2965,8 +2979,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     {
         MPI_Comm comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
         double tmp_min = g_lo, tmp_max = g_hi;
+        clock.next( at::CAAS_COLLECTIVES );
         MPI_Allreduce( &tmp_min, &g_lo, 1, MPI_DOUBLE, MPI_MIN, comm );
         MPI_Allreduce( &tmp_max, &g_hi, 1, MPI_DOUBLE, MPI_MAX, comm );
+        clock.next( at::CAAS_LIMITER );
     }
 #endif
 
@@ -2980,6 +2996,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // (equivalent to srcNorm8wt(l) == 1 everywhere — consistent with the
     // bounds-extraction fallback above).
     std::vector< double > mappedNorm8wt( nTargetDofs, 0.0 );
+    clock.next( at::CAAS_LO_SPMV );
     if( hasNorm8wt )
     {
         MB_CHK_SET_ERR( loWeightMap->ApplyWeights( srcNorm8wt, mappedNorm8wt, false ),
@@ -2991,6 +3008,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         MB_CHK_SET_ERR( loWeightMap->ApplyWeights( srcOnes, mappedNorm8wt, false ),
                         "Mapped-norm8wt computation (low-order on ones) failed" );
     }
+    clock.next( at::CAAS_LIMITER );
 
     // ----- Step 4d: scale per-row bounds by mapped norm8wt (Item 2).
     // MCT does this inside the CAAS loop:
@@ -3165,7 +3183,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         massLowPerRow, massHiUnclippedPerRow, clipDefectPerRow,
         capLowPerRow, capHighPerRow };
     std::vector< double > caasGsums;
+    clock.next( at::CAAS_COLLECTIVES );
     repro.sum_masked_batch( caasFields, reduce_mask, caasGsums );
+    clock.next( at::CAAS_LIMITER );
     const double M_low          = caasGsums[0];
     const double M_hi_unclipped = caasGsums[1];
     const double dM_clip        = caasGsums[2];
@@ -3250,6 +3270,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     }
 
     // Store result back to the target tag
+    clock.next( at::CAAS_TAG_IO );
     if( tents.size() )
         MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
                         "Setting target tag data failed" );

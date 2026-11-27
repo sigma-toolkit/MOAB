@@ -74,6 +74,7 @@
 #endif
 #include "DebugOutput.hpp"
 #include "moab/iMOAB.h"
+#include "moab/Remapping/ApplyTimers.hpp"
 #include <cstdlib>
 #include <limits>
 
@@ -327,6 +328,48 @@ ErrCode iMOAB_InitializeFortran()
  *
  * @see iMOAB_Initialize()
  */
+// Rank 0 prints the opt-in apply/exchange sub-phase timers (MOAB_APPLY_TIMERS): per phase, the
+// min / avg / max over ranks of each rank's total seconds, and calls on rank 0. Collective over
+// MPI_COMM_WORLD when the timers are enabled, so every rank must reach iMOAB_Finalize then.
+static void report_apply_timers()
+{
+    namespace at = moab::apply_timers;
+    if( !at::enabled() ) return;
+    const at::Stat* st = at::stats();
+    double sec[at::NUM_PHASES];
+    long calls[at::NUM_PHASES];
+    for( int p = 0; p < at::NUM_PHASES; ++p )
+    {
+        sec[p]   = st[p].seconds;
+        calls[p] = st[p].calls;
+    }
+    int rank = 0, size = 1;
+    double mn[at::NUM_PHASES], mx[at::NUM_PHASES], sm[at::NUM_PHASES];
+    std::copy( sec, sec + at::NUM_PHASES, mn );
+    std::copy( sec, sec + at::NUM_PHASES, mx );
+    std::copy( sec, sec + at::NUM_PHASES, sm );
+#ifdef MOAB_HAVE_MPI
+    int initialized = 0, finalized = 0;
+    MPI_Initialized( &initialized );
+    MPI_Finalized( &finalized );
+    if( initialized && !finalized )
+    {
+        MPI_Comm_rank( MPI_COMM_WORLD, &rank );
+        MPI_Comm_size( MPI_COMM_WORLD, &size );
+        MPI_Reduce( sec, mn, at::NUM_PHASES, MPI_DOUBLE, MPI_MIN, 0, MPI_COMM_WORLD );
+        MPI_Reduce( sec, mx, at::NUM_PHASES, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD );
+        MPI_Reduce( sec, sm, at::NUM_PHASES, MPI_DOUBLE, MPI_SUM, 0, MPI_COMM_WORLD );
+    }
+#endif
+    if( rank ) return;
+    std::printf( "[MOAB_APPLY_TIMERS] seconds per rank over %d ranks (min / avg / max), calls on rank 0\n", size );
+    for( int p = 0; p < at::NUM_PHASES; ++p )
+        if( mx[p] > 0.0 || calls[p] )
+            std::printf( "[MOAB_APPLY_TIMERS] %-40s %12.6f %12.6f %12.6f %10ld\n", at::name( p ), mn[p], sm[p] / size,
+                         mx[p], calls[p] );
+    std::fflush( stdout );
+}
+
 ErrCode iMOAB_Finalize()
 {
     // Decrement reference count
@@ -335,6 +378,8 @@ ErrCode iMOAB_Finalize()
     // Delete MOAB instance only when last user finalizes
     if( 0 == context.refCountMB )
     {
+        report_apply_timers();
+
         // Defensive sweep: if the caller forgot to deregister some apps, do it here so
         // their pgraph/tempestData/pcomm/ParCommGraph allocations get freed instead of
         // leaking. Collect pids first because iMOAB_DeregisterApplication erases entries
@@ -6753,6 +6798,9 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         useDualMapBounds = ( loWeightMap && caasType != moab::TempestOnlineMap::CAAS_NONE );
     }
 
+    // opt-in timing (MOAB_APPLY_TIMERS) of the whole call, by kind
+    moab::apply_timers::Scope callTimer( useDualMapBounds ? moab::apply_timers::APPLY_CAAS
+                                                          : moab::apply_timers::APPLY_PLAIN );
     if( useDualMapBounds )
     {
         for( size_t i = 0; i < srcTagHandles.size(); i++ )
@@ -6767,7 +6815,16 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         // target entities. ApplyWeightsWithDualMap uses the high-order
         // stencil to define [lo,hi] (per Bradley et al. 2019); the test
         // bounds must match for verification to be meaningful.
-        for( size_t i = 0; i < srcNames.size(); i++ )
+        // Diagnostic only: per-row bound tags (<field>_DualMapLoBound/HiBound) for verifying the CAAS
+        // output; nothing in the remap reads them back. Written when MOAB_CAAS_DIAGNOSTICS is set, and
+        // always in builds without NDEBUG. Skipping them changes no projected value.
+#ifdef NDEBUG
+        static const bool caasDiagnostics = ( std::getenv( "MOAB_CAAS_DIAGNOSTICS" ) != nullptr );
+#else
+        const bool caasDiagnostics = true;
+#endif
+        moab::apply_timers::Scope diagTimer( moab::apply_timers::CAAS_ROWBOUNDS_DIAG );
+        for( size_t i = 0; caasDiagnostics && i < srcNames.size(); i++ )
         {
             std::string loBoundName = srcNames[i] + "_DualMapLoBound";
             std::string hiBoundName = srcNames[i] + "_DualMapHiBound";

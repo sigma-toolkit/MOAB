@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "moab/ParCommGraph.hpp"
+#include "moab/Remapping/ApplyTimers.hpp"
 
 #include <algorithm>
 // we need to recompute adjacencies for merging to work
@@ -578,10 +579,14 @@ ErrorCode ParCommGraph::receive_mesh( MPI_Comm jcomm,
 // VSM: Why is the communicator never used. Remove the argument ?
 ErrorCode ParCommGraph::release_send_buffers()
 {
+    namespace at = moab::apply_timers;
+    at::PhaseClock clock;  // opt-in (MOAB_APPLY_TIMERS): waiting for the sends vs. freeing the buffers
+    clock.next( at::FREE_WAIT );
     int ierr, nsize = (int)sendReqs.size();
     std::vector< MPI_Status > mult_status;
     mult_status.resize( sendReqs.size() );
     ierr = MPI_Waitall( nsize, sendReqs.data(), mult_status.data() );
+    clock.next( at::FREE_DEALLOC );
 
     if( ierr != 0 ) return MB_FAILURE;
     // now we can free all buffers

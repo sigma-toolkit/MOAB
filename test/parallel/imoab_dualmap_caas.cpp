@@ -41,6 +41,7 @@
 #include "moab/ParallelComm.hpp"
 #include "MBParallelConventions.h"
 #include "moab/iMOAB.h"
+#include <cstdlib>
 #include "TestUtil.hpp"
 #include "moab/CpuTimer.hpp"
 #include "moab/ProgOptions.hpp"
@@ -141,6 +142,9 @@ static int gather_and_write_digest( MPI_Comm comm,
 
 int main( int argc, char* argv[] )
 {
+    // this test checks the CAAS output against the per-row bound tags, which iMOAB writes only on
+    // request in optimized (NDEBUG) builds
+    setenv( "MOAB_CAAS_DIAGNOSTICS", "1", 1 );
     moab::CpuTimer timer;
     double timer_ops;
     std::string opName;
