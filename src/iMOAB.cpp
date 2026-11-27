@@ -3436,8 +3436,18 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     Range local_ents;
     MB_CHK_ERR( context.MBI->get_entities_by_handle( local_set, local_ents ) );
 
+    // Decide collectively whether the received mesh is a point cloud. A receiver that got
+    // no entities (more receivers than partitioned cells) cannot tell from its own empty
+    // range, and resolve_shared_ents below is collective over the application communicator,
+    // so every rank must make the same choice.
+    int local_has_elems  = ( !local_ents.empty() && !local_ents.all_of_type( MBVERTEX ) ) ? 1 : 0;
+    int global_has_elems = 0;
+    if( MPI_SUCCESS !=
+        MPI_Allreduce( &local_has_elems, &global_has_elems, 1, MPI_INT, MPI_MAX, pco->comm() ) )
+        return moab::MB_FAILURE;
+
     // Only perform vertex merging for regular meshes (not point clouds)
-    if( !local_ents.all_of_type( MBVERTEX ) )
+    if( local_has_elems )
     {
         // Merge vertices only if we received data from multiple senders
         if( (int)senders_local.size() >= 2 )  // Need to remove duplicate vertices
@@ -3468,9 +3478,9 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
             MB_CHK_ERR( context.MBI->add_entities( local_set, new_verts ) );
         }
     }
-    else
-        // Mark this as a point cloud if we only have vertices
-        data.point_cloud = true;
+
+    // Mark this as a point cloud only if no rank received elements
+    if( 0 == global_has_elems ) data.point_cloud = true;
 
     if( !data.point_cloud )
     {
