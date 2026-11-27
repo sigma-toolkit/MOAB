@@ -4917,10 +4917,12 @@ static ErrCode set_aream_from_trivial_distribution( iMOAB_AppID pid, int N, std:
         for( size_t i = 0; i < nents_to_be_set; i++ )
         {
             int marker  = globalIds[i];         // Global ID we need area for
-            int to_proc = ( marker - 1 ) / nL;  // Rank that owns this ID in trivial layout
+            // Rank that owns this ID in trivial layout; with fewer IDs than ranks (nL == 0)
+            // the last rank owns every ID
+            int to_proc = ( nL > 0 ) ? ( marker - 1 ) / nL : size - 1;
 
             // Handle last rank which may own extra elements (N % size)
-            if( to_proc == size ) to_proc = size - 1;
+            if( to_proc >= size ) to_proc = size - 1;
 
             // Pack request tuple
             int n                  = TLreq.get_n();
