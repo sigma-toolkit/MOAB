@@ -1735,7 +1735,8 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         {
             int rowval  = vecRow[i] - 1;  // convert from 1-based (SCRIP) to 0-based
             int colval  = vecCol[i] - 1;
-            int to_proc = rowval / nPerPart;
+            // with fewer rows than ranks (nPerPart == 0) the last rank owns every row
+            int to_proc = ( nPerPart > 0 ) ? rowval / nPerPart : size - 1;
             if( to_proc >= size ) to_proc = size - 1;
 
             int n                = tl->get_n();
@@ -1761,8 +1762,8 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             {
                 int to_proc = -1;
                 int dof_val = owned_dof_ids[i] - 1;  // dofs are 1 based in the file, partition from 0 ?
-                to_proc     = dof_val / nPerPart;
-                if( to_proc == size ) to_proc = size - 1;
+                to_proc     = ( nPerPart > 0 ) ? dof_val / nPerPart : size - 1;
+                if( to_proc >= size ) to_proc = size - 1;
 
                 int n                  = tl_re.get_n();
                 tl_re.vi_wr[2 * n]     = to_proc;
