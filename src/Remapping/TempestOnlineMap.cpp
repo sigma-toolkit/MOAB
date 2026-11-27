@@ -2572,15 +2572,21 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     std::vector< std::vector< double > > solS( nf, std::vector< double >( nSourceDofs, 0.0 ) );
     std::vector< std::vector< double > > solT( nf, std::vector< double >( nTargetDofs, 0.0 ) );
 
-    // High-order projection of every field (no CAAS: bounds come from the low-order map)
+    // High-order projection of every field (no CAAS: bounds come from the low-order map). Several
+    // fields go through one sparse-matrix times dense-block product, bit-for-bit the per-field SpMV;
+    // MOAB_CAAS_SPMM=0 applies them one at a time instead (A/B switch, read per call).
+    const char* spmmEnv = std::getenv( "MOAB_CAAS_SPMM" );
+    const bool useSpmm  = nf > 1 && !( spmmEnv && std::string( spmmEnv ) == "0" );
+    clock.next( at::CAAS_TAG_IO );
     for( size_t f = 0; f < nf; ++f )
-    {
-        clock.next( at::CAAS_TAG_IO );
         MB_CHK_SET_ERR( sents.get( m_interface, srcSolutionTags[f], solS[f].data() ),
                         "Getting source tag data failed" );
-        clock.next( at::CAAS_HI_SPMV );
-        MB_CHK_SET_ERR( this->ApplyWeights( solS[f], solT[f], false ), "High-order projection failed" );
-    }
+    clock.next( at::CAAS_HI_SPMV );
+    if( useSpmm )
+        MB_CHK_SET_ERR( this->ApplyWeightsBatched( solS, solT ), "High-order projection failed" );
+    else
+        for( size_t f = 0; f < nf; ++f )
+            MB_CHK_SET_ERR( this->ApplyWeights( solS[f], solT[f], false ), "High-order projection failed" );
 
     // Without CAAS the high-order projection is the answer
     if( caasType == CAAS_NONE || loWeightMap == nullptr )
@@ -2693,8 +2699,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // ----- Step 2: low-order projection y_lo = Am * x, every field ----------
     std::vector< std::vector< double > > yLow( nf, std::vector< double >( nTargetDofs, 0.0 ) );
     clock.next( at::CAAS_LO_SPMV );
-    for( size_t f = 0; f < nf; ++f )
-        MB_CHK_SET_ERR( loWeightMap->ApplyWeights( solS[f], yLow[f], false ), "Low-order projection failed" );
+    if( useSpmm )
+        MB_CHK_SET_ERR( loWeightMap->ApplyWeightsBatched( solS, yLow ), "Low-order projection failed" );
+    else
+        for( size_t f = 0; f < nf; ++f )
+            MB_CHK_SET_ERR( loWeightMap->ApplyWeights( solS[f], yLow[f], false ), "Low-order projection failed" );
     clock.next( at::CAAS_LIMITER );
 
     // ----- Step 2b: source norm8wt side-channel (if present); field-independent

@@ -666,6 +666,95 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
 
 ///////////////////////////////////////////////////////////////////////////////
 
+// Forward application to several vectors at once (sparse matrix times dense block), as the
+// dual-map CAAS apply needs for its high- and low-order projections of every field. For every field
+// the result is bit-for-bit that of ApplyWeights( src[f], tgt[f], false ): the same scatter into the
+// matrix columns (a later duplicate overwrites an earlier one), the same per-row summation order and
+// expression (see spmmRowsBlock), and target entries with no matrix row are left as they are. The
+// member vectors are left as the per-field loop leaves them (last field's input and product).
+moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsBatched( const std::vector< std::vector< double > >& src,
+                                                             std::vector< std::vector< double > >& tgt )
+{
+    const int nf = static_cast< int >( src.size() );
+    if( nf == 0 ) return moab::MB_SUCCESS;
+    if( (int)tgt.size() != nf ) MB_SET_ERR( moab::MB_FAILURE, "Source and target vector lists differ in length" );
+    // the per-apply diagnostic dump (MBTEMPEST_DUMP_APPLY) is written by the per-field path
+    if( std::getenv( "MBTEMPEST_DUMP_APPLY" ) )
+    {
+        for( int f = 0; f < nf; ++f )
+            MB_CHK_ERR( this->ApplyWeights( const_cast< std::vector< double >& >( src[f] ), tgt[f], false ) );
+        return moab::MB_SUCCESS;
+    }
+    const size_t nsrc = src[0].size(), ntgt = tgt[0].size();
+    for( int f = 1; f < nf; ++f )
+        if( src[f].size() != nsrc || tgt[f].size() != ntgt )
+            MB_SET_ERR( moab::MB_FAILURE, "All fields must have the same source and target sizes" );
+
+    const size_t ncols = static_cast< size_t >( m_weightMatrix.cols() );
+    const size_t nrows = static_cast< size_t >( m_weightMatrix.rows() );
+    constexpr int NB   = 8;
+    MB_CHK_ERR( PrepareBatchedApply() );  // builds the forward plan if needed
+    const bool permuted    = m_reordered.permuted;
+    const int* cmap        = permuted ? m_reordered.colmap.data() : col_dtoc_dofmap.data();
+    const int* rmap        = permuted ? m_reordered.rowmap.data() : row_dtoc_dofmap.data();
+    const SpmvIndex* outer = permuted ? m_reordered.outer.data() : m_applyRowPtr.data();
+    const SpmvIndex* inner = permuted ? m_reordered.inner.data() : m_applyCol.data();
+    const double* vals     = permuted ? m_reordered.vals.data() : m_applyVal.data();
+    const bool threaded    = spmvUseThreads( static_cast< long >( m_applyVal.size() ) );
+
+    // gather: fill block f0/NB holds nb fields per column, X[f0*ncols + c*nb + j]; in increasing i,
+    // like the per-field scatter, so a later duplicate column wins
+    std::vector< double > X( ncols * nf, 0.0 ), Y( nrows * NB );
+    for( int f0 = 0; f0 < nf; f0 += NB )
+    {
+        const int nb = std::min( NB, nf - f0 );
+        double* xb   = X.data() + static_cast< size_t >( f0 ) * ncols;
+        for( size_t i = 0; i < nsrc; ++i )
+        {
+            const int c = cmap[i];
+            if( c < 0 ) continue;
+            double* xi = xb + static_cast< size_t >( c ) * nb;
+            for( int j = 0; j < nb; ++j )
+                xi[j] = src[f0 + j][i];
+        }
+    }
+    const int nr = static_cast< int >( nrows );
+    int f0       = 0;
+    auto blocks  = [&]( auto width ) {
+        constexpr int B = decltype( width )::value;
+        for( ; f0 + B <= nf; f0 += B )
+        {
+            const int fb       = ( f0 / NB ) * NB;
+            const int xstride  = std::min( NB, nf - fb );
+            const double* Xb   = X.data() + static_cast< size_t >( fb ) * ncols + ( f0 - fb );
+            spmmRowsBlock< B >( outer, inner, vals, Xb, xstride, Y.data(), nr, threaded );
+            for( size_t i = 0; i < ntgt; ++i )
+            {
+                const int r = rmap[i];
+                if( r < 0 ) continue;  // no matrix row: left as it is, as in the per-field path
+                const double* yr = Y.data() + static_cast< size_t >( r ) * B;
+                for( int j = 0; j < B; ++j )
+                    tgt[f0 + j][i] = yr[j];
+            }
+        }
+    };
+    blocks( std::integral_constant< int, 8 >() );
+    blocks( std::integral_constant< int, 4 >() );
+    blocks( std::integral_constant< int, 2 >() );
+    blocks( std::integral_constant< int, 1 >() );
+
+    // member state as after the per-field loop: the last field's input and product
+    m_rowVector.setZero();
+    m_colVector.setZero();
+    const std::vector< double >& last = src[nf - 1];
+    for( size_t i = 0; i < nsrc; ++i )
+        if( col_dtoc_dofmap[i] >= 0 ) m_colVector( col_dtoc_dofmap[i] ) = last[i];
+    deterministicSparseMatVecMulSorted( m_applyRowPtr, m_applyCol, m_applyVal, m_colVector, m_rowVector );
+    return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( const std::vector< moab::Tag >& srcSolutionTags,
                                                       const std::vector< moab::Tag >& tgtSolutionTags,
                                                       double default_projection )

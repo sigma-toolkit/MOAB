@@ -607,6 +607,10 @@ class TempestOnlineMap : public OfflineMap
     ///     in ascending global column id) with the same per-row accumulation. Forward application
     ///     only (no transpose), no CAAS.
     ///	</summary>
+    /// Forward application to several vectors at once; per field bit-for-bit ApplyWeights( src[f], tgt[f], false )
+    moab::ErrorCode ApplyWeightsBatched( const std::vector< std::vector< double > >& src,
+                                         std::vector< std::vector< double > >& tgt );
+
     moab::ErrorCode ApplyWeights( const std::vector< moab::Tag >& srcSolutionTags,
                                   const std::vector< moab::Tag >& tgtSolutionTags,
                                   double default_projection = 0.0 );
