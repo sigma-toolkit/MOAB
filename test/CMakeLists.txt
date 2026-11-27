@@ -226,6 +226,22 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     target_link_libraries( parmerge_test MOAB )
     add_test( Testparmerge_test ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/parmerge_test ${MPIEXEC_POSTFLAGS}  )
 
+    if ( MOAB_HAVE_HDF5_PARALLEL )
+      # iMOAB mesh migration between sender and receiver groups (reads and writes in parallel).
+      # 2 ranks: trivial and Zoltan migrations, including sender ranks that own no cells;
+      # 4 ranks adds the 4-sender layouts, two of them reading a 2-part file.
+      set_source_files_properties( parallel/migrate_test.cpp
+        COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+      add_executable( migrate_test parallel/migrate_test.cpp )
+      target_link_libraries( migrate_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+      foreach( np 2 4 )
+        add_test( NAME migrate_test_np${np}
+                  COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                          ${EXECUTABLE_OUTPUT_PATH}/migrate_test ${MPIEXEC_POSTFLAGS} )
+        set_tests_properties( migrate_test_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 )
+      endforeach()
+    endif ( MOAB_HAVE_HDF5_PARALLEL )
+
   endif ( MOAB_HAVE_HDF5 )
 
   # Shared vertices must get identical coordinates on every rank after a tolerant merge.

@@ -56,6 +56,12 @@ ErrorCode migrate_4_2( const char* filename );
 ErrorCode migrate_2_4( const char* filename );
 ErrorCode migrate_4_3( const char* filename );
 ErrorCode migrate_overlap( const char* filename );
+#ifdef MOAB_HAVE_ZOLTAN
+ErrorCode migrate_empty_senders_geom( const char* filename );
+ErrorCode migrate_empty_senders_graph( const char* filename );
+ErrorCode migrate_4_2_empty_senders_geom( const char* filename );
+ErrorCode migrate_4_2_empty_senders_graph( const char* filename );
+#endif
 
 // some global variables, used by all tests
 int rank, size, ierr;
@@ -64,6 +70,7 @@ int compid1, compid2;  // component ids are unique over all pes, and established
 int nghlay;            // number of ghost layers for loading the file
 int groupTasks[4];     // at most 4 tasks
 int startG1, startG2, endG1, endG2;
+int partMethod = 0;  // iMOAB_SendMesh repartition method: 0 trivial, 1 Zoltan graph, 2 Zoltan geometric
 
 MPI_Comm jcomm;  // will be a copy of the global
 MPI_Group jgroup;
@@ -95,6 +102,19 @@ int main( int argc, char* argv[] )
         num_errors += RUN_TEST_ARG2( migrate_4_3, filename.c_str() );
         num_errors += RUN_TEST_ARG2( migrate_overlap, filename.c_str() );
     }
+#ifdef MOAB_HAVE_ZOLTAN
+    // Zoltan repartitioning with sender ranks that own no cells (the file has fewer parts than the
+    // sender group): every sender must still take part in the collective partition, or the job hangs
+    const std::string onePart = TestDir + "unittest/onepart.h5m";  // 1 part: senders 1.. are empty
+    num_errors += RUN_TEST_ARG2( migrate_empty_senders_geom, onePart.c_str() );
+    num_errors += RUN_TEST_ARG2( migrate_empty_senders_graph, onePart.c_str() );
+    if( size >= 4 )
+    {
+        const std::string twoParts = TestDir + "unittest/Homme_2pt.h5m";  // 2 parts on 4 senders
+        num_errors += RUN_TEST_ARG2( migrate_4_2_empty_senders_geom, twoParts.c_str() );
+        num_errors += RUN_TEST_ARG2( migrate_4_2_empty_senders_graph, twoParts.c_str() );
+    }
+#endif
     if( rank == 0 )
     {
         if( !num_errors )
@@ -160,7 +180,7 @@ ErrorCode migrate( const char* filename, const char* outfile )
         CHECKRC( ierr, "can't register app2 " )
     }
 
-    int method = 0;  // trivial partition for sending
+    int method = partMethod;  // repartition method for sending
     if( comm1 != MPI_COMM_NULL )
     {
         std::string readopts(
@@ -181,6 +201,32 @@ ErrorCode migrate( const char* filename, const char* outfile )
         wopts = "PARALLEL=WRITE_PART;";
         ierr  = iMOAB_WriteMesh( pid2, outfile, wopts.c_str() );
         CHECKRC( ierr, "cannot write received mesh" )
+    }
+
+    // Every cell the senders read must arrive at exactly one receiver
+    {
+        int nverts[3], nelems[3], nblocks[3], nsbc[3], ndbc[3];
+        long counts[2] = { 0, 0 };  // cells on senders, cells on receivers (local contributions)
+        if( comm1 != MPI_COMM_NULL )
+        {
+            ierr = iMOAB_GetMeshInfo( pid1, nverts, nelems, nblocks, nsbc, ndbc );
+            CHECKRC( ierr, "cannot get sender mesh info" )
+            counts[0] = nelems[0];
+        }
+        if( comm2 != MPI_COMM_NULL )
+        {
+            ierr = iMOAB_GetMeshInfo( pid2, nverts, nelems, nblocks, nsbc, ndbc );
+            CHECKRC( ierr, "cannot get receiver mesh info" )
+            counts[1] = nelems[0];
+        }
+        long totals[2] = { 0, 0 };
+        MPI_Allreduce( counts, totals, 2, MPI_LONG, MPI_SUM, jcomm );
+        if( totals[0] == 0 || totals[0] != totals[1] )
+        {
+            if( rank == 0 )
+                printf( "Error: senders read %ld cells, receivers got %ld\n", totals[0], totals[1] );
+            return MB_FAILURE;
+        }
     }
 
     MPI_Barrier( jcomm );
@@ -318,3 +364,43 @@ ErrorCode migrate_overlap( const char* filename )
     endG2   = 2;
     return migrate( filename, "migrate_over.h5m" );
 }
+
+#ifdef MOAB_HAVE_ZOLTAN
+// all tasks send and receive; with a one-part file only task 0 owns cells
+static ErrorCode migrate_all_to_all( const char* filename, int method, const char* outfile )
+{
+    startG1 = startG2 = 0;
+    endG1 = endG2 = size - 1 < 3 ? size - 1 : 3;  // groupTasks holds at most 4 tasks
+    partMethod    = method;
+    ErrorCode rc  = migrate( filename, outfile );
+    partMethod    = 0;
+    return rc;
+}
+ErrorCode migrate_empty_senders_geom( const char* filename )
+{
+    return migrate_all_to_all( filename, 2, "migrate_empty_geom.h5m" );
+}
+ErrorCode migrate_empty_senders_graph( const char* filename )
+{
+    return migrate_all_to_all( filename, 1, "migrate_empty_graph.h5m" );
+}
+// 4 senders reading a 2-part file (2 of them empty), 2 receivers
+static ErrorCode migrate_4_2_method( const char* filename, int method, const char* outfile )
+{
+    startG1 = startG2 = 0;
+    endG1             = 3;
+    endG2             = 1;
+    partMethod        = method;
+    ErrorCode rc      = migrate( filename, outfile );
+    partMethod        = 0;
+    return rc;
+}
+ErrorCode migrate_4_2_empty_senders_geom( const char* filename )
+{
+    return migrate_4_2_method( filename, 2, "migrate42_empty_geom.h5m" );
+}
+ErrorCode migrate_4_2_empty_senders_graph( const char* filename )
+{
+    return migrate_4_2_method( filename, 1, "migrate42_empty_graph.h5m" );
+}
+#endif

@@ -3437,8 +3437,16 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     Range local_ents;
     MB_CHK_ERR( context.MBI->get_entities_by_handle( local_set, local_ents ) );
 
+    // Mesh or point cloud is decided over all receivers: a receiver that got nothing (no senders,
+    // e.g. more receivers than cells to share) holds an empty range, which all_of_type( MBVERTEX )
+    // calls "all vertices". Deciding locally made that rank a point cloud, so it skipped the
+    // collective resolve_shared_ents below that the receivers with cells were waiting in.
+    const int localHasCells = ( !local_ents.empty() && !local_ents.all_of_type( MBVERTEX ) ) ? 1 : 0;
+    int anyHasCells         = 0;
+    ierr = MPI_Allreduce( &localHasCells, &anyHasCells, 1, MPI_INT, MPI_MAX, receive );CHK_MPI_ERR( ierr );
+
     // Only perform vertex merging for regular meshes (not point clouds)
-    if( !local_ents.all_of_type( MBVERTEX ) )
+    if( anyHasCells )
     {
         // Merge vertices only if we received data from multiple senders
         if( (int)senders_local.size() >= 2 )  // Need to remove duplicate vertices

@@ -1189,14 +1189,15 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco, Range& owned, int 
     // would be a geometric partitioner, and met 2 would be a graph partitioner for method 1 we do
     // not need any ghost exchange
 
-    // find first edges that are shared
-    if( owned.empty() ) return MB_SUCCESS;  // nothing to do? empty partition is not allowed, maybe we should return
-                                            // error?
+    // A sender rank may own no cells (e.g. the component was read from a file with fewer parts than
+    // ranks). It must still go through every collective step below -- the crystal-router exchange
+    // for method 1 and the Zoltan partition for both methods -- with nothing to contribute;
+    // returning early here left the other senders waiting in Zoltan forever.
     Core* mb = (Core*)pco->get_moab();
 
     double t1, t2, t3;
     t1               = MPI_Wtime();
-    int primaryDim   = mb->dimension_from_handle( *owned.rbegin() );
+    int primaryDim   = owned.empty() ? 0 : mb->dimension_from_handle( *owned.rbegin() );
     int interfaceDim = primaryDim - 1;  // should be 1 or 2
     Range sharedEdges;
 
@@ -1214,8 +1215,10 @@ ErrorCode ParCommGraph::compute_partition( ParallelComm* pco, Range& owned, int 
     // these maps above will be empty for method 2 (geometry)
     if( 1 == met )
     {
-        MB_CHK_ERR( pco->get_shared_entities( /*int other_proc*/ -1, sharedEdges, interfaceDim,
-                                              /*const bool iface*/ true ) );
+        // a rank without cells has no interface; it only takes part in the exchange below
+        if( !owned.empty() )
+            MB_CHK_ERR( pco->get_shared_entities( /*int other_proc*/ -1, sharedEdges, interfaceDim,
+                                                  /*const bool iface*/ true ) );
 
 #ifdef VERBOSE
         std::cout << " on sender task " << pco->rank() << " number of shared interface cells " << sharedEdges.size()
