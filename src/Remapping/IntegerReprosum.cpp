@@ -231,6 +231,13 @@ void IntegerReprosum::encode_local( const std::vector< double >& vals,
     iv.assign( max_levels + extra_levels, 0 );
     if( md.max_nsummands == 0 ) return;
 
+    // 2^k for the scalings below, 1 <= k <= arr_max_shift <= 62. Multiplying by an exact power of
+    // two is exact here (the scaled values only grow and stay below 2^63), so it gives the same
+    // bits as std::ldexp without a library call per value and level.
+    double pow2[64];
+    for( int k = 0; k <= arr_max_shift && k < 64; ++k )
+        pow2[k] = std::ldexp( 1.0, k );
+
     auto iv_index = [extra_levels]( int level ) -> int { return level + ( extra_levels - 1 ); };
 
     for( size_t i = 0; i < vals.size(); ++i )
@@ -268,7 +275,7 @@ void IntegerReprosum::encode_local( const std::vector< double >& vals,
         if( ilevel > max_levels ) continue;  // smaller than smallest representable
 
         // First shift / truncate / accumulate.
-        double remainder = scale2( arr_frac, arr_shift );
+        double remainder = arr_frac * pow2[arr_shift];
         int64_t i_part   = static_cast< int64_t >( remainder );  // truncates toward 0
         iv[iv_index( ilevel )] += i_part;
         remainder -= static_cast< double >( i_part );
@@ -277,7 +284,7 @@ void IntegerReprosum::encode_local( const std::vector< double >& vals,
         while( remainder != 0.0 && ilevel < max_levels )
         {
             ++ilevel;
-            remainder = scale2( remainder, arr_max_shift );
+            remainder = remainder * pow2[arr_max_shift];
             i_part    = static_cast< int64_t >( remainder );
             iv[iv_index( ilevel )] += i_part;
             remainder -= static_cast< double >( i_part );
