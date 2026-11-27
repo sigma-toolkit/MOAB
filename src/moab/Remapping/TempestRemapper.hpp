@@ -284,6 +284,9 @@ class TempestRemapper : public Remapper
      */
     moab::ErrorCode ConvertMeshToTempest( Remapper::IntersectionContext ctx );
 
+    /// Make a point-cloud flag the same on every rank of the remapper's communicator (collective).
+    moab::ErrorCode AgreePointCloud( bool& flag );
+
     /**
      * @brief Get the TempestRemap mesh object according to the intersection context.
      *

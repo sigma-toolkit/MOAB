@@ -1723,8 +1723,11 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
 #ifdef MOAB_HAVE_MPI
     if( size > 1 )
     {
-        // Trivial row partitioning for redistribution
-        const int nPerPart = nB / size;
+        // Trivial row partitioning for redistribution: the rendezvous rank of a row. Both uses
+        // below must agree; nB < size (more ranks than rows) must not divide by zero.
+        const int nPerPart  = std::max( 1, nB / size );
+        const int nRanks    = size;
+        auto rendezvousRank = [nPerPart, nRanks]( int dof ) { return std::min( dof / nPerPart, nRanks - 1 ); };
 
         moab::TupleList* tl = new moab::TupleList;
         unsigned numr       = 1;
@@ -1735,8 +1738,7 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         {
             int rowval  = vecRow[i] - 1;  // convert from 1-based (SCRIP) to 0-based
             int colval  = vecCol[i] - 1;
-            int to_proc = rowval / nPerPart;
-            if( to_proc >= size ) to_proc = size - 1;
+            int to_proc = rendezvousRank( rowval );
 
             int n                = tl->get_n();
             tl->vi_wr[3 * n]     = to_proc;
@@ -1749,7 +1751,12 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         // Crystal router: redistribute entries by row ownership
         ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, *tl, 0 );
 
-        if( owned_dof_ids.size() > 0 )
+        // Redistribute by owned DoFs if any rank asked for them. Decided over all ranks: a rank
+        // that owns no target DoFs (an empty task) must still take part in the two exchanges
+        // below, or the others block in them; it then keeps no entries.
+        int localWants = owned_dof_ids.empty() ? 0 : 1, anyWants = 0;
+        MPI_Allreduce( &localWants, &anyWants, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+        if( anyWants )
         {
             // we need to send desired dof to the rendezvous point
             moab::TupleList tl_re;                                 //
@@ -1761,8 +1768,7 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
             {
                 int to_proc = -1;
                 int dof_val = owned_dof_ids[i] - 1;  // dofs are 1 based in the file, partition from 0 ?
-                to_proc     = dof_val / nPerPart;
-                if( to_proc == size ) to_proc = size - 1;
+                to_proc     = rendezvousRank( dof_val );
 
                 int n                  = tl_re.get_n();
                 tl_re.vi_wr[2 * n]     = to_proc;

@@ -606,6 +606,23 @@ ErrorCode TempestRemapper::ConvertAllMeshesToTempest()
     return moab::MB_SUCCESS;
 }
 
+// A mesh is a point cloud on every rank or on none. A rank that holds none of it (an empty task) sees
+// no entities and no vertices and cannot tell on its own; these flags guard collectives (the overlap
+// augmentation, the map statistics reduction), so a rank-local answer would hang the others.
+ErrorCode TempestRemapper::AgreePointCloud( bool& flag )
+{
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm && m_pcomm->size() > 1 )
+    {
+        int local = flag ? 1 : 0, global = 0;
+        if( MPI_SUCCESS != MPI_Allreduce( &local, &global, 1, MPI_INT, MPI_MAX, m_pcomm->comm() ) )
+            MB_SET_ERR( MB_FAILURE, "Cannot agree on the point cloud flag" );
+        flag = ( global != 0 );
+    }
+#endif
+    return MB_SUCCESS;
+}
+
 ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext ctx )
 {
     const bool outputEnabled = ( TempestRemapper::verbose && is_root );
@@ -628,6 +645,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
         {
             this->point_cloud_source = true;
         }
+        MB_CHK_ERR( AgreePointCloud( this->point_cloud_source ) );
     }
     else if( ctx == Remapper::CoveringMesh )
     {
@@ -648,6 +666,7 @@ ErrorCode TempestRemapper::ConvertMeshToTempest( Remapper::IntersectionContext c
                                                          &m_target_vertices, m_target_ordered ),
                         "Can't convert target mesh to Tempest" );
         if( m_target_entities.size() == 0 && m_target_vertices.size() != 0 ) this->point_cloud_target = true;
+        MB_CHK_ERR( AgreePointCloud( this->point_cloud_target ) );
     }
     else if( ctx == Remapper::OverlapMesh )  // Overlap mesh
     {

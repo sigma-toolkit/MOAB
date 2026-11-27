@@ -261,6 +261,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
   add_test( TestParallel
     ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/parallel_unit_tests ${MPIEXEC_POSTFLAGS} )
 
+  # iMOAB on tasks that hold no entities: collectives must complete, local queries return nothing
+  set_source_files_properties( parallel/imoab_empty_task.cpp
+    COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+  add_executable( imoab_empty_task parallel/imoab_empty_task.cpp )
+  target_link_libraries( imoab_empty_task MOAB ${TEMPESTREMAP_LIBRARIES} )
+  foreach( np 1 2 3 )
+    add_test( NAME imoab_empty_task_np${np}
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                      ${EXECUTABLE_OUTPUT_PATH}/imoab_empty_task ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( imoab_empty_task_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 120 )
+  endforeach()
+
   set_source_files_properties( parallel/pcomm_serial.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( pcomm_serial parallel/pcomm_serial.cpp )

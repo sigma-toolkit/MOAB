@@ -175,7 +175,11 @@ else
   MBCSLAM_TESTS =
 endif
 
-IMOAB_TESTS =
+# iMOAB on tasks that hold no entities: collectives must complete, local queries return nothing
+IMOAB_TESTS = imoab_empty_task
+if HAVE_TEMPESTREMAP
+imoab_empty_task_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+endif
 if ENABLE_FORTRAN
    IMOAB_TESTS += imoab_ptest imoab_ptest2
 if HAVE_TEMPESTREMAP
@@ -236,6 +240,7 @@ imoab_ptest_SOURCES = imoab_ptest.F
 imoab_coupler_fortran_SOURCES = imoab_coupler_fortran.F90
 imoab_coupler_caas_SOURCES = imoab_coupler_caas.F90
 imoab_ptest2_SOURCES = imoab_ptest2.cpp
+imoab_empty_task_SOURCES = imoab_empty_task.cpp
 hireconst_test_parallel_SOURCES = hireconst_test_parallel.cpp
 uref_hirec_test_parallel_SOURCES = uref_hirec_test_parallel.cpp ../geomObject.cpp
 migrate_test_SOURCES = migrate_test.cpp

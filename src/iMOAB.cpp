@@ -75,6 +75,7 @@
 #include "DebugOutput.hpp"
 #include "moab/iMOAB.h"
 #include <cstdlib>
+#include <limits>
 
 /* this is needed because of direct access to hdf5/mhdf */
 #ifdef MOAB_HAVE_HDF5
@@ -154,6 +155,9 @@ struct appData
     std::map< std::string, Tag > tagMap;
     std::vector< Tag > tagList;
     bool point_cloud;
+    // This task holds no vertices and no elements of the application (set by iMOAB_UpdateMeshInfo).
+    // Local-only queries may return early on such a task; anything collective must still run.
+    bool empty_task;
     bool is_fortran;
 
 #ifdef MOAB_HAVE_MPI
@@ -486,6 +490,7 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
     // set some default values
     app_data.num_ghost_layers = 0;
     app_data.point_cloud      = false;
+    app_data.empty_task       = true;
     app_data.is_fortran       = false;
 #ifdef MOAB_HAVE_TEMPESTREMAP
     app_data.secondary_file_set = app_data.file_set;
@@ -1274,6 +1279,7 @@ ErrCode iMOAB_UpdateMeshInfo( iMOAB_AppID pid )
 
     // check if the current mesh is just a point cloud
     data.point_cloud = ( ( data.primary_elems.size() == 0 && data.all_verts.size() > 0 ) || data.dimension == 0 );
+    data.empty_task  = data.all_verts.empty() && data.primary_elems.empty();
 
 #ifdef MOAB_HAVE_MPI
 
@@ -1298,11 +1304,21 @@ ErrCode iMOAB_UpdateMeshInfo( iMOAB_AppID pid )
         // Get local owned vertices
         MB_CHK_SET_ERR( pco->filter_pstatus( data.all_verts, PSTATUS_NOT_OWNED, PSTATUS_NOT, -1, &data.owned_verts ),
                         "can't filter ghost vertices" );
-        int local[2], global[2];
-        local[0] = data.owned_verts.size();
-        local[1] = data.owned_elems.size();
-        MPI_Allreduce( local, global, 2, MPI_INT, MPI_SUM, pco->comm() );
+        // One collective for the global counts and for what the application is (mesh dimension,
+        // point cloud). A task that holds nothing cannot tell on its own: locally it would look like
+        // a 0-dimensional point cloud, and code that branches on point_cloud or dimension around a
+        // collective would then take a different path on that task than on the others.
+        const int localDim = data.primary_elems.empty() ? 0 : data.dimension;
+        int local[5]       = { (int)data.owned_verts.size(), (int)data.owned_elems.size(), localDim == 1,
+                               localDim == 2, localDim == 3 };
+        int global[5];
+        MPI_Allreduce( local, global, 5, MPI_INT, MPI_SUM, pco->comm() );
         MB_CHK_SET_ERR( iMOAB_SetGlobalInfo( pid, &( global[0] ), &( global[1] ) ), "can't set global info" );
+        if( data.empty_task )
+        {
+            data.dimension   = global[4] ? 3 : ( global[3] ? 2 : ( global[2] ? 1 : 0 ) );
+            data.point_cloud = ( global[1] == 0 && global[0] > 0 );
+        }
     }
     else
     {
@@ -1529,8 +1545,8 @@ ErrCode iMOAB_GetVertexID( iMOAB_AppID pid, int* vertices_length, iMOAB_GlobalID
  */
 ErrCode iMOAB_GetVertexOwnership( iMOAB_AppID pid, int* vertices_length, int* visible_global_rank_ID )
 {
-    assert( vertices_length && *vertices_length );
-    assert( visible_global_rank_ID );
+    assert( vertices_length );
+    assert( visible_global_rank_ID || !*vertices_length );  // an empty task passes no array
 
     Range& verts = context.appDatas[*pid].all_verts;
 
@@ -1693,6 +1709,12 @@ ErrCode iMOAB_GetBlockInfo( iMOAB_AppID pid,
                             int* num_elements_in_block )
 {
     assert( global_block_ID );
+    if( context.appDatas[*pid].empty_task )  // a task with no entities holds no block elements
+    {
+        *vertices_per_element  = 0;
+        *num_elements_in_block = 0;
+        return moab::MB_SUCCESS;
+    }
 
     std::map< int, int >& matMap      = context.appDatas[*pid].matIndex;
     std::map< int, int >::iterator it = matMap.find( *global_block_ID );
@@ -1707,7 +1729,12 @@ ErrCode iMOAB_GetBlockInfo( iMOAB_AppID pid,
     Range blo_elems;
     MB_CHK_SET_ERR( context.MBI->get_entities_by_handle( matMeshSet, blo_elems ), "can't get block elements" );
 
-    if( blo_elems.empty() ) return moab::MB_FAILURE;
+    if( blo_elems.empty() )  // the block exists but holds nothing on this task
+    {
+        *vertices_per_element  = 0;
+        *num_elements_in_block = 0;
+        return moab::MB_SUCCESS;
+    }
 
     EntityType type = context.MBI->type_from_handle( blo_elems[0] );
 
@@ -1791,6 +1818,8 @@ ErrCode iMOAB_GetBlockElementConnectivities( iMOAB_AppID pid,
     assert( connectivity_length );  // ensure connectivity length argument is not null
 
     appData& data                     = context.appDatas[*pid];
+    // a task with no entities has nothing to report; only a zero-length request is consistent
+    if( data.empty_task ) return *connectivity_length == 0 ? moab::MB_SUCCESS : moab::MB_FAILURE;
     std::map< int, int >& matMap      = data.matIndex;
     std::map< int, int >::iterator it = matMap.find( *global_block_ID );
 
@@ -1805,10 +1834,10 @@ ErrCode iMOAB_GetBlockElementConnectivities( iMOAB_AppID pid,
 
     MB_CHK_SET_ERR( context.MBI->get_entities_by_handle( matMeshSet, elems ), "can't get block elements" );
 
-    if( elems.empty() ) return moab::MB_FAILURE;
+    if( elems.empty() ) return *connectivity_length == 0 ? moab::MB_SUCCESS : moab::MB_FAILURE;
 
     std::vector< EntityHandle > vconnect;
-    MB_CHK_SET_ERR( context.MBI->get_connectivity( &elems[0], elems.size(), vconnect ), "can't get connectivity" );
+    MB_CHK_SET_ERR( context.MBI->get_connectivity( elems.data(), elems.size(), vconnect ), "can't get connectivity" );
 
     if( *connectivity_length != (int)vconnect.size() )
     {
@@ -1877,6 +1906,9 @@ ErrCode iMOAB_GetElementOwnership( iMOAB_AppID pid,
 {
     assert( global_block_ID );        // ensure global block ID argument is not null
     assert( num_elements_in_block );  // ensure number of elements in block argument is not null
+    // a task with no entities has nothing to report; only a zero-length request is consistent
+    if( context.appDatas[*pid].empty_task )
+        return *num_elements_in_block == 0 ? moab::MB_SUCCESS : moab::MB_FAILURE;
 
     std::map< int, int >& matMap = context.appDatas[*pid].matIndex;
 
@@ -1893,7 +1925,7 @@ ErrCode iMOAB_GetElementOwnership( iMOAB_AppID pid,
 
     MB_CHK_SET_ERR( context.MBI->get_entities_by_handle( matMeshSet, elems ), "can't get block elements" );
 
-    if( elems.empty() ) return moab::MB_FAILURE;
+    if( elems.empty() ) return *num_elements_in_block == 0 ? moab::MB_SUCCESS : moab::MB_FAILURE;
 
     if( *num_elements_in_block != (int)elems.size() )
     {
@@ -1925,6 +1957,9 @@ ErrCode iMOAB_GetElementID( iMOAB_AppID pid,
 {
     assert( global_block_ID );        // ensure global block ID argument is not null
     assert( num_elements_in_block );  // ensure number of elements in block argument is not null
+    // a task with no entities has nothing to report; only a zero-length request is consistent
+    if( context.appDatas[*pid].empty_task )
+        return *num_elements_in_block == 0 ? moab::MB_SUCCESS : moab::MB_FAILURE;
 
     appData& data                = context.appDatas[*pid];
     std::map< int, int >& matMap = data.matIndex;
@@ -1941,7 +1976,7 @@ ErrCode iMOAB_GetElementID( iMOAB_AppID pid,
     Range elems;
     MB_CHK_SET_ERR( context.MBI->get_entities_by_handle( matMeshSet, elems ), "can't get block elements" );
 
-    if( elems.empty() ) return moab::MB_FAILURE;
+    if( elems.empty() ) return *num_elements_in_block == 0 ? moab::MB_SUCCESS : moab::MB_FAILURE;
 
     if( *num_elements_in_block != (int)elems.size() )
     {
@@ -2396,7 +2431,7 @@ ErrCode iMOAB_SetDoubleTagStorageWithGid( iMOAB_AppID pid,
     Tag gidTag = context.MBI->globalId_tag();
     std::vector< int > gids;
     gids.resize( nents_to_be_set );
-    MB_CHK_ERR( context.MBI->tag_get_data( gidTag, *ents_to_set, &gids[0] ) );
+    MB_CHK_ERR( context.MBI->tag_get_data( gidTag, *ents_to_set, gids.data() ) );
 
     // so we will need to set the tags according to the global id passed;
     // so the order in tag_storage_data is the same as the order in globalIds, but the order
@@ -2958,6 +2993,7 @@ ErrCode iMOAB_CreateVertices( iMOAB_AppID pid, int* coords_len, int* dim, double
     }
 
     int nverts = *coords_len / *dim;
+    if( nverts == 0 ) return moab::MB_SUCCESS;  // an empty task: nothing to create (create_vertices rejects 0)
 
     MB_CHK_ERR( context.MBI->create_vertices( coordinates, nverts, data.local_verts ) );
 
@@ -2981,29 +3017,27 @@ ErrCode iMOAB_CreateElements( iMOAB_AppID pid,
     ReadUtilIface* read_iface;
     MB_CHK_ERR( context.MBI->query_interface( read_iface ) );
 
-    EntityType mbtype = (EntityType)( *type );
-    EntityHandle actual_start_handle;
-    EntityHandle* array = nullptr;
-    MB_CHK_ERR(
-        read_iface->get_element_connect( *num_elem, *num_nodes_per_element, mbtype, 1, actual_start_handle, array ) );
-
-    // fill up with actual connectivity from input; assume the vertices are in order, and start
-    // vertex is the first in the current data vertex range
-    EntityHandle firstVertex = data.local_verts[0];
-
-    for( int j = 0; j < *num_elem * ( *num_nodes_per_element ); j++ )
+    // An empty task creates no elements, but still gets the (empty) block set, so every task ends up
+    // with the same sets (get_element_connect rejects a zero count, and there is no first vertex)
+    Range new_elems;
+    if( *num_elem > 0 )
     {
-        array[j] = connectivity[j] + firstVertex - 1;
-    }  // assumes connectivity uses 1 based array (from fortran, mostly)
-
-    Range new_elems( actual_start_handle, actual_start_handle + *num_elem - 1 );
-
-    MB_CHK_ERR( context.MBI->add_entities( data.file_set, new_elems ) );
-
-    data.primary_elems.merge( new_elems );
-
-    // add to adjacency
-    MB_CHK_ERR( read_iface->update_adjacencies( actual_start_handle, *num_elem, *num_nodes_per_element, array ) );
+        EntityType mbtype = (EntityType)( *type );
+        EntityHandle actual_start_handle;
+        EntityHandle* array = nullptr;
+        MB_CHK_ERR( read_iface->get_element_connect( *num_elem, *num_nodes_per_element, mbtype, 1,
+                                                     actual_start_handle, array ) );
+        EntityHandle firstVertex = data.local_verts[0];
+        for( int j = 0; j < *num_elem * ( *num_nodes_per_element ); j++ )
+        {
+            array[j] = connectivity[j] + firstVertex - 1;
+        }  // assumes connectivity uses 1 based array (from fortran, mostly)
+        new_elems.insert( actual_start_handle, actual_start_handle + *num_elem - 1 );
+        MB_CHK_ERR( context.MBI->add_entities( data.file_set, new_elems ) );
+        data.primary_elems.merge( new_elems );
+        // add to adjacency
+        MB_CHK_ERR( read_iface->update_adjacencies( actual_start_handle, *num_elem, *num_nodes_per_element, array ) );
+    }
 
     // organize all new elements in block, with the given block ID; if the block set is not
     // existing, create  a new mesh set;
@@ -3262,12 +3296,12 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
         // This allows each sender to know the total entity count for load balancing
 #if ( MPI_VERSION >= 2 )
         // Use "in place" option for efficiency (MPI 2.0+)
-        ierr = MPI_Allgather( MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, &number_elems_per_part[0], 1, MPI_INT, sender );
+        ierr = MPI_Allgather( MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, number_elems_per_part.data(), 1, MPI_INT, sender );
 #else
         // Fallback for older MPI versions
         {
             std::vector< int > all_tmp( size );
-            ierr = MPI_Allgather( &number_elems_per_part[rank], 1, MPI_INT, &all_tmp[0], 1, MPI_INT, sender );
+            ierr = MPI_Allgather( &number_elems_per_part[rank], 1, MPI_INT, all_tmp.data(), 1, MPI_INT, sender );
             number_elems_per_part = all_tmp;
         }
 #endif
@@ -3477,9 +3511,9 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
             MB_CHK_ERR( context.MBI->add_entities( local_set, new_verts ) );
         }
     }
-    else
-        // Mark this as a point cloud if we only have vertices
-        data.point_cloud = true;
+    // Same value on every receiver; reset as well as set, so a second receive into this
+    // application does not keep a stale classification from the first
+    data.point_cloud = !anyHasCells;
 
     if( !data.point_cloud )
     {
@@ -3498,7 +3532,7 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
             std::vector< int > vals;
             int rank = pco->rank();
             vals.resize( local_verts.size(), rank );
-            MB_CHK_ERR( context.MBI->tag_set_data( densePartTag, local_verts, &vals[0] ) );
+            MB_CHK_ERR( context.MBI->tag_set_data( densePartTag, local_verts, vals.data() ) );
         }
     }
     // Set the parallel partition tag to identify which process owns this mesh set
@@ -3798,6 +3832,29 @@ ErrCode iMOAB_FreeSenderBuffers( iMOAB_AppID pid, int* context_id )
     return moab::MB_SUCCESS;
 }
 
+// GLOBAL_DOFS (the spectral-element DoF ids, usually 16 per element) on every rank of comm, with one
+// agreed length. A rank that never loaded or received a spectral mesh (an empty task) has no such
+// tag; failing there alone would leave the other ranks blocked in the collectives that follow, so the
+// length is agreed collectively, the tag is created where it is missing, and every error is returned
+// on all ranks together.
+static ErrorCode get_global_dofs_tag( MPI_Comm comm, Tag& tag, int& length )
+{
+    tag           = nullptr;
+    int localLen  = 0;
+    ErrorCode rval = context.MBI->tag_get_handle( "GLOBAL_DOFS", tag );
+    if( MB_SUCCESS == rval && tag ) MB_CHK_ERR( context.MBI->tag_get_length( tag, localLen ) );
+    // { max length, -(min length over the ranks that have the tag) }
+    int local[2] = { localLen, localLen > 0 ? -localLen : std::numeric_limits< int >::min() }, global[2];
+    if( MPI_SUCCESS != MPI_Allreduce( local, global, 2, MPI_INT, MPI_MAX, comm ) ) return MB_FAILURE;
+    if( global[0] <= 0 ) MB_SET_ERR( MB_TAG_NOT_FOUND, "GLOBAL_DOFS tag exists on no rank" );
+    if( -global[1] != global[0] ) MB_SET_ERR( MB_FAILURE, "GLOBAL_DOFS tag has different lengths on different ranks" );
+    length = global[0];
+    if( localLen == 0 )
+        MB_CHK_ERR( context.MBI->tag_get_handle( "GLOBAL_DOFS", length, MB_TYPE_INTEGER, tag,
+                                                 MB_TAG_DENSE | MB_TAG_CREAT ) );
+    return MB_SUCCESS;
+}
+
 /**
  * @brief Compute communication graph between two components using rendezvous algorithm.
  * @ingroup iMOABParallel
@@ -3940,8 +3997,7 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
     if( 1 == *type1 || 1 == *type2 )
     {
         // Get GLOBAL_DOFS tag for spectral elements (usually 16 DOFs per element)
-        MB_CHK_ERR( context.MBI->tag_get_handle( "GLOBAL_DOFS", gdsTag ) );
-        MB_CHK_ERR( context.MBI->tag_get_length( gdsTag, lenTagType1 ) );  // Usually 16 DOFs per element
+        MB_CHK_ERR( get_global_dofs_tag( global, gdsTag, lenTagType1 ) );  // Usually 16 DOFs per element
     }
     Tag gidTag = context.MBI->globalId_tag();  // Standard GLOBAL_ID tag
 
@@ -3967,19 +4023,19 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
             assert( gdsTag );
             MB_CHK_ERR( context.MBI->get_entities_by_type( fset1, MBQUAD, ents_of_interest ) );
             valuesComp1.resize( ents_of_interest.size() * lenTagType1 );
-            MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, ents_of_interest, &valuesComp1[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, ents_of_interest, valuesComp1.data() ) );
         }
         else if( *type1 == 2 )  // Vertex-based coupling: get GLOBAL_ID from MBVERTEX entities
         {
             MB_CHK_ERR( context.MBI->get_entities_by_type( fset1, MBVERTEX, ents_of_interest ) );
             valuesComp1.resize( ents_of_interest.size() );
-            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, &valuesComp1[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, valuesComp1.data() ) );
         }
         else if( *type1 == 3 )  // Finite volume meshes: get GLOBAL_ID from 2D elements
         {
             MB_CHK_ERR( context.MBI->get_entities_by_dimension( fset1, 2, ents_of_interest ) );
             valuesComp1.resize( ents_of_interest.size() );
-            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, &valuesComp1[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, valuesComp1.data() ) );
         }
         else
         {
@@ -4045,19 +4101,19 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
             assert( gdsTag );
             MB_CHK_ERR( context.MBI->get_entities_by_type( fset2, MBQUAD, ents_of_interest ) );
             valuesComp2.resize( ents_of_interest.size() * lenTagType1 );
-            MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, ents_of_interest, &valuesComp2[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, ents_of_interest, valuesComp2.data() ) );
         }
         else if( *type2 == 2 )  // Vertex-based coupling: get GLOBAL_ID from MBVERTEX entities
         {
             MB_CHK_ERR( context.MBI->get_entities_by_type( fset2, MBVERTEX, ents_of_interest ) );
             valuesComp2.resize( ents_of_interest.size() );
-            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, &valuesComp2[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, valuesComp2.data() ) );
         }
         else if( *type2 == 3 )  // Finite volume meshes: get GLOBAL_ID from 2D elements
         {
             MB_CHK_ERR( context.MBI->get_entities_by_dimension( fset2, 2, ents_of_interest ) );
             valuesComp2.resize( ents_of_interest.size() );
-            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, &valuesComp2[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, valuesComp2.data() ) );
         }
         else
         {
@@ -4876,7 +4932,7 @@ static ErrCode set_aream_from_trivial_distribution( iMOAB_AppID pid, int N, std:
 
     Tag gidTag = context.MBI->globalId_tag();
     std::vector< int > globalIds( nents_to_be_set );
-    MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_to_set, &globalIds[0] ) );
+    MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_to_set, globalIds.data() ) );
 
     // =========================================================================
     // STEP 2: Serial path - direct mapping without communication
@@ -4916,10 +4972,9 @@ static ErrCode set_aream_from_trivial_distribution( iMOAB_AppID pid, int N, std:
         for( size_t i = 0; i < nents_to_be_set; i++ )
         {
             int marker  = globalIds[i];         // Global ID we need area for
-            int to_proc = ( marker - 1 ) / nL;  // Rank that owns this ID in trivial layout
-
-            // Handle last rank which may own extra elements (N % size)
-            if( to_proc == size ) to_proc = size - 1;
+            // Rank that owns this ID in the trivial layout: the reader gives rank r the stripe
+            // [r*nL, (r+1)*nL) and the last rank the remainder (all of it when N < size, nL = 0)
+            int to_proc = nL ? std::min( ( marker - 1 ) / nL, size - 1 ) : size - 1;
 
             // Pack request tuple
             int n                  = TLreq.get_n();
@@ -5060,7 +5115,12 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
     Tag gdsTag = nullptr;
     if( *srctype == 1 || *tgttype == 1 )
     {
+#ifdef MOAB_HAVE_MPI
+        int gdsLength = 0;
+        MB_CHK_ERR( get_global_dofs_tag( data_intx.pcomm->comm(), gdsTag, gdsLength ) );
+#else
         MB_CHK_ERR( context.MBI->tag_get_handle( "GLOBAL_DOFS", gdsTag ) );
+#endif
         assert( gdsTag );
     }
     //#endif
@@ -5086,21 +5146,21 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
         MB_CHK_ERR( context.MBI->tag_get_length( gdsTag, tgt_elem_dof_length ) );
         MB_CHK_ERR( context.MBI->get_entities_by_type( target_set, MBQUAD, tgt_ents_of_interest ) );
         tgtDofValues.resize( tgt_ents_of_interest.size() * tgt_elem_dof_length );
-        MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, tgt_ents_of_interest, &tgtDofValues[0] ) );
+        MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, tgt_ents_of_interest, tgtDofValues.data() ) );
     }
     else if( *tgttype == 2 )
     {
         // vertex global ids
         MB_CHK_ERR( context.MBI->get_entities_by_type( target_set, MBVERTEX, tgt_ents_of_interest ) );
         tgtDofValues.resize( tgt_ents_of_interest.size() * tgt_elem_dof_length );
-        MB_CHK_ERR( context.MBI->tag_get_data( gidTag, tgt_ents_of_interest, &tgtDofValues[0] ) );
+        MB_CHK_ERR( context.MBI->tag_get_data( gidTag, tgt_ents_of_interest, tgtDofValues.data() ) );
     }
     else if( *tgttype == 3 )  // for FV meshes, just get the global id of cell
     {
         // element global ids
         MB_CHK_ERR( context.MBI->get_entities_by_dimension( target_set, 2, tgt_ents_of_interest ) );
         tgtDofValues.resize( tgt_ents_of_interest.size() * tgt_elem_dof_length );
-        MB_CHK_ERR( context.MBI->tag_get_data( gidTag, tgt_ents_of_interest, &tgtDofValues[0] ) );
+        MB_CHK_ERR( context.MBI->tag_get_data( gidTag, tgt_ents_of_interest, tgtDofValues.data() ) );
     }
     else
     {
@@ -5173,7 +5233,7 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
         tgtDofValues.assign( tgtOrdered.size() * tgt_elem_dof_length, -1 );
         if( tgtOrdered.size() )
             MB_CHK_ERR( context.MBI->tag_get_data( dofTagTgt, tgtOrdered.data(), tgtOrdered.size(),
-                                                   &tgtDofValues[0] ) );
+                                                   tgtDofValues.data() ) );
     }
     weightMap->set_row_dc_dofs( tgtDofValues );  // will set row_dtoc_dofmap
 
@@ -5296,8 +5356,7 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
     int lenTagType1 = 1;
     if( *type == 1 )
     {
-        MB_CHK_ERR( context.MBI->tag_get_handle( "GLOBAL_DOFS", gdsTag ) );
-        MB_CHK_ERR( context.MBI->tag_get_length( gdsTag, lenTagType1 ) );  // usually it is 16
+        MB_CHK_ERR( get_global_dofs_tag( joint_communicator, gdsTag, lenTagType1 ) );  // usually it is 16
     }
     Tag gidTag = context.MBI->globalId_tag();
 
@@ -5316,19 +5375,19 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
             assert( gdsTag );
             MB_CHK_ERR( context.MBI->get_entities_by_type( fset1, MBQUAD, ents_of_interest ) );
             valuesComp1.resize( ents_of_interest.size() * lenTagType1 );
-            MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, ents_of_interest, &valuesComp1[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, ents_of_interest, valuesComp1.data() ) );
         }
         else if( *type == 2 )
         {
             MB_CHK_ERR( context.MBI->get_entities_by_type( fset1, MBVERTEX, ents_of_interest ) );
             valuesComp1.resize( ents_of_interest.size() );
-            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, &valuesComp1[0] ) );  // just global ids
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, valuesComp1.data() ) );  // just global ids
         }
         else if( *type == 3 )  // for FV meshes, just get the global id of cell
         {
             MB_CHK_ERR( context.MBI->get_entities_by_dimension( fset1, 2, ents_of_interest ) );
             valuesComp1.resize( ents_of_interest.size() );
-            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, &valuesComp1[0] ) );  // just global ids
+            MB_CHK_ERR( context.MBI->tag_get_data( gidTag, ents_of_interest, valuesComp1.data() ) );  // just global ids
         }
         else
         {
@@ -5670,7 +5729,7 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
             if( 2 == *type )
             {
                 values_entities.resize( verts.size() );  // just get the ids of vertices
-                MB_CHK_ERR( context.MBI->tag_get_data( gidTag, verts, &values_entities[0] ) );
+                MB_CHK_ERR( context.MBI->tag_get_data( gidTag, verts, values_entities.data() ) );
                 primary_ents = verts;
                 //return MB_SUCCESS;
             }
@@ -5703,7 +5762,7 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
                         EntityType entType = MBQUAD;
                         if( nnodes > 4 ) entType = MBPOLYGON;
                         if( nnodes < 4 ) entType = MBTRI;
-                        MB_CHK_SET_ERR( context.MBI->create_element( entType, &conn[0], nnodes, new_element ),
+                        MB_CHK_SET_ERR( context.MBI->create_element( entType, conn.data(), nnodes, new_element ),
                                         "can't create new element " );
                         primary_ents.insert( new_element );
                         cellMap[globalIdEl] = new_element;
@@ -5722,12 +5781,12 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
                 if( 1 == *type )
                 {
                     values_entities.resize( lenTagType1 * primary_ents.size() );
-                    MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, primary_ents, &values_entities[0] ) );
+                    MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, primary_ents, values_entities.data() ) );
                 }
                 else  // *type == 3
                 {
                     values_entities.resize( primary_ents.size() );  // just get the global ids !
-                    MB_CHK_ERR( context.MBI->tag_get_data( gidTag, primary_ents, &values_entities[0] ) );
+                    MB_CHK_ERR( context.MBI->tag_get_data( gidTag, primary_ents, values_entities.data() ) );
                 }
             }
         }  // end if( !has_intersection_coverage )
@@ -5739,12 +5798,12 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
             if( 1 == *type )
             {
                 values_entities.resize( lenTagType1 * primary_ents.size() );
-                MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, primary_ents, &values_entities[0] ) );
+                MB_CHK_ERR( context.MBI->tag_get_data( gdsTag, primary_ents, values_entities.data() ) );
             }
             else
             {
                 values_entities.resize( primary_ents.size() );
-                MB_CHK_ERR( context.MBI->tag_get_data( gidTag, primary_ents, &values_entities[0] ) );
+                MB_CHK_ERR( context.MBI->tag_get_data( gidTag, primary_ents, values_entities.data() ) );
             }
         }
 
@@ -5762,7 +5821,7 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
             values_entities.assign( covOrdered.size() * ndofs, -1 );
             if( covOrdered.size() )
                 MB_CHK_ERR( context.MBI->tag_get_data( dofTagSrc, covOrdered.data(), covOrdered.size(),
-                                                       &values_entities[0] ) );
+                                                       values_entities.data() ) );
         }
         // dump covering mesh in a file, to look at it
         // should be one covering mesh per task, should cover the target mesh set
@@ -5867,21 +5926,34 @@ ErrCode iMOAB_MigrateMapMesh( iMOAB_AppID pid1,
 #define USE_API
 static ErrCode ComputeSphereRadius( iMOAB_AppID pid, double* radius )
 {
+    // Collective over the application's ranks: every rank must get the same radius. A rank with no
+    // vertices (an empty task) cannot measure it, and answering 1.0 there made the rescale test in
+    // the callers come out differently on that rank alone (rescaling one rank's mesh only).
     moab::CartVect pos;
+    appData& data = context.appDatas[*pid];
+    Range& verts  = data.all_verts;
+    double local  = -1.0;  // no vertices here; any measured radius wins the max below
+    if( !verts.empty() )
+    {
+        moab::EntityHandle firstVertex = ( verts[0] );
 
-    Range& verts = context.appDatas[*pid].all_verts;
-    *radius      = 1.0;
-    if( verts.empty() ) return moab::MB_SUCCESS;
-    moab::EntityHandle firstVertex = ( verts[0] );
+        // coordinate data
+        MB_CHK_ERR( context.MBI->get_coords( &( firstVertex ), 1, (double*)&( pos[0] ) ) );
 
-    // coordinate data
-    MB_CHK_ERR( context.MBI->get_coords( &( firstVertex ), 1, (double*)&( pos[0] ) ) );
-
-    // compute the distance from origin
-    /// @todo We could do this in a loop to verify if the pid represents a spherical mesh
-    *radius = pos.length();
+        // compute the distance from origin
+        /// @todo We could do this in a loop to verify if the pid represents a spherical mesh
+        local = pos.length();
+    }
+    double global = local;
+#ifdef MOAB_HAVE_MPI
+    if( context.MPI_initialized && data.pcomm && data.pcomm->size() > 1 )
+        if( MPI_SUCCESS != MPI_Allreduce( &local, &global, 1, MPI_DOUBLE, MPI_MAX, data.pcomm->comm() ) )
+            return moab::MB_FAILURE;
+#endif
+    *radius = global > 0.0 ? global : 1.0;  // no vertices anywhere: keep the unit-sphere default
     return moab::MB_SUCCESS;
 }
+
 
 ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* n_tgt_ghost_layers )
 {
@@ -6741,7 +6813,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         {
             EntityHandle elem = sents[i];
             std::vector< double > locsolSTagVals( 16 );
-            MB_CHK_ERR( context.MBI->tag_get_data( ssolnTag, &elem, 1, &locsolSTagVals[0] ) );
+            MB_CHK_ERR( context.MBI->tag_get_data( ssolnTag, &elem, 1, locsolSTagVals.data() ) );
             int gid = -1;
             MB_CHK_ERR( context.MBI->tag_get_data( gidTag, &elem, 1, &gid ) );
             output_file << "\n" << gid << "-- \n\t";
