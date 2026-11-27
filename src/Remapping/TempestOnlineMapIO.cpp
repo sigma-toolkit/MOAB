@@ -1750,11 +1750,13 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         // Crystal router: redistribute entries by row ownership
         ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, *tl, 0 );
 
-        if( owned_dof_ids.size() > 0 )
+        // The rendezvous transfers below are collective over the communicator: a rank that
+        // owns no target dofs (more ranks than target cells) must still take part, with
+        // empty tuple lists, and keeps only the (no) entries it requested.
         {
             // we need to send desired dof to the rendezvous point
-            moab::TupleList tl_re;                                 //
-            tl_re.initialize( 2, 0, 0, 0, owned_dof_ids.size() );  // to proc, value
+            moab::TupleList tl_re;  //
+            tl_re.initialize( 2, 0, 0, 0, std::max< size_t >( 1, owned_dof_ids.size() ) );  // to proc, value
             tl_re.enableWriteAccess();
             // send first to rendez_vous point, decided by trivial partitioning
 
