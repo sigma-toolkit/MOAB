@@ -917,7 +917,7 @@ class TempestOnlineMap : public OfflineMap
     // each entry it reads, so the results do not depend on an earlier call.
     struct CaasWorkspace
     {
-        std::vector< std::vector< double > > solS, solT, yLow, lo, hi, caasFields;
+        std::vector< std::vector< double > > solS, solT, yLow, lo, hi;
         std::vector< double > xv, srcNorm8wt, mappedNorm8wt, srcOnes, tgtAreas, areamVals;
         std::vector< char > skip;
     };

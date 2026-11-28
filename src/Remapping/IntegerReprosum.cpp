@@ -89,20 +89,6 @@ inline int64_t i2pow( int k )
     return ( static_cast< int64_t >( 1 ) << k );
 }
 
-/// The exponent std::frexp returns (x = f * 2^e, 0.5 <= |f| < 1), read from the IEEE-754 bit
-/// pattern for normal numbers (e = biased exponent - 1022); std::frexp itself for zero, subnormal,
-/// infinite and NaN values. Same value as std::frexp in every case.
-inline int frexp_exp( double x )
-{
-    uint64_t b;
-    std::memcpy( &b, &x, sizeof b );
-    const int B = static_cast< int >( ( b >> 52 ) & 0x7ff );
-    if( B != 0 && B != 0x7ff ) return B - 1022;
-    int e;
-    std::frexp( x, &e );
-    return e;
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -232,139 +218,51 @@ IntegerReprosum::Metadata IntegerReprosum::compute_metadata( const std::vector< 
 //   level =  +max_levels        -> iv_index = max_levels + extra_levels - 1
 // ---------------------------------------------------------------------------
 
-void IntegerReprosum::encode_local( const std::vector< double >& vals,
-                                     const std::vector< int >* mask,
-                                     const Metadata& md,
-                                     std::vector< int64_t >& iv ) const
+void IntegerReprosum::Encoder::place( int d, int& ilevel, int& arr_shift ) const
 {
-    const int max_levels    = md.max_levels;
-    const int extra_levels  = md.extra_levels;
-    const int arr_max_shift = md.arr_max_shift;
-    const int gmax_exp      = md.gmax_exp;
-
-    iv.assign( max_levels + extra_levels, 0 );
-    if( md.max_nsummands == 0 ) return;
-
-    // 2^k for the scalings below, 1 <= k <= arr_max_shift <= 62. Multiplying by an exact power of
-    // two is exact here (the scaled values only grow and stay below 2^63), so it gives the same
-    // bits as std::ldexp without a library call per value and level.
-    double pow2[64];
-    for( int k = 0; k <= arr_max_shift && k < 64; ++k )
-        pow2[k] = std::ldexp( 1.0, k );
-
-    auto iv_index = [extra_levels]( int level ) -> int { return level + ( extra_levels - 1 ); };
-
-    // Level and first shift of a summand depend only on d = gmax_exp - (its exponent): the
-    // reference computation, tabulated once for the exponent range of this sum (gmin_exp..gmax_exp)
-    // instead of an integer division per summand; place() covers anything outside the table.
-    auto place = [arr_max_shift]( int d, int& ilevel, int& arr_shift ) {
-        arr_shift = arr_max_shift - d;
-        if( arr_shift < 1 )
-        {
-            ilevel    = ( 1 + d ) / arr_max_shift;
-            arr_shift = ilevel * arr_max_shift - d;
-            while( arr_shift < 1 )
-            {
-                arr_shift += arr_max_shift;
-                ilevel += 1;
-            }
-        }
-        else
-            ilevel = 1;
-    };
-    const int span = std::min( std::max( gmax_exp - md.gmin_exp, 0 ), 4096 );
-    std::vector< int > placeLevel( span + 1 ), placeShift( span + 1 );
-    for( int d = 0; d <= span; ++d )
-        place( d, placeLevel[d], placeShift[d] );
-
-    // Four partial integer vectors, summand i into part (i mod 4), added at the end: integer sums
-    // are exact and each partial sum is bounded like the whole one, so the result is the same; the
-    // updates of consecutive summands no longer wait on each other.
-    const size_t nlev = iv.size();
-    std::vector< int64_t > part4( 4 * nlev, 0 );
-
-    for( size_t i = 0; i < vals.size(); ++i )
+    // Level and first shift of a summand of exponent gmax_exp - d (the reference computation)
+    arr_shift = arr_max_shift - d;
+    if( arr_shift < 1 )
     {
-        if( mask && ( *mask )[i] < 0 ) continue;
-        const double x = vals[i];
-        if( x == 0.0 ) continue;
-
-        int64_t* acc = part4.data() + ( i & 3 ) * nlev;
-
-        uint64_t bits;
-        std::memcpy( &bits, &x, sizeof bits );
-        const int biased = static_cast< int >( ( bits >> 52 ) & 0x7ff );
-        const bool normal = biased != 0 && biased != 0x7ff;
-
-        int arr_exp;
-        double arr_frac = 0.0;
-        if( normal )
-            arr_exp = biased - 1022;  // the exponent std::frexp returns
-        else
-            arr_frac = std::frexp( x, &arr_exp );
-
-        // gmax_exp is supposed to be a global upper bound; if a summand
-        // exceeds it, the metadata reduction was wrong. Caller bug —
-        // skip silently rather than overflow the integer vector.
-        if( arr_exp > gmax_exp ) continue;
-
-        const int d = gmax_exp - arr_exp;
-        int ilevel, arr_shift;
-        if( d <= span )
+        ilevel    = ( 1 + d ) / arr_max_shift;
+        arr_shift = ilevel * arr_max_shift - d;
+        while( arr_shift < 1 )
         {
-            ilevel    = placeLevel[d];
-            arr_shift = placeShift[d];
-        }
-        else
-            place( d, ilevel, arr_shift );
-
-        if( ilevel > max_levels ) continue;  // smaller than smallest representable
-
-        if( normal )
-        {
-            // Integer form of the floating-point loop below, with the same digits. |x| = M * 2^(e-53)
-            // with M the 53-bit significand, so the fraction frexp returns is sign * M / 2^53. In the
-            // loop every step is exact (scaling by a power of two, truncation of a value below 2^62,
-            // subtraction of its integer part): level ilevel receives, with the sign of x, the next
-            // bits of M after the arr_shift (first level) or arr_max_shift (later levels) bits taken
-            // before, and the loop stops when the bits left are zero, i.e. remainder == 0.0.
-            const int64_t sgn = ( bits >> 63 ) ? -1 : 1;
-            const uint64_t M  = ( bits & ( ( UINT64_C( 1 ) << 52 ) - 1 ) ) | ( UINT64_C( 1 ) << 52 );
-            int r             = 53 - arr_shift;  // bits of M below the current level's last digit
-            uint64_t part     = r > 0 ? ( M >> r ) : ( M << -r );
-            uint64_t low      = r > 0 ? ( M & ( ( UINT64_C( 1 ) << r ) - 1 ) ) : 0;
-            acc[iv_index( ilevel )] += sgn * static_cast< int64_t >( part );
-            while( low != 0 && ilevel < max_levels )
-            {
-                ++ilevel;
-                r -= arr_max_shift;
-                part = r > 0 ? ( low >> r ) : ( low << -r );
-                low  = r > 0 ? ( low & ( ( UINT64_C( 1 ) << r ) - 1 ) ) : 0;
-                acc[iv_index( ilevel )] += sgn * static_cast< int64_t >( part );
-            }
-            continue;
-        }
-
-        // Subnormal (and non-finite) summands: the floating-point reference form.
-        // First shift / truncate / accumulate.
-        double remainder = arr_frac * pow2[arr_shift];
-        int64_t i_part   = static_cast< int64_t >( remainder );  // truncates toward 0
-        acc[iv_index( ilevel )] += i_part;
-        remainder -= static_cast< double >( i_part );
-
-        // Continue while remainder is non-zero and we still have levels.
-        while( remainder != 0.0 && ilevel < max_levels )
-        {
-            ++ilevel;
-            remainder = remainder * pow2[arr_max_shift];
-            i_part    = static_cast< int64_t >( remainder );
-            acc[iv_index( ilevel )] += i_part;
-            remainder -= static_cast< double >( i_part );
+            arr_shift += arr_max_shift;
+            ilevel += 1;
         }
     }
+    else
+        ilevel = 1;
+}
+
+void IntegerReprosum::Encoder::init( const Metadata& md )
+{
+    max_levels    = md.max_levels;
+    extra_levels  = md.extra_levels;
+    arr_max_shift = md.arr_max_shift;
+    gmax_exp      = md.gmax_exp;
+    nlev          = static_cast< size_t >( max_levels + extra_levels );
+    active        = md.max_nsummands != 0;
+    if( !active ) return;
+    // 2^k for the floating-point (subnormal) form: exact powers of two, the same bits as ldexp
+    for( int k = 0; k <= arr_max_shift && k < 64; ++k )
+        pow2[k] = std::ldexp( 1.0, k );
+    // placement depends only on d = gmax_exp - exponent: tabulated for this sum's exponent range
+    span = std::min( std::max( gmax_exp - md.gmin_exp, 0 ), 4096 );
+    placeLevel.resize( span + 1 );
+    placeShift.resize( span + 1 );
+    for( int d = 0; d <= span; ++d )
+        place( d, placeLevel[d], placeShift[d] );
+    // four partial integer vectors (summand i into part i mod 4), added in finish(): integer sums
+    // are exact and each partial sum is bounded like the whole one, so the result is the same
+    part4.assign( 4 * nlev, 0 );
+}
+
+void IntegerReprosum::Encoder::finish( int64_t* iv ) const
+{
     for( size_t k = 0; k < nlev; ++k )
         iv[k] = part4[k] + part4[nlev + k] + part4[2 * nlev + k] + part4[3 * nlev + k];
-
     // Postprocess: walk levels high-to-low (most-significant to least),
     // moving overflow into the lower-significance level. Same as the
     // Fortran "(a)" comment block at lines 1410–1432 of
@@ -372,16 +270,38 @@ void IntegerReprosum::encode_local( const std::vector< double >& vals,
     // overflow during the subsequent MPI_Allreduce(SUM).
     const int64_t shift_factor = i2pow( arr_max_shift );
     const int min_level        = -( extra_levels - 1 );
+    const int off              = extra_levels - 1;
     for( int level = max_levels; level >= min_level + 1; --level )
     {
-        const int idx = iv_index( level );
+        const int idx = level + off;
         if( std::llabs( iv[idx] ) >= shift_factor )
         {
             const int64_t carry = iv[idx] / shift_factor;
-            iv[iv_index( level - 1 )] += carry;
+            iv[idx - 1] += carry;
             iv[idx] -= carry * shift_factor;
         }
     }
+}
+
+// Normal summands are split with integer operations on the IEEE-754 bits (the significand's
+// next bits per level), which gives exactly the digits of the reference floating-point loop
+// (power-of-two scaling, truncation, subtraction of the integer part are all exact); subnormal
+// and non-finite summands use that floating-point loop. See Encoder::add.
+void IntegerReprosum::encode_local( const std::vector< double >& vals,
+                                     const std::vector< int >* mask,
+                                     const Metadata& md,
+                                     std::vector< int64_t >& iv ) const
+{
+    iv.assign( md.max_levels + md.extra_levels, 0 );
+    if( md.max_nsummands == 0 ) return;
+    Encoder enc;
+    enc.init( md );
+    for( size_t i = 0; i < vals.size(); ++i )
+    {
+        if( mask && ( *mask )[i] < 0 ) continue;
+        enc.add( vals[i], i );
+    }
+    enc.finish( iv.data() );
 }
 
 // ---------------------------------------------------------------------------
@@ -657,78 +577,38 @@ double IntegerReprosum::sum_masked( const std::vector< double >& vals,
     return decode_global( iv, md );
 }
 
-void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double > >& fields,
-                                         const std::vector< int >& mask,
-                                         std::vector< double >& gsums ) const
+bool IntegerReprosum::batch_threaded( size_t nsums, size_t nvalues )
 {
-    // -----------------------------------------------------------------------
-    // True batched reproducible sum: one MPI_Allreduce for ALL fields'
-    // metadata (gmax_exp / gmin_exp / max_nsummands), one MPI_Allreduce for
-    // ALL fields' encoded integer vectors concatenated end-to-end.
-    //
-    // Bit-for-bit identical to calling sum_masked() once per field: each
-    // field still gets its OWN per-field Metadata derived from its OWN
-    // global extrema, its OWN encode_local pass, and its OWN decode_global
-    // pass on its OWN segment of the concatenated int-vector. Only the
-    // network transport is fused. This drops 5 field-reductions from
-    //   5 * 2 = 10  collective calls  to  2  collective calls — the
-    // per-CAAS-call MPI cost that matters at scale.
-    // -----------------------------------------------------------------------
-    const size_t N = fields.size();
-    gsums.assign( N, 0.0 );
-    if( N == 0 ) return;
-
-    const std::vector< int >* mask_ptr = mask.empty() ? nullptr : &mask;
-
-    // ----- Phase 1: local extrema and count, per field --------------------
-    // local_arr layout per field f (3 ints): [count, max_exp, -min_exp]
-    // (negation trick so a single MPI_MAX recovers all three.)
-    // Fields are independent (own extrema, own metadata, own integer vector, own decode): with
-    // OpenMP they are spread over the threads, which cannot change any result. Threaded when the
-    // batch holds at least MOAB_REPROSUM_OMP_MIN values (default 20000).
 #ifdef _OPENMP
+    // Sums are independent (own extrema, metadata, integer vector, decode): spreading them over
+    // threads cannot change any result. Threaded when the batch holds at least
+    // MOAB_REPROSUM_OMP_MIN values (default 20000).
     static const size_t ompMin = []() {
         const char* env = std::getenv( "MOAB_REPROSUM_OMP_MIN" );
         return env ? static_cast< size_t >( std::atol( env ) ) : static_cast< size_t >( 20000 );
     }();
-    const bool threaded = N > 1 && N * fields[0].size() >= ompMin;
+    return nsums > 1 && nsums * nvalues >= ompMin;
+#else
+    (void)nsums;
+    (void)nvalues;
+    return false;
 #endif
-    std::vector< int > local_arr( 3 * N, 0 );
-#ifdef _OPENMP
-#pragma omp parallel for schedule( dynamic ) if( threaded )
-#endif
-    for( size_t f = 0; f < N; ++f )
-    {
-        const std::vector< double >& vals = fields[f];
-        int local_max_exp = std::numeric_limits< int >::min();
-        int local_min_exp = std::numeric_limits< int >::max();
-        int local_count   = 0;
-        for( size_t i = 0; i < vals.size(); ++i )
-        {
-            if( mask_ptr && ( *mask_ptr )[i] < 0 ) continue;
-            ++local_count;
-            const double v = vals[i];
-            if( v == 0.0 ) continue;
-            const int e = frexp_exp( v );
-            if( e > local_max_exp ) local_max_exp = e;
-            if( e < local_min_exp ) local_min_exp = e;
-        }
-        local_arr[3 * f + 0] = local_count;
-        local_arr[3 * f + 1] = local_max_exp;
-        local_arr[3 * f + 2] = -local_min_exp;
-    }
+}
 
-    // ----- Phase 2: ONE MPI_Allreduce for all fields' metadata ------------
+void IntegerReprosum::batch_metadata( const std::vector< int >& local_arr, std::vector< Metadata >& mds ) const
+{
+    const size_t N = local_arr.size() / 3;
+    // ONE MPI_Allreduce for all sums' [count, max_exp, -min_exp] (negation trick: one MPI_MAX)
     std::vector< int > global_arr( 3 * N, 0 );
 #ifdef MOAB_HAVE_MPI
-    MPI_Allreduce( local_arr.data(), global_arr.data(), static_cast< int >( 3 * N ),
-                   MPI_INT, MPI_MAX, m_comm );
+    MPI_Allreduce( local_arr.data(), global_arr.data(), static_cast< int >( 3 * N ), MPI_INT, MPI_MAX, m_comm );
+    int nproc = 1;
+    MPI_Comm_size( m_comm, &nproc );
 #else
     global_arr = local_arr;
 #endif
-
-    // ----- Phase 3: derive per-field Metadata locally (no MPI) -----------
-    std::vector< Metadata > mds( N );
+    // per-sum Metadata, derived locally exactly as compute_metadata does
+    mds.assign( N, Metadata() );
     for( size_t f = 0; f < N; ++f )
     {
         Metadata& md = mds[f];
@@ -753,12 +633,9 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
             continue;
         }
 
-        // Mirror compute_metadata's derivation byte-for-byte.
         const int omp_nthreads_local = 1;
-        int max_n = ( md.max_nsummands / omp_nthreads_local ) + 1;
+        int max_n                    = ( md.max_nsummands / omp_nthreads_local ) + 1;
 #ifdef MOAB_HAVE_MPI
-        int nproc = 1;
-        MPI_Comm_size( m_comm, &nproc );
         if( max_n < nproc * omp_nthreads_local ) max_n = nproc * omp_nthreads_local;
 #endif
         int e_of_max_n;
@@ -770,41 +647,32 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
         md.extra_levels = ( kI8Digits - 1 ) / md.arr_max_shift;
         if( md.extra_levels < 1 ) md.extra_levels = 1;
     }
+}
 
-    // ----- Phase 4: encode each field locally and concatenate -------------
-    std::vector< size_t > offsets( N + 1, 0 );
-    for( size_t f = 0; f < N; ++f )
-        offsets[f + 1] = offsets[f] + static_cast< size_t >( mds[f].max_levels + mds[f].extra_levels );
-    std::vector< int64_t > big_iv( offsets[N], 0 );
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule( dynamic ) if( threaded )
-#endif
-    for( size_t f = 0; f < N; ++f )
-    {
-        if( mds[f].max_nsummands == 0 ) continue;
-        std::vector< int64_t > iv;
-        encode_local( fields[f], mask_ptr, mds[f], iv );
-        std::copy( iv.begin(), iv.end(), big_iv.begin() + offsets[f] );
-    }
-
-    // ----- Phase 5: ONE MPI_Allreduce for all encoded vectors ------------
+void IntegerReprosum::batch_finish( std::vector< int64_t >& big_iv,
+                                    const std::vector< Metadata >& mds,
+                                    const std::vector< size_t >& offsets,
+                                    std::vector< double >& gsums,
+                                    bool threaded ) const
+{
+    (void)threaded;
+    const size_t N = mds.size();
+    // ONE MPI_Allreduce for all encoded vectors
 #ifdef MOAB_HAVE_MPI
     if( !big_iv.empty() )
     {
         std::vector< int64_t > out( big_iv.size() );
-        MPI_Allreduce( big_iv.data(), out.data(), static_cast< int >( big_iv.size() ),
-                       mpi_int64(), MPI_SUM, m_comm );
+        MPI_Allreduce( big_iv.data(), out.data(), static_cast< int >( big_iv.size() ), mpi_int64(), MPI_SUM, m_comm );
         big_iv.swap( out );
     }
 #endif
-
-    // ----- Phase 6: decode each field's segment ---------------------------
+    // decode each sum's segment
 #ifdef _OPENMP
 #pragma omp parallel for schedule( dynamic ) if( threaded )
 #endif
-    for( size_t f = 0; f < N; ++f )
+    for( long fl = 0; fl < (long)N; ++fl )
     {
+        const size_t f = (size_t)fl;
         if( mds[f].max_nsummands == 0 )
         {
             gsums[f] = 0.0;
@@ -813,6 +681,79 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
         std::vector< int64_t > seg( big_iv.begin() + offsets[f], big_iv.begin() + offsets[f + 1] );
         gsums[f] = decode_global( seg, mds[f] );
     }
+}
+
+void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double > >& fields,
+                                         const std::vector< int >& mask,
+                                         std::vector< double >& gsums ) const
+{
+    // -----------------------------------------------------------------------
+    // True batched reproducible sum: one MPI_Allreduce for ALL fields'
+    // metadata (gmax_exp / gmin_exp / max_nsummands), one MPI_Allreduce for
+    // ALL fields' encoded integer vectors concatenated end-to-end.
+    //
+    // Bit-for-bit identical to calling sum_masked() once per field: each
+    // field still gets its OWN per-field Metadata derived from its OWN
+    // global extrema, its OWN encode_local pass, and its OWN decode_global
+    // pass on its OWN segment of the concatenated int-vector. Only the
+    // network transport is fused.
+    // -----------------------------------------------------------------------
+    const size_t N = fields.size();
+    gsums.assign( N, 0.0 );
+    if( N == 0 ) return;
+
+    const std::vector< int >* mask_ptr = mask.empty() ? nullptr : &mask;
+    const bool threaded                = batch_threaded( N, fields[0].size() );
+    (void)threaded;
+
+    // ----- local extrema and count, per field: [count, max_exp, -min_exp]
+    std::vector< int > local_arr( 3 * N, 0 );
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( threaded )
+#endif
+    for( long fl = 0; fl < (long)N; ++fl )
+    {
+        const size_t f                    = (size_t)fl;
+        const std::vector< double >& vals = fields[f];
+        int local_max_exp                 = std::numeric_limits< int >::min();
+        int local_min_exp                 = std::numeric_limits< int >::max();
+        int local_count                   = 0;
+        for( size_t i = 0; i < vals.size(); ++i )
+        {
+            if( mask_ptr && ( *mask_ptr )[i] < 0 ) continue;
+            ++local_count;
+            const double v = vals[i];
+            if( v == 0.0 ) continue;
+            const int e = frexp_exp( v );
+            if( e > local_max_exp ) local_max_exp = e;
+            if( e < local_min_exp ) local_min_exp = e;
+        }
+        local_arr[3 * f + 0] = local_count;
+        local_arr[3 * f + 1] = local_max_exp;
+        local_arr[3 * f + 2] = -local_min_exp;
+    }
+
+    std::vector< Metadata > mds;
+    batch_metadata( local_arr, mds );
+
+    // ----- encode each field locally into its segment of the concatenated vector
+    std::vector< size_t > offsets( N + 1, 0 );
+    for( size_t f = 0; f < N; ++f )
+        offsets[f + 1] = offsets[f] + static_cast< size_t >( mds[f].max_levels + mds[f].extra_levels );
+    std::vector< int64_t > big_iv( offsets[N], 0 );
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( threaded )
+#endif
+    for( long fl = 0; fl < (long)N; ++fl )
+    {
+        const size_t f = (size_t)fl;
+        if( mds[f].max_nsummands == 0 ) continue;
+        std::vector< int64_t > iv;
+        encode_local( fields[f], mask_ptr, mds[f], iv );
+        std::copy( iv.begin(), iv.end(), big_iv.begin() + offsets[f] );
+    }
+
+    batch_finish( big_iv, mds, offsets, gsums, threaded );
 }
 
 }  // namespace moab

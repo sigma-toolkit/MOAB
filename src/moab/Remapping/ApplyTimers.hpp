@@ -46,7 +46,6 @@ namespace apply_timers
         D_LIM_SETUP,           // limiter: sizing and initializing the work arrays
         D_LIM_TAGS,            // limiter: norm8wt and aream reads, target areas
         D_LIM_MASK,            // limiter: y_lo == 0 masking and local global bounds
-        D_LIM_CLIP,            // limiter: bound scaling, clip, per-row CAAS quantities
         D_LIM_REDIST,          // limiter: redistribution and final clip
         NUM_PHASES
     };
@@ -72,7 +71,6 @@ namespace apply_timers
                                                  "  detail: limiter, array setup",
                                                  "  detail: limiter, norm8wt/aream",
                                                  "  detail: limiter, mask + bounds",
-                                                 "  detail: limiter, clip + sums in",
                                                  "  detail: limiter, redistribute" };
         return names[p];
     }

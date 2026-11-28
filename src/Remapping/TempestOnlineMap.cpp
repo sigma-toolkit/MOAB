@@ -3302,61 +3302,37 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     dclk.stop();
     const std::vector< int >& rowGids = S.rowGids;  // row ownership (cached with the stencil)
 
-    // ----- Step 5: per field, scale the bounds by mapped norm8wt, clip, and the per-row CAAS
-    // quantities (clip defect, room to lower / raise, low-order and unclipped masses)
-    dclk.next( at::D_LIM_SETUP );
-    std::vector< std::vector< double > >& caasFields = W.caasFields;  // every entry written below
-    sizeBlock( caasFields, 5 * nf, nTargetDofs );
-    dclk.next( at::D_LIM_CLIP );
-#ifdef _OPENMP
-#pragma omp parallel for schedule( dynamic ) if( thrF )
-#endif
-    for( size_t f = 0; f < nf; ++f )
-    {
-        std::vector< double >& lo = lcl_lo[f];
-        std::vector< double >& hi = lcl_hi[f];
-        std::vector< double >& y        = solT[f];
-        const std::vector< double >& yl = yLow[f];
-        std::vector< double >& massLowPerRow         = caasFields[5 * f + 0];
-        std::vector< double >& massHiUnclippedPerRow = caasFields[5 * f + 1];
-        std::vector< double >& clipDefectPerRow      = caasFields[5 * f + 2];
-        std::vector< double >& capLowPerRow          = caasFields[5 * f + 3];
-        std::vector< double >& capHighPerRow         = caasFields[5 * f + 4];
-        for( size_t i = 0; i < nTargetDofs; i++ )
+    // ----- Steps 5-6, fused: per field and row, the bounds scaled by the mapped norm8wt (step 4d),
+    // the clip, and the five per-row CAAS quantities (low-order mass, unclipped high-order mass,
+    // clip defect, room to lower, room to raise), summed globally and order-independently by the
+    // integer reproducible sum over owned rows. The quantities are generated where the sum reads
+    // them instead of being stored (twice per row: exponent pass and encoding pass); generating
+    // them changes nothing in memory, so both passes see the same values, the values of the former
+    // stored arrays, expression for expression.
+    const auto caasRow = [&]( size_t f, size_t i, double* out ) {
+        const double area = tgtAreas[i];
+        const double yv   = solT[f][i];  // y_hi (pre-clip)
+        const double w    = mappedNorm8wt[i];
+        const double lov  = lcl_lo[f][i] * w;
+        const double hiv  = lcl_hi[f][i] * w;
+        double yc         = yv;  // clipped value
+        double dm         = 0.0;
+        if( yv < lov )
         {
-            const double area = tgtAreas[i];
-            const double yv   = y[i];  // y_hi (pre-clip)
-            // bounds scaled by the mapped norm8wt (step 4d), in the same pass: the same product
-            const double w   = mappedNorm8wt[i];
-            const double lov = lo[i] * w;
-            const double hiv = hi[i] * w;
-            lo[i]            = lov;
-            hi[i]            = hiv;
-            double yc        = yv;  // clipped value
-            double dm         = 0.0;
-            if( yv < lov )
-            {
-                yc = lov;
-                dm = ( yv - lov ) * area;  // negative: cell exceeded below
-            }
-            else if( yv > hiv )
-            {
-                yc = hiv;
-                dm = ( yv - hiv ) * area;  // positive: cell exceeded above
-            }
-            clipDefectPerRow[i]      = dm;
-            capLowPerRow[i]          = ( yc - lov ) * area;  // room to subtract
-            capHighPerRow[i]         = ( hiv - yc ) * area;  // room to add
-            massLowPerRow[i]         = yl[i] * area;
-            massHiUnclippedPerRow[i] = yv * area;
-            y[i]                     = yc;
+            yc = lov;
+            dm = ( yv - lov ) * area;  // negative: cell exceeded below
         }
-    }
-
-    dclk.stop();
-
-    // ----- Step 6: global mass sums of every field, order-independent (integer reproducible sums
-    // over owned rows; one batch for all fields)
+        else if( yv > hiv )
+        {
+            yc = hiv;
+            dm = ( yv - hiv ) * area;  // positive: cell exceeded above
+        }
+        out[0] = yLow[f][i] * area;     // low-order mass
+        out[1] = yv * area;             // unclipped high-order mass
+        out[2] = dm;                    // clip defect
+        out[3] = ( yc - lov ) * area;  // room to subtract
+        out[4] = ( hiv - yc ) * area;  // room to add
+    };
 #ifdef MOAB_HAVE_MPI
     MPI_Comm reduce_comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
     moab::IntegerReprosum repro( reduce_comm );
@@ -3365,12 +3341,13 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
 #endif
     std::vector< double > caasGsums;
     clock.next( at::CAAS_COLLECTIVES );
-    repro.sum_masked_batch( caasFields, rowGids, caasGsums );
+    repro.sum_masked_generated( nf, 5, nTargetDofs, rowGids, caasRow, caasGsums );
     clock.next( at::CAAS_LIMITER );
 
     dclk.next( at::D_LIM_REDIST );
-    // ----- Steps 7-9, per field: redistribute the mass defect within the bounds (MCT's operation
-    // order), clip to the global bounds, store
+    // ----- Steps 7-9, per field: clip, redistribute the mass defect within the bounds (MCT's
+    // operation order), clip to the global bounds, store. The scaled bounds and the clipped value
+    // are recomputed with the expressions of the generator above.
 #ifdef _OPENMP
 #pragma omp parallel for schedule( dynamic ) if( thrF )
 #endif
@@ -3383,28 +3360,30 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         const double cap_high_g     = caasGsums[5 * f + 4];
         const double diff           = M_low - M_hi_unclipped;  // step 1: subtraction
         const double dM_total       = dM_clip + diff;          // step 2: addition (MCT order)
+        const int mode = ( dM_total > 0.0 && cap_high_g > 0.0 ) ? 1 : ( ( dM_total < 0.0 && cap_low_g > 0.0 ) ? -1 : 0 );
         std::vector< double >& y        = solT[f];
         const std::vector< double >& lo = lcl_lo[f];
         const std::vector< double >& hi = lcl_hi[f];
-        if( dM_total > 0.0 && cap_high_g > 0.0 )
+        for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            for( size_t i = 0; i < nTargetDofs; i++ )
-            {
-                const double area = tgtAreas[i];
-                const double yc   = y[i];
-                if( area > 0.0 ) y[i] = yc + ( ( hi[i] - yc ) / cap_high_g ) * dM_total;
-            }
+            const double w   = mappedNorm8wt[i];
+            const double lov = lo[i] * w;
+            const double hiv = hi[i] * w;
+            const double yv  = y[i];
+            double yc        = yv;
+            if( yv < lov )
+                yc = lov;
+            else if( yv > hiv )
+                yc = hiv;
+            const double area = tgtAreas[i];
+            if( mode == 1 && area > 0.0 )
+                y[i] = yc + ( ( hiv - yc ) / cap_high_g ) * dM_total;
+            else if( mode == -1 && area > 0.0 )
+                y[i] = yc + ( ( yc - lov ) / cap_low_g ) * dM_total;
+            else
+                y[i] = yc;
         }
-        else if( dM_total < 0.0 && cap_low_g > 0.0 )
-        {
-            for( size_t i = 0; i < nTargetDofs; i++ )
-            {
-                const double area = tgtAreas[i];
-                const double yc   = y[i];
-                if( area > 0.0 ) y[i] = yc + ( ( yc - lo[i] ) / cap_low_g ) * dM_total;
-            }
-        }
-        // global bounds (MCT clips to the field's global range, not the tighter per-row bounds)
+    // global bounds (MCT clips to the field's global range, not the tighter per-row bounds)
         const double g_lo               = gBounds[2 * f];
         const double g_hi               = -gBounds[2 * f + 1];
         const std::vector< double >& yl = yLow[f];
