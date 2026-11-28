@@ -3315,12 +3315,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     {
         std::vector< double >& lo = lcl_lo[f];
         std::vector< double >& hi = lcl_hi[f];
-        for( size_t i = 0; i < nTargetDofs; i++ )
-        {
-            const double w = mappedNorm8wt[i];
-            lo[i] *= w;
-            hi[i] *= w;
-        }
         std::vector< double >& y        = solT[f];
         const std::vector< double >& yl = yLow[f];
         std::vector< double >& massLowPerRow         = caasFields[5 * f + 0];
@@ -3332,9 +3326,13 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         {
             const double area = tgtAreas[i];
             const double yv   = y[i];  // y_hi (pre-clip)
-            const double lov  = lo[i];
-            const double hiv  = hi[i];
-            double yc         = yv;  // clipped value
+            // bounds scaled by the mapped norm8wt (step 4d), in the same pass: the same product
+            const double w   = mappedNorm8wt[i];
+            const double lov = lo[i] * w;
+            const double hiv = hi[i] * w;
+            lo[i]            = lov;
+            hi[i]            = hiv;
+            double yc        = yv;  // clipped value
             double dm         = 0.0;
             if( yv < lov )
             {
