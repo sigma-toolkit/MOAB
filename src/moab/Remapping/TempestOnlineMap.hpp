@@ -944,9 +944,27 @@ class TempestOnlineMap : public OfflineMap
         std::vector< std::vector< double > > solS, solT, yLow, lo, hi, caasFields;
         std::vector< double > xv, srcNorm8wt, mappedNorm8wt, srcOnes, tgtAreas, areamVals;
         std::vector< char > skip;
-        std::vector< int > rowGids;
     };
     CaasWorkspace m_caas;
+
+    // The high-order stencil of the dual-map CAAS bounds (source indices of each target dof's
+    // nonzero weights, in stored order), the row ownership, and the first unresolvable entry, if
+    // any. They depend only on the map and the dof numbering, so they are built on the first CAAS
+    // call and reused while the key (apply-plan generation, sizes, dof maps) is unchanged; the key
+    // is compared in full on every call.
+    struct CaasStencil
+    {
+        bool built            = false;
+        unsigned long planGen = 0;
+        size_t nSource = 0, nTarget = 0;
+        std::vector< int > rowDtoc, colDtoc;
+        std::vector< unsigned > rowGdof;
+        std::vector< int > ptr, idx, rowGids;
+        std::vector< char > row;  // the target dof has a valid matrix row
+        int err = 0, firstRowG = -1, firstMc = -1, firstKind = 0;
+        double firstWgt = 0.0;
+    };
+    CaasStencil m_caasStencil;
 
     /// Limits the empty-partition notice to one line per rank per map instance.
     bool m_warnedEmptyApply = false;

@@ -2747,57 +2747,95 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // indices of the same values the former per-field walk visited (min / max do not depend on the
     // visiting order).
     clock.next( at::CAAS_BOUNDS );
-    WeightMatrix& hiW = this->m_weightMatrix;
-    int maxMatCol     = -1;
-    for( size_t k = 0; k < nSourceDofs && k < col_dtoc_dofmap.size(); k++ )
-        if( col_dtoc_dofmap[k] > maxMatCol ) maxMatCol = col_dtoc_dofmap[k];
-    std::vector< int > col_inv( maxMatCol + 1, -1 );
-    for( size_t k = 0; k < nSourceDofs && k < col_dtoc_dofmap.size(); k++ )
-        if( col_dtoc_dofmap[k] >= 0 ) col_inv[col_dtoc_dofmap[k]] = (int)k;
-
-    int bndsLocalErr     = 0;
-    int bndsFirstRowG    = -1;   // global target row id where the first failure happened
-    int bndsFirstMc      = -1;   // matrix col index that failed to resolve
-    double bndsFirstWgt  = 0.0;  // the dropped (nonzero) weight value
-    int bndsFirstKind    = 0;    // 1 = mc out of maxMatCol; 2 = col_inv -> -1; 3 = srcIdx OOB
-    std::vector< int > stPtr( nTargetDofs + 1, 0 ), stIdx;
-    std::vector< char > stRow( nTargetDofs, 0 );  // the row was walked (valid matrix row)
-    stIdx.reserve( hiW.nonZeros() );
-    for( size_t i = 0; i < nTargetDofs; i++ )
+    CaasStencil& S          = m_caasStencil;
+    const bool stencilValid = S.built && S.planGen == m_applyPlanGen && S.nSource == nSourceDofs &&
+                              S.nTarget == nTargetDofs && S.rowDtoc == row_dtoc_dofmap &&
+                              S.colDtoc == col_dtoc_dofmap && S.rowGdof == row_gdofmap;
+    if( !stencilValid )
     {
-        int r = row_dtoc_dofmap[i];
-        if( r >= 0 && r < hiW.outerSize() )
+        WeightMatrix& hiW = this->m_weightMatrix;
+        int maxMatCol     = -1;
+        for( size_t k = 0; k < nSourceDofs && k < col_dtoc_dofmap.size(); k++ )
+            if( col_dtoc_dofmap[k] > maxMatCol ) maxMatCol = col_dtoc_dofmap[k];
+        std::vector< int > col_inv( maxMatCol + 1, -1 );
+        for( size_t k = 0; k < nSourceDofs && k < col_dtoc_dofmap.size(); k++ )
+            if( col_dtoc_dofmap[k] >= 0 ) col_inv[col_dtoc_dofmap[k]] = (int)k;
+
+        int bndsLocalErr           = 0;
+        int bndsFirstRowG          = -1;   // global target row id where the first failure happened
+        int bndsFirstMc            = -1;   // matrix col index that failed to resolve
+        double bndsFirstWgt        = 0.0;  // the dropped (nonzero) weight value
+        int bndsFirstKind          = 0;    // 1 = mc out of maxMatCol; 2 = col_inv -> -1; 3 = srcIdx OOB
+        std::vector< int >& stPtr  = S.ptr;
+        std::vector< int >& stIdx  = S.idx;
+        std::vector< char >& stRow = S.row;  // the row was walked (valid matrix row)
+        stPtr.assign( nTargetDofs + 1, 0 );
+        stIdx.clear();
+        stRow.assign( nTargetDofs, 0 );
+        stIdx.reserve( hiW.nonZeros() );
+        for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            stRow[i] = 1;
-            for( WeightMatrix::InnerIterator it( hiW, r ); it; ++it )
+            int r = row_dtoc_dofmap[i];
+            if( r >= 0 && r < hiW.outerSize() )
             {
-                if( fabs( it.value() ) < 1e-50 ) continue;
-                const int mc = (int)it.col();
-                int kind     = 0;
-                int srcIdx   = -1;
-                if( mc < 0 || mc > maxMatCol )
-                    kind = 1;
-                else if( ( srcIdx = col_inv[mc] ) < 0 )
-                    kind = 2;
-                else if( srcIdx >= (int)nSourceDofs )
-                    kind = 3;
-                if( kind )
+                stRow[i] = 1;
+                for( WeightMatrix::InnerIterator it( hiW, r ); it; ++it )
                 {
-                    if( !bndsLocalErr )
+                    if( fabs( it.value() ) < 1e-50 ) continue;
+                    const int mc = (int)it.col();
+                    int kind     = 0;
+                    int srcIdx   = -1;
+                    if( mc < 0 || mc > maxMatCol )
+                        kind = 1;
+                    else if( ( srcIdx = col_inv[mc] ) < 0 )
+                        kind = 2;
+                    else if( srcIdx >= (int)nSourceDofs )
+                        kind = 3;
+                    if( kind )
                     {
-                        bndsLocalErr  = 1;
-                        bndsFirstRowG = ( r >= 0 && r < (int)row_gdofmap.size() ) ? (int)row_gdofmap[r] : -1;
-                        bndsFirstMc   = mc;
-                        bndsFirstWgt  = it.value();
-                        bndsFirstKind = kind;
+                        if( !bndsLocalErr )
+                        {
+                            bndsLocalErr  = 1;
+                            bndsFirstRowG = ( r >= 0 && r < (int)row_gdofmap.size() ) ? (int)row_gdofmap[r] : -1;
+                            bndsFirstMc   = mc;
+                            bndsFirstWgt  = it.value();
+                            bndsFirstKind = kind;
+                        }
+                        continue;
                     }
-                    continue;
+                    stIdx.push_back( srcIdx );
                 }
-                stIdx.push_back( srcIdx );
             }
+            stPtr[i + 1] = (int)stIdx.size();
         }
-        stPtr[i + 1] = (int)stIdx.size();
+        S.err       = bndsLocalErr;
+        S.firstRowG = bndsFirstRowG;
+        S.firstMc   = bndsFirstMc;
+        S.firstWgt  = bndsFirstWgt;
+        S.firstKind = bndsFirstKind;
+        // row ownership: global row id, or -1 where this rank does not own the row
+        S.rowGids.resize( nTargetDofs );
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            int r        = row_dtoc_dofmap[i];
+            S.rowGids[i] = ( r < 0 || r >= (int)row_gdofmap.size() ) ? -1 : (int)row_gdofmap[r];
+        }
+        S.planGen = m_applyPlanGen;
+        S.nSource = nSourceDofs;
+        S.nTarget = nTargetDofs;
+        S.rowDtoc = row_dtoc_dofmap;
+        S.colDtoc = col_dtoc_dofmap;
+        S.rowGdof = row_gdofmap;
+        S.built   = true;
     }
+    const std::vector< int >& stPtr  = S.ptr;
+    const std::vector< int >& stIdx  = S.idx;
+    const std::vector< char >& stRow = S.row;
+    const int bndsLocalErr           = S.err;
+    const int bndsFirstRowG          = S.firstRowG;
+    const int bndsFirstMc            = S.firstMc;
+    const double bndsFirstWgt        = S.firstWgt;
+    const int bndsFirstKind          = S.firstKind;
 #ifdef MOAB_HAVE_MPI
     {
         MPI_Comm comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
@@ -3017,16 +3055,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
                         "or build the online map so target areas are populated." );
         }
     }
-    std::vector< int >& rowGids = W.rowGids;  // fully written below
-    rowGids.resize( nTargetDofs );
-    for( size_t i = 0; i < nTargetDofs; i++ )
-    {
-        int r = row_dtoc_dofmap[i];
-        if( r < 0 || r >= (int)row_gdofmap.size() )
-            rowGids[i] = -1;  // not owned by this rank
-        else
-            rowGids[i] = (int)row_gdofmap[r];
-    }
+    const std::vector< int >& rowGids = S.rowGids;  // row ownership (cached with the stencil)
 
     // ----- Step 5: per field, scale the bounds by mapped norm8wt, clip, and the per-row CAAS
     // quantities (clip defect, room to lower / raise, low-order and unclipped masses)
