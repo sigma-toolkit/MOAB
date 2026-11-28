@@ -935,6 +935,19 @@ class TempestOnlineMap : public OfflineMap
     mutable RangeOrder m_rangeOrder[2];
     mutable std::vector< double > m_tagScratch[2];
 
+    // Work arrays of the dual-map CAAS apply (ApplyWeightsWithDualMap), kept across calls so a
+    // coupling step does not allocate and first-touch them again; they only grow (to the largest
+    // call seen) and are freed with the map. Every call rewrites, or explicitly re-initializes,
+    // each entry it reads, so the results do not depend on an earlier call.
+    struct CaasWorkspace
+    {
+        std::vector< std::vector< double > > solS, solT, yLow, lo, hi, caasFields;
+        std::vector< double > xv, srcNorm8wt, mappedNorm8wt, srcOnes, tgtAreas, areamVals;
+        std::vector< char > skip;
+        std::vector< int > rowGids;
+    };
+    CaasWorkspace m_caas;
+
     /// Limits the empty-partition notice to one line per rank per map instance.
     bool m_warnedEmptyApply = false;
 };

@@ -704,7 +704,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsBatched( const std::vector< 
 
     // gather: fill block f0/NB holds nb fields per column, X[f0*ncols + c*nb + j]; in increasing i,
     // like the per-field scatter, so a later duplicate column wins
-    std::vector< double > X( ncols * nf, 0.0 ), Y( nrows * NB );
+    // (member scratch, as in the tag form: unmapped columns are 0.0, every Y row is written)
+    std::vector< double >& X = m_spmmX;
+    std::vector< double >& Y = m_spmmY;
+    X.assign( ncols * nf, 0.0 );
+    Y.resize( nrows * NB );
     for( int f0 = 0; f0 < nf; f0 += NB )
     {
         const int nb = std::min( NB, nf - f0 );

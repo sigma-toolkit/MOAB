@@ -2569,8 +2569,21 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
 
     const size_t nTargetDofs = tents.nValues;
     const size_t nSourceDofs = sents.nValues;
-    std::vector< std::vector< double > > solS( nf, std::vector< double >( nSourceDofs, 0.0 ) );
-    std::vector< std::vector< double > > solT( nf, std::vector< double >( nTargetDofs, 0.0 ) );
+    // Work arrays persist in the map (m_caas). sizeBlock gives nf vectors of n entries without
+    // touching surviving contents; arrays that are read before being fully written are filled
+    // explicitly below, with the same initial values a fresh allocation had.
+    CaasWorkspace& W     = m_caas;
+    const auto sizeBlock = []( std::vector< std::vector< double > >& b, size_t count, size_t n ) {
+        b.resize( count );
+        for( auto& v : b )
+            v.resize( n );
+    };
+    std::vector< std::vector< double > >& solS = W.solS;  // every entry written by the tag read
+    std::vector< std::vector< double > >& solT = W.solT;  // rows without a matrix row stay 0.0
+    sizeBlock( solS, nf, nSourceDofs );
+    sizeBlock( solT, nf, nTargetDofs );
+    for( auto& v : solT )
+        std::fill( v.begin(), v.end(), 0.0 );
 
     // High-order projection of every field (no CAAS: bounds come from the low-order map). Several
     // fields go through one sparse-matrix times dense-block product, bit-for-bit the per-field SpMV;
@@ -2697,7 +2710,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     }
 
     // ----- Step 2: low-order projection y_lo = Am * x, every field ----------
-    std::vector< std::vector< double > > yLow( nf, std::vector< double >( nTargetDofs, 0.0 ) );
+    std::vector< std::vector< double > >& yLow = W.yLow;  // rows without a matrix row stay 0.0
+    sizeBlock( yLow, nf, nTargetDofs );
+    for( auto& v : yLow )
+        std::fill( v.begin(), v.end(), 0.0 );
     clock.next( at::CAAS_LO_SPMV );
     if( useSpmm )
         MB_CHK_SET_ERR( loWeightMap->ApplyWeightsBatched( solS, yLow ), "Low-order projection failed" );
@@ -2707,8 +2723,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     clock.next( at::CAAS_LIMITER );
 
     // ----- Step 2b: source norm8wt side-channel (if present); field-independent
-    std::vector< double > srcNorm8wt;
-    bool hasNorm8wt = false;
+    std::vector< double >& srcNorm8wt = W.srcNorm8wt;  // fully written by the tag read when used
+    bool hasNorm8wt                   = false;
     {
         moab::Tag normTag     = nullptr;
         moab::ErrorCode rvalN = m_interface->tag_get_handle( "norm8wt", normTag );
@@ -2717,13 +2733,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
             // Single-component tag (one double per source coverage entity). For FV-FV (the only
             // configuration on the active CAAS path) nEntities == nSourceDofs. A multi-DOF source
             // (e.g. SE) cannot expand the per-cell norm8wt unambiguously: fall back to constant 1.
-            srcNorm8wt.resize( sents.nEntities, 0.0 );
+            srcNorm8wt.resize( sents.nEntities );
             moab::ErrorCode rvalD = MB_SUCCESS;
             if( sents.nEntities ) rvalD = sents.get( m_interface, normTag, srcNorm8wt.data(), 1 );  // one per entity
-            if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs )
-                hasNorm8wt = true;
-            else
-                srcNorm8wt.clear();
+            if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs ) hasNorm8wt = true;
         }
     }
 
@@ -2832,16 +2845,22 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // (not once per stencil entry, about nnz / nSourceDofs times as often): the same division of the
     // same operands, so the same bits. Fields are interleaved, so one pass over the stencil updates
     // the bounds of all of them; min / max do not depend on the order.
-    std::vector< std::vector< double > > lcl_lo( nf, std::vector< double >( nTargetDofs, 1e308 ) ),
-        lcl_hi( nf, std::vector< double >( nTargetDofs, -1e308 ) );
+    // every entry is written below: stencil rows with their bounds, the others with the empty bounds
+    std::vector< std::vector< double > >& lcl_lo = W.lo;
+    std::vector< std::vector< double > >& lcl_hi = W.hi;
+    sizeBlock( lcl_lo, nf, nTargetDofs );
+    sizeBlock( lcl_hi, nf, nTargetDofs );
     std::vector< double > gBounds( 2 * nf );  // { g_lo[f], -g_hi[f] }, reduced with MPI_MIN
     clock.next( at::CAAS_BOUNDS );
     {
-        std::vector< double > xv( nSourceDofs * nf );  // xv[j * nf + f]
-        std::vector< char > skip( nSourceDofs, 0 );     // norm8wt ~ 0: the entry does not bound the row
+        std::vector< double >& xv = W.xv;  // xv[j * nf + f], read only where skip[j] == 0
+        std::vector< char >& skip = W.skip;  // norm8wt ~ 0: the entry does not bound the row
+        xv.resize( nSourceDofs * nf );
+        skip.resize( nSourceDofs );
         for( size_t j = 0; j < nSourceDofs; ++j )
         {
             double n = 1.0;
+            skip[j]  = 0;
             if( hasNorm8wt )
             {
                 n = srcNorm8wt[j];
@@ -2857,8 +2876,16 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         std::vector< double > rlo( nf ), rhi( nf );
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            // a row without a valid matrix row keeps its initial (empty) bounds, as before
-            if( !stRow[i] ) continue;
+            // a row without a valid matrix row keeps the initial (empty) bounds, as before
+            if( !stRow[i] )
+            {
+                for( size_t f = 0; f < nf; ++f )
+                {
+                    lcl_lo[f][i] = 1e308;
+                    lcl_hi[f][i] = -1e308;
+                }
+                continue;
+            }
             std::fill( rlo.begin(), rlo.end(), 1e308 );
             std::fill( rhi.begin(), rhi.end(), -1e308 );
             for( int k = stPtr[i]; k < stPtr[i + 1]; ++k )
@@ -2923,7 +2950,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     clock.next( at::CAAS_LIMITER );
 
     // ----- Step 4c: mapped norm8wt (low-order map of the source norm8wt, or of ones), field-independent
-    std::vector< double > mappedNorm8wt( nTargetDofs, 0.0 );
+    std::vector< double >& mappedNorm8wt = W.mappedNorm8wt;  // rows without a matrix row stay 0.0
+    mappedNorm8wt.assign( nTargetDofs, 0.0 );
     clock.next( at::CAAS_LO_SPMV );
     if( hasNorm8wt )
     {
@@ -2932,7 +2960,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     }
     else
     {
-        std::vector< double > srcOnes( nSourceDofs, 1.0 );
+        std::vector< double >& srcOnes = W.srcOnes;
+        srcOnes.assign( nSourceDofs, 1.0 );
         MB_CHK_SET_ERR( loWeightMap->ApplyWeights( srcOnes, mappedNorm8wt, false ),
                         "Mapped-norm8wt computation (low-order on ones) failed" );
     }
@@ -2941,7 +2970,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // ----- Step 5 inputs, field-independent: target areas and row ownership
     // Areas come from the 'aream' tag (area_b of the loaded map, byte-identical to what MCT uses) or
     // from the online areas; re-deriving them geometrically would break BfB with MCT.
-    std::vector< double > tgtAreas( nTargetDofs, 0.0 );
+    std::vector< double >& tgtAreas = W.tgtAreas;  // entries not set below stay 0.0
+    tgtAreas.assign( nTargetDofs, 0.0 );
     {
         bool got_areas         = false;
         moab::Tag aream_tag    = nullptr;
@@ -2950,7 +2980,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         {
             // one area per target entity; nTargetDofs >= nEntities, so this reads every entity
             const size_t nents = std::min< size_t >( tents.nEntities, nTargetDofs );
-            std::vector< double > aream_vals( tents.nEntities, 0.0 );
+            std::vector< double >& aream_vals = W.areamVals;  // fully written by the tag read
+            aream_vals.resize( tents.nEntities );
             rval = tents.get( m_interface, aream_tag, aream_vals.data(), 1 );
             if( MB_SUCCESS == rval )
             {
@@ -2986,7 +3017,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
                         "or build the online map so target areas are populated." );
         }
     }
-    std::vector< int > rowGids( nTargetDofs, -1 );
+    std::vector< int >& rowGids = W.rowGids;  // fully written below
+    rowGids.resize( nTargetDofs );
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
         int r = row_dtoc_dofmap[i];
@@ -2998,7 +3030,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
 
     // ----- Step 5: per field, scale the bounds by mapped norm8wt, clip, and the per-row CAAS
     // quantities (clip defect, room to lower / raise, low-order and unclipped masses)
-    std::vector< std::vector< double > > caasFields( 5 * nf, std::vector< double >( nTargetDofs, 0.0 ) );
+    std::vector< std::vector< double > >& caasFields = W.caasFields;  // every entry written below
+    sizeBlock( caasFields, 5 * nf, nTargetDofs );
     for( size_t f = 0; f < nf; ++f )
     {
         std::vector< double >& lo = lcl_lo[f];
