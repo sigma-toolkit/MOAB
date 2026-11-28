@@ -2537,6 +2537,27 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                                     std::vector< moab::Tag >( 1, tgtSolutionTag ), loWeightMap, caasType );
 }
 
+namespace
+{
+// OpenMP threading of the dual-map CAAS loops: on when built with OpenMP and the loop touches at
+// least MOAB_CAAS_OMP_MIN values (default 20000). Every threaded loop splits work whose pieces are
+// independent (rows of the bounds, or whole fields) and keeps each piece's own operation order,
+// so the results do not depend on the thread count.
+inline bool caasUseThreads( size_t work )
+{
+#ifdef _OPENMP
+    static const size_t minWork = []() {
+        const char* env = std::getenv( "MOAB_CAAS_OMP_MIN" );
+        return env ? (size_t)std::atol( env ) : (size_t)20000;
+    }();
+    return work >= minWork;
+#else
+    (void)work;
+    return false;
+#endif
+}
+}  // namespace
+
 // All fields of one call together. Every field goes through exactly the arithmetic of the former
 // one-field routine, expression for expression; what changed is only what is shared between them:
 //   - work that does not depend on the field (source norm8wt, the stencil's valid source indices,
@@ -2895,6 +2916,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         std::vector< char >& skip = W.skip;  // norm8wt ~ 0: the entry does not bound the row
         xv.resize( nSourceDofs * nf );
         skip.resize( nSourceDofs );
+        const bool thrS = caasUseThreads( nSourceDofs * nf );
+        (void)thrS;
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( thrS )
+#endif
         for( size_t j = 0; j < nSourceDofs; ++j )
         {
             double n = 1.0;
@@ -2911,44 +2937,59 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
             for( size_t f = 0; f < nf; ++f )
                 xv[j * nf + f] = hasNorm8wt ? solS[f][j] / n : solS[f][j];
         }
-        std::vector< double > rlo( nf ), rhi( nf );
-        for( size_t i = 0; i < nTargetDofs; i++ )
+        const bool thrT = caasUseThreads( nTargetDofs * nf );
+        (void)thrT;
+#ifdef _OPENMP
+#pragma omp parallel if( thrT )
+#endif
         {
-            // a row without a valid matrix row keeps the initial (empty) bounds, as before
-            if( !stRow[i] )
+            std::vector< double > rlo( nf ), rhi( nf );  // per thread
+#ifdef _OPENMP
+#pragma omp for schedule( static )
+#endif
+            for( size_t i = 0; i < nTargetDofs; i++ )
             {
+                // a row without a valid matrix row keeps the initial (empty) bounds, as before
+                if( !stRow[i] )
+                {
+                    for( size_t f = 0; f < nf; ++f )
+                    {
+                        lcl_lo[f][i] = 1e308;
+                        lcl_hi[f][i] = -1e308;
+                    }
+                    continue;
+                }
+                std::fill( rlo.begin(), rlo.end(), 1e308 );
+                std::fill( rhi.begin(), rhi.end(), -1e308 );
+                for( int k = stPtr[i]; k < stPtr[i + 1]; ++k )
+                {
+                    const int srcIdx = stIdx[k];
+                    if( skip[srcIdx] ) continue;
+                    const double* v = &xv[(size_t)srcIdx * nf];
+                    for( size_t f = 0; f < nf; ++f )
+                    {
+                        if( v[f] < rlo[f] ) rlo[f] = v[f];
+                        if( v[f] > rhi[f] ) rhi[f] = v[f];
+                    }
+                }
                 for( size_t f = 0; f < nf; ++f )
                 {
-                    lcl_lo[f][i] = 1e308;
-                    lcl_hi[f][i] = -1e308;
-                }
-                continue;
-            }
-            std::fill( rlo.begin(), rlo.end(), 1e308 );
-            std::fill( rhi.begin(), rhi.end(), -1e308 );
-            for( int k = stPtr[i]; k < stPtr[i + 1]; ++k )
-            {
-                const int srcIdx = stIdx[k];
-                if( skip[srcIdx] ) continue;
-                const double* v = &xv[(size_t)srcIdx * nf];
-                for( size_t f = 0; f < nf; ++f )
-                {
-                    if( v[f] < rlo[f] ) rlo[f] = v[f];
-                    if( v[f] > rhi[f] ) rhi[f] = v[f];
+                    if( rlo[f] > rhi[f] )
+                    {
+                        rlo[f] = 0.0;
+                        rhi[f] = 0.0;
+                    }
+                    lcl_lo[f][i] = rlo[f];
+                    lcl_hi[f][i] = rhi[f];
                 }
             }
-            for( size_t f = 0; f < nf; ++f )
-            {
-                if( rlo[f] > rhi[f] )
-                {
-                    rlo[f] = 0.0;
-                    rhi[f] = 0.0;
-                }
-                lcl_lo[f][i] = rlo[f];
-                lcl_hi[f][i] = rhi[f];
-            }
-        }
+        }  // omp parallel
     }
+    const bool thrF = caasUseThreads( nTargetDofs * nf ) && nf > 1;  // whole fields per thread
+    (void)thrF;
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( thrF )
+#endif
     for( size_t f = 0; f < nf; ++f )
     {
         std::vector< double >& lo = lcl_lo[f];
@@ -3061,6 +3102,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // quantities (clip defect, room to lower / raise, low-order and unclipped masses)
     std::vector< std::vector< double > >& caasFields = W.caasFields;  // every entry written below
     sizeBlock( caasFields, 5 * nf, nTargetDofs );
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( thrF )
+#endif
     for( size_t f = 0; f < nf; ++f )
     {
         std::vector< double >& lo = lcl_lo[f];
@@ -3120,6 +3164,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
 
     // ----- Steps 7-9, per field: redistribute the mass defect within the bounds (MCT's operation
     // order), clip to the global bounds, store
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( thrF )
+#endif
     for( size_t f = 0; f < nf; ++f )
     {
         const double M_low          = caasGsums[5 * f + 0];
@@ -3160,10 +3207,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
             if( y[i] < g_lo ) y[i] = g_lo;
             if( y[i] > g_hi ) y[i] = g_hi;
         }
-        clock.next( at::CAAS_TAG_IO );
-        MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTags[f], y.data() ), "Setting target tag data failed" );
-        clock.next( at::CAAS_LIMITER );
     }
+    clock.next( at::CAAS_TAG_IO );
+    for( size_t f = 0; f < nf; ++f )
+        MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTags[f], solT[f].data() ),
+                        "Setting target tag data failed" );
     return moab::MB_SUCCESS;
 }
 

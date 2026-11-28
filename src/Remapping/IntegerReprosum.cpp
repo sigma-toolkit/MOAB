@@ -683,7 +683,20 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
     // ----- Phase 1: local extrema and count, per field --------------------
     // local_arr layout per field f (3 ints): [count, max_exp, -min_exp]
     // (negation trick so a single MPI_MAX recovers all three.)
+    // Fields are independent (own extrema, own metadata, own integer vector, own decode): with
+    // OpenMP they are spread over the threads, which cannot change any result. Threaded when the
+    // batch holds at least MOAB_REPROSUM_OMP_MIN values (default 20000).
+#ifdef _OPENMP
+    static const size_t ompMin = []() {
+        const char* env = std::getenv( "MOAB_REPROSUM_OMP_MIN" );
+        return env ? static_cast< size_t >( std::atol( env ) ) : static_cast< size_t >( 20000 );
+    }();
+    const bool threaded = N > 1 && N * fields[0].size() >= ompMin;
+#endif
     std::vector< int > local_arr( 3 * N, 0 );
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( threaded )
+#endif
     for( size_t f = 0; f < N; ++f )
     {
         const std::vector< double >& vals = fields[f];
@@ -764,6 +777,9 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
         offsets[f + 1] = offsets[f] + static_cast< size_t >( mds[f].max_levels + mds[f].extra_levels );
     std::vector< int64_t > big_iv( offsets[N], 0 );
 
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( threaded )
+#endif
     for( size_t f = 0; f < N; ++f )
     {
         if( mds[f].max_nsummands == 0 ) continue;
@@ -784,6 +800,9 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
 #endif
 
     // ----- Phase 6: decode each field's segment ---------------------------
+#ifdef _OPENMP
+#pragma omp parallel for schedule( dynamic ) if( threaded )
+#endif
     for( size_t f = 0; f < N; ++f )
     {
         if( mds[f].max_nsummands == 0 )
