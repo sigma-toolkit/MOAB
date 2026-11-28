@@ -889,39 +889,14 @@ class TempestOnlineMap : public OfflineMap
         // Range. Only values move, so the result is the same as the per-handle path.
         const moab::Range* cellRange      = nullptr;
         const std::vector< int >* rangePos = nullptr;
+        const std::vector< int >* rangeInv = nullptr;  // inverse: Range position -> ordered cell
         std::vector< double >* scratch    = nullptr;
 
-        // perEntity: values per entity in the tag; 0 means the apply layout (nValues / nEntities)
-        moab::ErrorCode get( moab::Interface* mb, moab::Tag tag, double* values, size_t perEntity = 0 ) const
-        {
-            if( !nEntities ) return moab::MB_SUCCESS;
-            if( vertices ) return mb->tag_get_data( tag, *vertices, values );
-            if( !rangePos ) return mb->tag_get_data( tag, cells->data(), nEntities, values );
-            const size_t len = perEntity ? perEntity : nValues / nEntities;  // values per cell
-            scratch->resize( nEntities * len );
-            moab::ErrorCode rval = mb->tag_get_data( tag, *cellRange, scratch->data() );
-            if( moab::MB_SUCCESS != rval ) return rval;
-            const double* src = scratch->data();
-            const int* pos    = rangePos->data();
-            for( size_t i = 0; i < nEntities; ++i )
-                for( size_t k = 0; k < len; ++k )
-                    values[i * len + k] = src[(size_t)pos[i] * len + k];
-            return moab::MB_SUCCESS;
-        }
-        moab::ErrorCode set( moab::Interface* mb, moab::Tag tag, const double* values, size_t perEntity = 0 ) const
-        {
-            if( !nEntities ) return moab::MB_SUCCESS;
-            if( vertices ) return mb->tag_set_data( tag, *vertices, values );
-            if( !rangePos ) return mb->tag_set_data( tag, cells->data(), nEntities, values );
-            const size_t len = perEntity ? perEntity : nValues / nEntities;
-            scratch->resize( nEntities * len );
-            double* dst    = scratch->data();
-            const int* pos = rangePos->data();
-            for( size_t i = 0; i < nEntities; ++i )
-                for( size_t k = 0; k < len; ++k )
-                    dst[(size_t)pos[i] * len + k] = values[i * len + k];
-            return mb->tag_set_data( tag, *cellRange, dst );
-        }
+        // perEntity: values per entity in the tag; 0 means the apply layout (nValues / nEntities).
+        // On the Range path a dense double tag is read / written in place (tag_iterate) and the
+        // reorder is threaded; otherwise through tag_get_data / tag_set_data and the scratch copy.
+        moab::ErrorCode get( moab::Interface* mb, moab::Tag tag, double* values, size_t perEntity = 0 ) const;
+        moab::ErrorCode set( moab::Interface* mb, moab::Tag tag, const double* values, size_t perEntity = 0 ) const;
     };
     ApplyEntities GetApplyEntities( moab::Remapper::IntersectionContext ctx ) const;
     // Per side (0 covering source, 1 target): position of each ordered cell in the remapper's cell
@@ -930,6 +905,7 @@ class TempestOnlineMap : public OfflineMap
     {
         std::vector< moab::EntityHandle > rangeHandles;  // the Range, as a vector, when last built
         std::vector< int > pos;                           // pos[i]: index of ordered cell i in the Range
+        std::vector< int > inv;                           // inv[pos[i]] = i
         bool usable = false;
     };
     mutable RangeOrder m_rangeOrder[2];

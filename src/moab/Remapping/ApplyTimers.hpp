@@ -37,6 +37,17 @@ namespace apply_timers
         CAAS_ROWBOUNDS_DIAG,   // iMOAB diagnostic per-row bounds tags written after the CAAS apply
         FREE_WAIT,             // iMOAB_FreeSenderBuffers: waiting for outstanding sends
         FREE_DEALLOC,          // iMOAB_FreeSenderBuffers: releasing buffers and requests
+        // Details, timed by their own clocks inside the phases above (they overlap those phases)
+        D_TAG_MOAB,            // tag I/O: MOAB calls (tag_get_data / tag_set_data / tag_iterate)
+        D_TAG_REORDER,         // tag I/O: copy between the apply order and the tag storage order
+        D_SPMM_GATHER,         // batched SpMM: source values into the column-major block
+        D_SPMM_KERNEL,         // batched SpMM: sparse times dense block
+        D_SPMM_SCATTER,        // batched SpMM: products into the target values
+        D_LIM_SETUP,           // limiter: sizing and initializing the work arrays
+        D_LIM_TAGS,            // limiter: norm8wt and aream reads, target areas
+        D_LIM_MASK,            // limiter: y_lo == 0 masking and local global bounds
+        D_LIM_CLIP,            // limiter: bound scaling, clip, per-row CAAS quantities
+        D_LIM_REDIST,          // limiter: redistribution and final clip
         NUM_PHASES
     };
 
@@ -52,7 +63,17 @@ namespace apply_timers
                                                  "  CAAS: limiter (local)",
                                                  "  CAAS: diagnostic bounds tags (iMOAB)",
                                                  "free sender buffers: wait",
-                                                 "free sender buffers: dealloc" };
+                                                 "free sender buffers: dealloc",
+                                                 "  detail: tag I/O, MOAB calls",
+                                                 "  detail: tag I/O, reorder copy",
+                                                 "  detail: SpMM gather",
+                                                 "  detail: SpMM kernel",
+                                                 "  detail: SpMM scatter",
+                                                 "  detail: limiter, array setup",
+                                                 "  detail: limiter, norm8wt/aream",
+                                                 "  detail: limiter, mask + bounds",
+                                                 "  detail: limiter, clip + sums in",
+                                                 "  detail: limiter, redistribute" };
         return names[p];
     }
 

@@ -14,6 +14,7 @@
  */
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/ApplyTimers.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -670,8 +671,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
 // dual-map CAAS apply needs for its high- and low-order projections of every field. For every field
 // the result is bit-for-bit that of ApplyWeights( src[f], tgt[f], false ): the same scatter into the
 // matrix columns (a later duplicate overwrites an earlier one), the same per-row summation order and
-// expression (see spmmRowsBlock), and target entries with no matrix row are left as they are. The
-// member vectors are left as the per-field loop leaves them (last field's input and product).
+// expression (see spmmRowsBlock), and target entries with no matrix row are left as they are.
+// m_rowVector / m_colVector are not used (they are scratch of the per-field path, read by nothing
+// after an apply). With OpenMP, the block fill, the gather (when no two source entries share a
+// column, so the overwrite order cannot matter) and the scatter (one target entry per i) are
+// threaded besides the kernel.
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsBatched( const std::vector< std::vector< double > >& src,
                                                              std::vector< std::vector< double > >& tgt )
 {
@@ -702,24 +706,61 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsBatched( const std::vector< 
     const double* vals     = permuted ? m_reordered.vals.data() : m_applyVal.data();
     const bool threaded    = spmvUseThreads( static_cast< long >( m_applyVal.size() ) );
 
+    namespace at = moab::apply_timers;
+    at::PhaseClock dclk;
+    dclk.next( at::D_SPMM_GATHER );
     // gather: fill block f0/NB holds nb fields per column, X[f0*ncols + c*nb + j]; in increasing i,
     // like the per-field scatter, so a later duplicate column wins
     // (member scratch, as in the tag form: unmapped columns are 0.0, every Y row is written)
     std::vector< double >& X = m_spmmX;
     std::vector< double >& Y = m_spmmY;
-    X.assign( ncols * nf, 0.0 );
+    const bool thrMaps       = threaded || spmvUseThreads( static_cast< long >( nsrc ) * nf );
+    (void)thrMaps;
+    X.resize( ncols * nf );
+    {
+        double* xd     = X.data();
+        const long nxd = static_cast< long >( X.size() );
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( thrMaps )
+#endif
+        for( long k = 0; k < nxd; ++k )
+            xd[k] = 0.0;
+    }
     Y.resize( nrows * NB );
+    // the gather runs in parallel only if no column receives two source entries
+    bool injective = false;
+#ifdef _OPENMP
+    if( thrMaps )
+    {
+        std::vector< char > seen( ncols, 0 );
+        injective = true;
+        for( size_t i = 0; injective && i < nsrc; ++i )
+        {
+            const int c = cmap[i];
+            if( c < 0 ) continue;
+            if( seen[c] ) injective = false;
+            seen[c] = 1;
+        }
+    }
+#endif
+    (void)injective;
     for( int f0 = 0; f0 < nf; f0 += NB )
     {
         const int nb = std::min( NB, nf - f0 );
         double* xb   = X.data() + static_cast< size_t >( f0 ) * ncols;
+        const double* sp[NB];
+        for( int j = 0; j < nb; ++j )
+            sp[j] = src[f0 + j].data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( injective )
+#endif
         for( size_t i = 0; i < nsrc; ++i )
         {
             const int c = cmap[i];
             if( c < 0 ) continue;
             double* xi = xb + static_cast< size_t >( c ) * nb;
             for( int j = 0; j < nb; ++j )
-                xi[j] = src[f0 + j][i];
+                xi[j] = sp[j][i];
         }
     }
     const int nr = static_cast< int >( nrows );
@@ -728,17 +769,26 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsBatched( const std::vector< 
         constexpr int B = decltype( width )::value;
         for( ; f0 + B <= nf; f0 += B )
         {
-            const int fb       = ( f0 / NB ) * NB;
-            const int xstride  = std::min( NB, nf - fb );
-            const double* Xb   = X.data() + static_cast< size_t >( fb ) * ncols + ( f0 - fb );
+            const int fb      = ( f0 / NB ) * NB;
+            const int xstride = std::min( NB, nf - fb );
+            const double* Xb  = X.data() + static_cast< size_t >( fb ) * ncols + ( f0 - fb );
+            dclk.next( at::D_SPMM_KERNEL );
             spmmRowsBlock< B >( outer, inner, vals, Xb, xstride, Y.data(), nr, threaded );
+            dclk.next( at::D_SPMM_SCATTER );
+            double* tp[B];
+            for( int j = 0; j < B; ++j )
+                tp[j] = tgt[f0 + j].data();
+            const double* Yd = Y.data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( thrMaps )
+#endif
             for( size_t i = 0; i < ntgt; ++i )
             {
                 const int r = rmap[i];
                 if( r < 0 ) continue;  // no matrix row: left as it is, as in the per-field path
-                const double* yr = Y.data() + static_cast< size_t >( r ) * B;
+                const double* yr = Yd + static_cast< size_t >( r ) * B;
                 for( int j = 0; j < B; ++j )
-                    tgt[f0 + j][i] = yr[j];
+                    tp[j][i] = yr[j];
             }
         }
     };
@@ -746,14 +796,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsBatched( const std::vector< 
     blocks( std::integral_constant< int, 4 >() );
     blocks( std::integral_constant< int, 2 >() );
     blocks( std::integral_constant< int, 1 >() );
-
-    // member state as after the per-field loop: the last field's input and product
-    m_rowVector.setZero();
-    m_colVector.setZero();
-    const std::vector< double >& last = src[nf - 1];
-    for( size_t i = 0; i < nsrc; ++i )
-        if( col_dtoc_dofmap[i] >= 0 ) m_colVector( col_dtoc_dofmap[i] ) = last[i];
-    deterministicSparseMatVecMulSorted( m_applyRowPtr, m_applyCol, m_applyVal, m_colVector, m_rowVector );
     return moab::MB_SUCCESS;
 }
 

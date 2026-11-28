@@ -42,6 +42,9 @@
 #include <numeric>
 #include <map>
 #include <algorithm>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /*
 #ifdef MOAB_HAVE_NETCDF
@@ -2393,6 +2396,170 @@ moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEn
     return moab::MB_SUCCESS;
 }
 
+namespace
+{
+// Threading of the tag-value reorder copies: on when built with OpenMP and at least
+// MOAB_TAGIO_OMP_MIN values (default 20000) move. Each value is copied once to its own slot.
+inline bool tagioUseThreads( size_t work )
+{
+#ifdef _OPENMP
+    static const size_t minWork = []() {
+        const char* env = std::getenv( "MOAB_TAGIO_OMP_MIN" );
+        return env ? (size_t)std::atol( env ) : (size_t)20000;
+    }();
+    return work >= minWork;
+#else
+    (void)work;
+    return false;
+#endif
+}
+
+// The storage of a dense tag of len doubles per entity over the Range, as contiguous chunks
+// (first Range position, pointer). False, with nothing changed, when the tag is not dense, not
+// double, of another length, or (allocate == false) not allocated over the whole Range: the caller
+// then takes the tag_get_data / tag_set_data path, whose behaviour is unchanged.
+bool denseTagChunks( moab::Interface* mb,
+                     moab::Tag tag,
+                     const moab::Range& range,
+                     size_t len,
+                     bool allocate,
+                     std::vector< std::pair< size_t, double* > >& chunks )
+{
+    moab::DataType dt;
+    moab::TagType tt;
+    int tlen = 0;
+    if( mb->tag_get_data_type( tag, dt ) != moab::MB_SUCCESS || dt != moab::MB_TYPE_DOUBLE ) return false;
+    if( mb->tag_get_type( tag, tt ) != moab::MB_SUCCESS || tt != moab::MB_TAG_DENSE ) return false;
+    if( mb->tag_get_length( tag, tlen ) != moab::MB_SUCCESS || (size_t)tlen != len ) return false;
+    chunks.clear();
+    size_t start = 0;
+    for( moab::Range::const_iterator it = range.begin(); it != range.end(); )
+    {
+        int count = 0;
+        void* ptr = nullptr;
+        if( mb->tag_iterate( tag, it, range.end(), count, ptr, allocate ) != moab::MB_SUCCESS || !ptr || count <= 0 )
+            return false;
+        chunks.emplace_back( start, static_cast< double* >( ptr ) );
+        start += (size_t)count;
+        it += (moab::EntityID)count;
+    }
+    return start == range.size();
+}
+
+// Visits every Range position p in [0, n) with a pointer to its len values in the tag storage,
+// walking the chunks in storage order (no search per position). With OpenMP and thr, each thread
+// takes one contiguous span of positions; every position is visited exactly once.
+template < typename F >
+void forEachStored( const std::vector< std::pair< size_t, double* > >& chunks, size_t n, size_t len, bool thr, F f )
+{
+    (void)thr;
+#ifdef _OPENMP
+#pragma omp parallel if( thr )
+#endif
+    {
+        size_t nt = 1, t = 0;
+#ifdef _OPENMP
+        nt = (size_t)omp_get_num_threads();
+        t  = (size_t)omp_get_thread_num();
+#endif
+        const size_t p0 = n * t / nt, p1 = n * ( t + 1 ) / nt;
+        size_t c        = 0;
+        while( c + 1 < chunks.size() && chunks[c + 1].first <= p0 )
+            ++c;
+        for( size_t p = p0; p < p1; ++p )
+        {
+            while( c + 1 < chunks.size() && chunks[c + 1].first <= p )
+                ++c;
+            f( p, chunks[c].second + ( p - chunks[c].first ) * len );
+        }
+    }
+}
+}  // namespace
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyEntities::get( moab::Interface* mb,
+                                                            moab::Tag tag,
+                                                            double* values,
+                                                            size_t perEntity ) const
+{
+    namespace at = moab::apply_timers;
+    if( !nEntities ) return moab::MB_SUCCESS;
+    at::PhaseClock dclk;
+    dclk.next( at::D_TAG_MOAB );
+    if( vertices ) return mb->tag_get_data( tag, *vertices, values );
+    if( !rangePos ) return mb->tag_get_data( tag, cells->data(), nEntities, values );
+    const size_t len = perEntity ? perEntity : nValues / nEntities;  // values per cell
+    const int* pos   = rangePos->data();
+    const bool thr   = tagioUseThreads( nEntities * len );
+    (void)thr;
+    std::vector< std::pair< size_t, double* > > chunks;
+    if( denseTagChunks( mb, tag, *cellRange, len, false, chunks ) )
+    {
+        // in place: read the tag storage directly, cell i from Range position pos[i]
+        dclk.next( at::D_TAG_REORDER );
+        const int* inv = rangeInv->data();
+        forEachStored( chunks, nEntities, len, thr, [=]( size_t p, const double* sp ) {
+            double* v = values + (size_t)inv[p] * len;
+            for( size_t k = 0; k < len; ++k )
+                v[k] = sp[k];
+        } );
+        return moab::MB_SUCCESS;
+    }
+    scratch->resize( nEntities * len );
+    moab::ErrorCode rval = mb->tag_get_data( tag, *cellRange, scratch->data() );
+    if( moab::MB_SUCCESS != rval ) return rval;
+    dclk.next( at::D_TAG_REORDER );
+    const double* src = scratch->data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( thr )
+#endif
+    for( size_t i = 0; i < nEntities; ++i )
+        for( size_t k = 0; k < len; ++k )
+            values[i * len + k] = src[(size_t)pos[i] * len + k];
+    return moab::MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyEntities::set( moab::Interface* mb,
+                                                            moab::Tag tag,
+                                                            const double* values,
+                                                            size_t perEntity ) const
+{
+    namespace at = moab::apply_timers;
+    if( !nEntities ) return moab::MB_SUCCESS;
+    at::PhaseClock dclk;
+    dclk.next( at::D_TAG_MOAB );
+    if( vertices ) return mb->tag_set_data( tag, *vertices, values );
+    if( !rangePos ) return mb->tag_set_data( tag, cells->data(), nEntities, values );
+    const size_t len = perEntity ? perEntity : nValues / nEntities;
+    const int* pos   = rangePos->data();
+    const bool thr   = tagioUseThreads( nEntities * len );
+    (void)thr;
+    std::vector< std::pair< size_t, double* > > chunks;
+    // every cell of the Range is written below (pos is a bijection), so allocating the storage
+    // first (as tag_set_data would) leaves no default value behind
+    if( denseTagChunks( mb, tag, *cellRange, len, true, chunks ) )
+    {
+        dclk.next( at::D_TAG_REORDER );
+        const int* inv = rangeInv->data();
+        forEachStored( chunks, nEntities, len, thr, [=]( size_t p, double* dp ) {
+            const double* v = values + (size_t)inv[p] * len;
+            for( size_t k = 0; k < len; ++k )
+                dp[k] = v[k];
+        } );
+        return moab::MB_SUCCESS;
+    }
+    dclk.next( at::D_TAG_REORDER );
+    scratch->resize( nEntities * len );
+    double* dst = scratch->data();
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( thr )
+#endif
+    for( size_t i = 0; i < nEntities; ++i )
+        for( size_t k = 0; k < len; ++k )
+            dst[(size_t)pos[i] * len + k] = values[i * len + k];
+    dclk.next( at::D_TAG_MOAB );
+    return mb->tag_set_data( tag, *cellRange, dst );
+}
+
 moab::TempestOnlineMap::ApplyEntities moab::TempestOnlineMap::GetApplyEntities(
     moab::Remapper::IntersectionContext ctx ) const
 {
@@ -2451,11 +2618,18 @@ moab::TempestOnlineMap::ApplyEntities moab::TempestOnlineMap::GetApplyEntities(
                     ro.pos[i] = (int)k;
                 }
             }
+            if( ro.usable )
+            {
+                ro.inv.assign( n, -1 );
+                for( size_t i = 0; i < n; ++i )
+                    ro.inv[ro.pos[i]] = (int)i;
+            }
         }
         if( ro.usable && n > 0 )
         {
             e.cellRange = &range;
             e.rangePos  = &ro.pos;
+            e.rangeInv  = &ro.inv;
             e.scratch   = &m_tagScratch[source ? 0 : 1];
         }
     }
@@ -2587,6 +2761,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // Opt-in sub-phase timing (MOAB_APPLY_TIMERS); each next() closes the running phase
     namespace at = moab::apply_timers;
     at::PhaseClock clock;
+    at::PhaseClock dclk;  // limiter details (MOAB_APPLY_TIMERS), runs only inside those sections
 
     const size_t nTargetDofs = tents.nValues;
     const size_t nSourceDofs = sents.nValues;
@@ -2594,17 +2769,31 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // touching surviving contents; arrays that are read before being fully written are filled
     // explicitly below, with the same initial values a fresh allocation had.
     CaasWorkspace& W     = m_caas;
+    // fill with a constant (threaded like the loops below; same values whatever the split)
+    const auto fillPar = []( std::vector< double >& v, double x ) {
+        double* d     = v.data();
+        const long n  = (long)v.size();
+        const bool th = caasUseThreads( v.size() );
+        (void)th;
+#ifdef _OPENMP
+#pragma omp parallel for schedule( static ) if( th )
+#endif
+        for( long k = 0; k < n; ++k )
+            d[k] = x;
+    };
     const auto sizeBlock = []( std::vector< std::vector< double > >& b, size_t count, size_t n ) {
         b.resize( count );
         for( auto& v : b )
             v.resize( n );
     };
+    dclk.next( at::D_LIM_SETUP );
     std::vector< std::vector< double > >& solS = W.solS;  // every entry written by the tag read
     std::vector< std::vector< double > >& solT = W.solT;  // rows without a matrix row stay 0.0
     sizeBlock( solS, nf, nSourceDofs );
     sizeBlock( solT, nf, nTargetDofs );
     for( auto& v : solT )
-        std::fill( v.begin(), v.end(), 0.0 );
+        fillPar( v, 0.0 );
+    dclk.stop();
 
     // High-order projection of every field (no CAAS: bounds come from the low-order map). Several
     // fields go through one sparse-matrix times dense-block product, bit-for-bit the per-field SpMV;
@@ -2731,10 +2920,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     }
 
     // ----- Step 2: low-order projection y_lo = Am * x, every field ----------
+    dclk.next( at::D_LIM_SETUP );
     std::vector< std::vector< double > >& yLow = W.yLow;  // rows without a matrix row stay 0.0
     sizeBlock( yLow, nf, nTargetDofs );
     for( auto& v : yLow )
-        std::fill( v.begin(), v.end(), 0.0 );
+        fillPar( v, 0.0 );
+    dclk.stop();
     clock.next( at::CAAS_LO_SPMV );
     if( useSpmm )
         MB_CHK_SET_ERR( loWeightMap->ApplyWeightsBatched( solS, yLow ), "Low-order projection failed" );
@@ -2744,6 +2935,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     clock.next( at::CAAS_LIMITER );
 
     // ----- Step 2b: source norm8wt side-channel (if present); field-independent
+    dclk.next( at::D_LIM_TAGS );
     std::vector< double >& srcNorm8wt = W.srcNorm8wt;  // fully written by the tag read when used
     bool hasNorm8wt                   = false;
     {
@@ -2760,6 +2952,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
             if( MB_SUCCESS == rvalD && srcNorm8wt.size() == nSourceDofs ) hasNorm8wt = true;
         }
     }
+
+    dclk.stop();
 
     // ----- Step 3: per-row bounds from the HIGH-ORDER stencil ----------------
     // The stencil is field-independent: walk it once, keeping for every target dof the source
@@ -2905,10 +3099,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // same operands, so the same bits. Fields are interleaved, so one pass over the stencil updates
     // the bounds of all of them; min / max do not depend on the order.
     // every entry is written below: stencil rows with their bounds, the others with the empty bounds
+    dclk.next( at::D_LIM_SETUP );
     std::vector< std::vector< double > >& lcl_lo = W.lo;
     std::vector< std::vector< double > >& lcl_hi = W.hi;
     sizeBlock( lcl_lo, nf, nTargetDofs );
     sizeBlock( lcl_hi, nf, nTargetDofs );
+    dclk.stop();
     std::vector< double > gBounds( 2 * nf );  // { g_lo[f], -g_hi[f] }, reduced with MPI_MIN
     clock.next( at::CAAS_BOUNDS );
     {
@@ -2985,6 +3181,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
             }
         }  // omp parallel
     }
+    dclk.next( at::D_LIM_MASK );
     const bool thrF = caasUseThreads( nTargetDofs * nf ) && nf > 1;  // whole fields per thread
     (void)thrF;
 #ifdef _OPENMP
@@ -3018,6 +3215,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         gBounds[2 * f]     = g_lo;
         gBounds[2 * f + 1] = -g_hi;
     }
+    dclk.stop();
 #ifdef MOAB_HAVE_MPI
     {
         MPI_Comm comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
@@ -3029,8 +3227,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     clock.next( at::CAAS_LIMITER );
 
     // ----- Step 4c: mapped norm8wt (low-order map of the source norm8wt, or of ones), field-independent
+    dclk.next( at::D_LIM_SETUP );
     std::vector< double >& mappedNorm8wt = W.mappedNorm8wt;  // rows without a matrix row stay 0.0
-    mappedNorm8wt.assign( nTargetDofs, 0.0 );
+    mappedNorm8wt.resize( nTargetDofs );
+    fillPar( mappedNorm8wt, 0.0 );
+    dclk.stop();
     clock.next( at::CAAS_LO_SPMV );
     if( hasNorm8wt )
     {
@@ -3049,8 +3250,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     // ----- Step 5 inputs, field-independent: target areas and row ownership
     // Areas come from the 'aream' tag (area_b of the loaded map, byte-identical to what MCT uses) or
     // from the online areas; re-deriving them geometrically would break BfB with MCT.
+    dclk.next( at::D_LIM_TAGS );
     std::vector< double >& tgtAreas = W.tgtAreas;  // entries not set below stay 0.0
-    tgtAreas.assign( nTargetDofs, 0.0 );
+    tgtAreas.resize( nTargetDofs );
+    fillPar( tgtAreas, 0.0 );
     {
         bool got_areas         = false;
         moab::Tag aream_tag    = nullptr;
@@ -3096,12 +3299,15 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
                         "or build the online map so target areas are populated." );
         }
     }
+    dclk.stop();
     const std::vector< int >& rowGids = S.rowGids;  // row ownership (cached with the stencil)
 
     // ----- Step 5: per field, scale the bounds by mapped norm8wt, clip, and the per-row CAAS
     // quantities (clip defect, room to lower / raise, low-order and unclipped masses)
+    dclk.next( at::D_LIM_SETUP );
     std::vector< std::vector< double > >& caasFields = W.caasFields;  // every entry written below
     sizeBlock( caasFields, 5 * nf, nTargetDofs );
+    dclk.next( at::D_LIM_CLIP );
 #ifdef _OPENMP
 #pragma omp parallel for schedule( dynamic ) if( thrF )
 #endif
@@ -3149,6 +3355,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
         }
     }
 
+    dclk.stop();
+
     // ----- Step 6: global mass sums of every field, order-independent (integer reproducible sums
     // over owned rows; one batch for all fields)
 #ifdef MOAB_HAVE_MPI
@@ -3162,6 +3370,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
     repro.sum_masked_batch( caasFields, rowGids, caasGsums );
     clock.next( at::CAAS_LIMITER );
 
+    dclk.next( at::D_LIM_REDIST );
     // ----- Steps 7-9, per field: redistribute the mass defect within the bounds (MCT's operation
     // order), clip to the global bounds, store
 #ifdef _OPENMP
@@ -3208,6 +3417,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( const std::vect
             if( y[i] > g_hi ) y[i] = g_hi;
         }
     }
+    dclk.stop();
     clock.next( at::CAAS_TAG_IO );
     for( size_t f = 0; f < nf; ++f )
         MB_CHK_SET_ERR( tents.set( m_interface, tgtSolutionTags[f], solT[f].data() ),
