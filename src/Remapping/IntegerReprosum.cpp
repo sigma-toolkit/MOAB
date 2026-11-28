@@ -22,6 +22,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <limits>
 #include <cassert>
@@ -88,6 +89,20 @@ inline int64_t i2pow( int k )
     return ( static_cast< int64_t >( 1 ) << k );
 }
 
+/// The exponent std::frexp returns (x = f * 2^e, 0.5 <= |f| < 1), read from the IEEE-754 bit
+/// pattern for normal numbers (e = biased exponent - 1022); std::frexp itself for zero, subnormal,
+/// infinite and NaN values. Same value as std::frexp in every case.
+inline int frexp_exp( double x )
+{
+    uint64_t b;
+    std::memcpy( &b, &x, sizeof b );
+    const int B = static_cast< int >( ( b >> 52 ) & 0x7ff );
+    if( B != 0 && B != 0x7ff ) return B - 1022;
+    int e;
+    std::frexp( x, &e );
+    return e;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -110,8 +125,7 @@ IntegerReprosum::Metadata IntegerReprosum::compute_metadata( const std::vector< 
         ++local_count;  // total owned summands, including zeros
         const double v = vals[i];
         if( v == 0.0 ) continue;
-        int e;
-        std::frexp( v, &e );
+        const int e = frexp_exp( v );
         if( e > local_max_exp ) local_max_exp = e;
         if( e < local_min_exp ) local_min_exp = e;
     }
@@ -240,44 +254,102 @@ void IntegerReprosum::encode_local( const std::vector< double >& vals,
 
     auto iv_index = [extra_levels]( int level ) -> int { return level + ( extra_levels - 1 ); };
 
+    // Level and first shift of a summand depend only on d = gmax_exp - (its exponent): the
+    // reference computation, tabulated once for the exponent range of this sum (gmin_exp..gmax_exp)
+    // instead of an integer division per summand; place() covers anything outside the table.
+    auto place = [arr_max_shift]( int d, int& ilevel, int& arr_shift ) {
+        arr_shift = arr_max_shift - d;
+        if( arr_shift < 1 )
+        {
+            ilevel    = ( 1 + d ) / arr_max_shift;
+            arr_shift = ilevel * arr_max_shift - d;
+            while( arr_shift < 1 )
+            {
+                arr_shift += arr_max_shift;
+                ilevel += 1;
+            }
+        }
+        else
+            ilevel = 1;
+    };
+    const int span = std::min( std::max( gmax_exp - md.gmin_exp, 0 ), 4096 );
+    std::vector< int > placeLevel( span + 1 ), placeShift( span + 1 );
+    for( int d = 0; d <= span; ++d )
+        place( d, placeLevel[d], placeShift[d] );
+
+    // Four partial integer vectors, summand i into part (i mod 4), added at the end: integer sums
+    // are exact and each partial sum is bounded like the whole one, so the result is the same; the
+    // updates of consecutive summands no longer wait on each other.
+    const size_t nlev = iv.size();
+    std::vector< int64_t > part4( 4 * nlev, 0 );
+
     for( size_t i = 0; i < vals.size(); ++i )
     {
         if( mask && ( *mask )[i] < 0 ) continue;
         const double x = vals[i];
         if( x == 0.0 ) continue;
 
+        int64_t* acc = part4.data() + ( i & 3 ) * nlev;
+
+        uint64_t bits;
+        std::memcpy( &bits, &x, sizeof bits );
+        const int biased = static_cast< int >( ( bits >> 52 ) & 0x7ff );
+        const bool normal = biased != 0 && biased != 0x7ff;
+
         int arr_exp;
-        const double arr_frac = std::frexp( x, &arr_exp );
+        double arr_frac = 0.0;
+        if( normal )
+            arr_exp = biased - 1022;  // the exponent std::frexp returns
+        else
+            arr_frac = std::frexp( x, &arr_exp );
 
         // gmax_exp is supposed to be a global upper bound; if a summand
         // exceeds it, the metadata reduction was wrong. Caller bug —
         // skip silently rather than overflow the integer vector.
         if( arr_exp > gmax_exp ) continue;
 
-        int arr_shift = arr_max_shift - ( gmax_exp - arr_exp );
-        int ilevel;
-
-        if( arr_shift < 1 )
+        const int d = gmax_exp - arr_exp;
+        int ilevel, arr_shift;
+        if( d <= span )
         {
-            ilevel = ( 1 + ( gmax_exp - arr_exp ) ) / arr_max_shift;
-            arr_shift = ilevel * arr_max_shift - ( gmax_exp - arr_exp );
-            while( arr_shift < 1 )
-            {
-                arr_shift += arr_max_shift;
-                ilevel    += 1;
-            }
+            ilevel    = placeLevel[d];
+            arr_shift = placeShift[d];
         }
         else
-        {
-            ilevel = 1;
-        }
+            place( d, ilevel, arr_shift );
 
         if( ilevel > max_levels ) continue;  // smaller than smallest representable
 
+        if( normal )
+        {
+            // Integer form of the floating-point loop below, with the same digits. |x| = M * 2^(e-53)
+            // with M the 53-bit significand, so the fraction frexp returns is sign * M / 2^53. In the
+            // loop every step is exact (scaling by a power of two, truncation of a value below 2^62,
+            // subtraction of its integer part): level ilevel receives, with the sign of x, the next
+            // bits of M after the arr_shift (first level) or arr_max_shift (later levels) bits taken
+            // before, and the loop stops when the bits left are zero, i.e. remainder == 0.0.
+            const int64_t sgn = ( bits >> 63 ) ? -1 : 1;
+            const uint64_t M  = ( bits & ( ( UINT64_C( 1 ) << 52 ) - 1 ) ) | ( UINT64_C( 1 ) << 52 );
+            int r             = 53 - arr_shift;  // bits of M below the current level's last digit
+            uint64_t part     = r > 0 ? ( M >> r ) : ( M << -r );
+            uint64_t low      = r > 0 ? ( M & ( ( UINT64_C( 1 ) << r ) - 1 ) ) : 0;
+            acc[iv_index( ilevel )] += sgn * static_cast< int64_t >( part );
+            while( low != 0 && ilevel < max_levels )
+            {
+                ++ilevel;
+                r -= arr_max_shift;
+                part = r > 0 ? ( low >> r ) : ( low << -r );
+                low  = r > 0 ? ( low & ( ( UINT64_C( 1 ) << r ) - 1 ) ) : 0;
+                acc[iv_index( ilevel )] += sgn * static_cast< int64_t >( part );
+            }
+            continue;
+        }
+
+        // Subnormal (and non-finite) summands: the floating-point reference form.
         // First shift / truncate / accumulate.
         double remainder = arr_frac * pow2[arr_shift];
         int64_t i_part   = static_cast< int64_t >( remainder );  // truncates toward 0
-        iv[iv_index( ilevel )] += i_part;
+        acc[iv_index( ilevel )] += i_part;
         remainder -= static_cast< double >( i_part );
 
         // Continue while remainder is non-zero and we still have levels.
@@ -286,10 +358,12 @@ void IntegerReprosum::encode_local( const std::vector< double >& vals,
             ++ilevel;
             remainder = remainder * pow2[arr_max_shift];
             i_part    = static_cast< int64_t >( remainder );
-            iv[iv_index( ilevel )] += i_part;
+            acc[iv_index( ilevel )] += i_part;
             remainder -= static_cast< double >( i_part );
         }
     }
+    for( size_t k = 0; k < nlev; ++k )
+        iv[k] = part4[k] + part4[nlev + k] + part4[2 * nlev + k] + part4[3 * nlev + k];
 
     // Postprocess: walk levels high-to-low (most-significant to least),
     // moving overflow into the lower-significance level. Same as the
@@ -622,8 +696,7 @@ void IntegerReprosum::sum_masked_batch( const std::vector< std::vector< double >
             ++local_count;
             const double v = vals[i];
             if( v == 0.0 ) continue;
-            int e;
-            std::frexp( v, &e );
+            const int e = frexp_exp( v );
             if( e > local_max_exp ) local_max_exp = e;
             if( e < local_min_exp ) local_min_exp = e;
         }
