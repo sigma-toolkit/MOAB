@@ -70,6 +70,8 @@ static void get_elems( iMOAB_AppID pid, std::vector< int >& gids )
     int nelems[3] = { 0, 0, 0 };
     CHECKIERR( iMOAB_GetMeshInfo( pid, nullptr, nelems, nullptr, nullptr, nullptr ), "Cannot get mesh info" )
     int n = nelems[2], entType = 1;
+    int di = DENSE_INTEGER, one = 1, idx = -1;  // GLOBAL_ID must be in this application's tag map
+    CHECKIERR( iMOAB_DefineTagStorage( pid, "GLOBAL_ID", &di, &one, &idx ), "Cannot define GLOBAL_ID" )
     gids.assign( n, 0 );
     if( n ) CHECKIERR( iMOAB_GetIntTagStorage( pid, "GLOBAL_ID", &n, &entType, gids.data() ), "Cannot read GLOBAL_ID" )
 }
@@ -145,6 +147,10 @@ int main( int argc, char* argv[] )
         CHECKIERR( iMOAB_RegisterApplication( "CPLATM", &couComm, &cplatm, cplAtmPID ), "register cpl atm" )
         CHECKIERR( iMOAB_RegisterApplication( "CPLOCN", &couComm, &cplocn, cplOcnPID ), "register cpl ocn" )
         CHECKIERR( iMOAB_RegisterApplication( "MAPAO", &couComm, &mapid, mapPID ), "register map app" )
+        // coupler applications hold all members; MAPAO inherits this from its source (CPLATM)
+        int all = iMOAB_ENSEMBLE_ALL;
+        CHECKIERR( iMOAB_SetEnsembleMemberId( cplAtmPID, &all ), "set member cpl atm" )
+        CHECKIERR( iMOAB_SetEnsembleMemberId( cplOcnPID, &all ), "set member cpl ocn" )
     }
     if( atmComm != MPI_COMM_NULL )
     {
@@ -420,6 +426,150 @@ int main( int argc, char* argv[] )
                       << ( t2 - t1 ) / repeat * 1e3 << " ms per " << NFLD * NMEM << " calls, speedup "
                       << ( t2 - t1 ) / ( t1 - t0 ) << "x\n";
     }
+
+    // ================= automatic slots from ensemble member ids =================
+    // Member 0 is the migrated component (default member id 0); members 1..NMEM-1 are separate
+    // component applications attached to the coupler mesh with iMOAB_ComputeCommGraph, each with
+    // its member id. Plain iMOAB_SendElementTag / iMOAB_ReceiveElementTag must then put each
+    // member in its own component of the coupler's vector tags, and send it back the same way.
+    if( couComm != MPI_COMM_NULL )
+    {
+        int mapMember = 0;
+        CHECKIERR( iMOAB_GetEnsembleMemberId( mapPID, &mapMember ), "get member map" )
+        if( mapMember != iMOAB_ENSEMBLE_ALL )
+        {
+            std::cout << "FAIL: intersection app did not inherit the all-members id (" << mapMember << ")\n";
+            failures++;
+        }
+        CHECKIERR( iMOAB_DefineTagStorage( cplAtmPID, "MeA:MeB", &dd, &nmem, &idx ), "member vector tags" )
+    }
+    std::vector< int > memberAppID( NMEM, -1 ), memberCompId( NMEM, 0 );
+    for( int k = 1; k < NMEM; k++ )
+    {
+        memberCompId[k] = 100 + k;
+        iMOAB_AppID mpid = &memberAppID[k];
+        if( atmComm != MPI_COMM_NULL )
+        {
+            std::string nm = "ATMMEM" + std::to_string( k );
+            CHECKIERR( iMOAB_RegisterApplication( nm.c_str(), &atmComm, &memberCompId[k], mpid ), "register member" )
+            CHECKIERR( iMOAB_LoadMesh( mpid, atmFilename.c_str(), readopts, &nghlay ), "load member mesh" )
+            CHECKIERR( iMOAB_SetEnsembleMemberId( mpid, &k ), "set member id" )
+            CHECKIERR( iMOAB_DefineTagStorage( mpid, "MeA:MeB", &dd, &one, &idx ), "member scalar tags" )
+        }
+        int meshtype = 3;
+        if( atmCouComm != MPI_COMM_NULL )  // collective over the joint communicator only
+            CHECKIERR( iMOAB_ComputeCommGraph( mpid, cplAtmPID, &atmCouComm, &atmPEGroup, &couPEGroup, &meshtype,
+                                               &meshtype, &memberCompId[k], &cplatm ),
+                       "attach member to coupler mesh" )
+    }
+    if( atmComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_DefineTagStorage( cmpAtmPID, "MeA:MeB", &dd, &one, &idx ), "tags" )
+    for( int k = 0; k < NMEM; k++ )
+    {
+        iMOAB_AppID src = ( k == 0 ) ? cmpAtmPID : &memberAppID[k];
+        int srcCtx      = ( k == 0 ) ? cmpatm : memberCompId[k];
+        if( atmComm != MPI_COMM_NULL )
+        {
+            std::vector< int > gids;
+            get_elems( src, gids );
+            std::vector< double > v( gids.size() * NFLD );
+            for( int f = 0; f < NFLD; f++ )
+                for( size_t e = 0; e < gids.size(); e++ )
+                    v[f * gids.size() + e] = source_value( gids[e], k, f );
+            set_vals( src, "MeA:MeB", v );
+            CHECKIERR( iMOAB_SendElementTag( src, "MeA:MeB", &atmCouComm, &cplatm ), "plain send member" )
+        }
+        if( couComm != MPI_COMM_NULL )
+            CHECKIERR( iMOAB_ReceiveElementTag( cplAtmPID, "MeA:MeB", &atmCouComm, &srcCtx ), "plain receive member" )
+        if( atmComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_FreeSenderBuffers( src, &cplatm ), "free" )
+    }
+    if( couComm != MPI_COMM_NULL )
+    {
+        std::vector< double > v;
+        get_vals( cplAtmPID, "MeA:MeB", (int)cplAtmGids.size(), NMEM, v );
+        const size_t n = cplAtmGids.size();
+        for( int f = 0; f < NFLD; f++ )
+            for( size_t e = 0; e < n; e++ )
+                for( int k = 0; k < NMEM; k++ )
+                    if( !same_bits( v[( f * n + e ) * NMEM + k], source_value( cplAtmGids[e], k, f ) ) )
+                    {
+                        if( failures < 10 )
+                            std::cout << "FAIL: automatic slot, member " << k << " field " << f << " gid "
+                                      << cplAtmGids[e] << ": got " << v[( f * n + e ) * NMEM + k] << " want "
+                                      << source_value( cplAtmGids[e], k, f ) << " (slot0 " << v[( f * n + e ) * NMEM]
+                                      << ")\n";
+                        failures++;
+                    }
+    }
+
+    // Back to the ocean: member 0 over the migration graph (cmpOcn), the last member to a
+    // separate component application. Plain sends must deliver that member's component;
+    // compare with an explicit slot transfer of the same values.
+    int lastId = 200, ocnLastAppID = -1;
+    iMOAB_AppID ocnLastPID = &ocnLastAppID;
+    if( ocnComm != MPI_COMM_NULL )
+    {
+        CHECKIERR( iMOAB_RegisterApplication( "OCNLAST", &ocnComm, &lastId, ocnLastPID ), "register ocn member" )
+        CHECKIERR( iMOAB_LoadMesh( ocnLastPID, ocnFilename.c_str(), readopts, &nghlay ), "load ocn member" )
+        int lastMember = NMEM - 1;
+        CHECKIERR( iMOAB_SetEnsembleMemberId( ocnLastPID, &lastMember ), "set ocn member" )
+        CHECKIERR( iMOAB_DefineTagStorage( ocnLastPID, "McLoA:McLoB:ChkA:ChkB", &dd, &one, &idx ), "ocn member tags" )
+        CHECKIERR( iMOAB_DefineTagStorage( cmpOcnPID, "ChkA:ChkB", &dd, &one, &idx ), "chk tags" )
+    }
+    if( ocnCouComm != MPI_COMM_NULL )  // collective over the joint communicator only
+    {
+        int meshtype = 3;
+        CHECKIERR( iMOAB_ComputeCommGraph( ocnLastPID, cplOcnPID, &ocnCouComm, &ocnPEGroup, &couPEGroup, &meshtype,
+                                           &meshtype, &lastId, &cplocn ),
+                   "attach ocn member" )
+    }
+    struct Back
+    {
+        iMOAB_AppID pid;
+        int ctxAtCpl;  // context the coupler sends with
+        int slot;
+    };
+    Back back[2] = { { cmpOcnPID, cmpocn, 0 }, { ocnLastPID, lastId, NMEM - 1 } };
+    for( int b = 0; b < 2; b++ )
+    {
+        // automatic: plain send of the vector tags
+        if( couComm != MPI_COMM_NULL )
+            CHECKIERR( iMOAB_SendElementTag( cplOcnPID, outLo, &ocnCouComm, &back[b].ctxAtCpl ), "plain send back" )
+        if( ocnComm != MPI_COMM_NULL )
+            CHECKIERR( iMOAB_ReceiveElementTag( back[b].pid, outLo, &ocnCouComm, &cplocn ), "plain receive back" )
+        if( couComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_FreeSenderBuffers( cplOcnPID, &back[b].ctxAtCpl ), "free" )
+        // explicit slot of the same member, into ChkA:ChkB
+        if( couComm != MPI_COMM_NULL )
+        {
+            // the explicit API sends the given slot whatever the member ids
+            CHECKIERR( iMOAB_SendElementTagSlot( cplOcnPID, outLo, &ocnCouComm, &back[b].ctxAtCpl, &back[b].slot ),
+                       "slot send back" )
+        }
+        if( ocnComm != MPI_COMM_NULL )
+        {
+            int slot0 = 0;
+            // the receiving side is scalar: ChkA:ChkB get the values as sent
+            CHECKIERR( iMOAB_ReceiveElementTagSlot( back[b].pid, "ChkA:ChkB", &ocnCouComm, &cplocn, &slot0 ),
+                       "slot receive back" )
+        }
+        if( couComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_FreeSenderBuffers( cplOcnPID, &back[b].ctxAtCpl ), "free" )
+        if( ocnComm != MPI_COMM_NULL )
+        {
+            std::vector< int > g;
+            get_elems( back[b].pid, g );
+            std::vector< double > got, chk;
+            get_vals( back[b].pid, outLo, (int)g.size(), 1, got );
+            get_vals( back[b].pid, "ChkA:ChkB", (int)g.size(), 1, chk );
+            for( size_t e = 0; e < got.size(); e++ )
+                if( !same_bits( got[e], chk[e] ) )
+                {
+                    if( failures < 10 ) std::cout << "FAIL: automatic slot back to member " << back[b].slot << "\n";
+                    failures++;
+                }
+        }
+    }
+    if( ocnComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_DeregisterApplication( ocnLastPID ), "deregister ocn member" )
+    for( int k = 1; k < NMEM; k++ )
+        if( atmComm != MPI_COMM_NULL ) CHECKIERR( iMOAB_DeregisterApplication( &memberAppID[k] ), "deregister member" )
 
     int allFailures = 0;
     MPI_Allreduce( &failures, &allFailures, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );

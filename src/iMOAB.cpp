@@ -154,6 +154,10 @@ struct appData
     std::vector< Tag > tagList;
     bool point_cloud;
     bool is_fortran;
+    // Ensemble member this application represents (iMOAB_SetEnsembleMemberId): >= 0, or
+    // iMOAB_ENSEMBLE_ALL for an application holding all members as multi-component tags.
+    int ensemble_member;
+    bool ensemble_member_set;  // set explicitly (intersection apps otherwise inherit their source's)
 
 #ifdef MOAB_HAVE_MPI
     ParallelComm* pcomm;
@@ -483,7 +487,9 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
 #endif
 
     // set some default values
-    app_data.num_ghost_layers = 0;
+    app_data.num_ghost_layers    = 0;
+    app_data.ensemble_member     = 0;
+    app_data.ensemble_member_set = false;
     app_data.point_cloud      = false;
     app_data.is_fortran       = false;
 #ifdef MOAB_HAVE_TEMPESTREMAP
@@ -588,6 +594,28 @@ ErrCode iMOAB_RegisterApplicationFortran( const iMOAB_String app_name,
  *
  * @see iMOAB_RegisterApplication()
  */
+ErrCode iMOAB_SetEnsembleMemberId( iMOAB_AppID pid, int* member )
+{
+    IMOAB_CHECKPOINTER( pid, 1 );
+    IMOAB_CHECKPOINTER( member, 2 );
+    std::map< int, appData >::iterator it = context.appDatas.find( *pid );
+    if( it == context.appDatas.end() ) return moab::MB_FAILURE;
+    if( *member < 0 && *member != iMOAB_ENSEMBLE_ALL ) return moab::MB_INDEX_OUT_OF_RANGE;
+    it->second.ensemble_member     = *member;
+    it->second.ensemble_member_set = true;
+    return moab::MB_SUCCESS;
+}
+
+ErrCode iMOAB_GetEnsembleMemberId( iMOAB_AppID pid, int* member )
+{
+    IMOAB_CHECKPOINTER( pid, 1 );
+    IMOAB_CHECKPOINTER( member, 2 );
+    std::map< int, appData >::const_iterator it = context.appDatas.find( *pid );
+    if( it == context.appDatas.end() ) return moab::MB_FAILURE;
+    *member = it->second.ensemble_member;
+    return moab::MB_SUCCESS;
+}
+
 ErrCode iMOAB_DeregisterApplication( iMOAB_AppID pid )
 {
     // Look up application in global context
@@ -2163,8 +2191,8 @@ static ErrorCode resolve_app_tag( const appData& data, const std::string& name, 
 /**
  * @brief Scalar tag used to move one component of a multi-component tag through a comm graph.
  *
- * @details `tag` has one double per entity and component (cell or point-cloud fields). For a
- * scalar tag the tag itself is used and `slot` must be 0. Otherwise a process-wide scalar tag
+ * @details `tag` has one double per entity and component (cell or point-cloud fields). A
+ * scalar tag is used as is, whatever the slot. Otherwise a process-wide scalar tag
  * "__imoab_slot_<tag name>" is used; when `copy_in` is true, component `slot` of `tag` on `ents`
  * is copied into it (send side).
  */
@@ -2174,13 +2202,13 @@ static ErrorCode stage_slot_values( Tag tag, int slot, const Range& ents, bool c
     MB_CHK_ERR( context.MBI->tag_get_length( tag, len ) );
     DataType dtype;
     MB_CHK_ERR( context.MBI->tag_get_data_type( tag, dtype ) );
-    if( dtype != MB_TYPE_DOUBLE ) MB_SET_ERR( MB_TYPE_OUT_OF_RANGE, "slot transfer needs a double tag" );
-    if( slot >= len ) MB_SET_ERR( MB_INDEX_OUT_OF_RANGE, "slot " << slot << " out of range for a tag of length " << len );
-    if( len == 1 )
+    if( len == 1 )  // a scalar holds one member: transferred as is
     {
         staging = tag;
         return MB_SUCCESS;
     }
+    if( dtype != MB_TYPE_DOUBLE ) MB_SET_ERR( MB_TYPE_OUT_OF_RANGE, "slot transfer needs a double tag" );
+    if( slot >= len ) MB_SET_ERR( MB_INDEX_OUT_OF_RANGE, "slot " << slot << " out of range for a tag of length " << len );
     std::string name;
     MB_CHK_ERR( context.MBI->tag_get_name( tag, name ) );
     const std::string stagingName = "__imoab_slot_" + name;
@@ -2197,6 +2225,28 @@ static ErrorCode stage_slot_values( Tag tag, int slot, const Range& ents, bool c
     }
     return MB_SUCCESS;
 }
+
+#ifdef MOAB_HAVE_TEMPESTREMAP
+/// An intersection application carries the coverage of its source application, so unless set
+/// explicitly it represents the same ensemble member(s) as that source.
+static void inherit_ensemble_member( appData& data_intx, iMOAB_AppID pid_source )
+{
+    if( data_intx.ensemble_member_set || pid_source == nullptr || *pid_source < 0 ) return;
+    std::map< int, appData >::const_iterator it = context.appDatas.find( *pid_source );
+    if( it != context.appDatas.end() ) data_intx.ensemble_member = it->second.ensemble_member;
+}
+#endif
+
+/// Slot used by the plain tag transfers: the peer's member when this application holds all
+/// members (iMOAB_ENSEMBLE_ALL) and the peer is a single member; otherwise -1 (whole tags).
+#ifdef MOAB_HAVE_MPI
+static int auto_slot( const appData& data, ParCommGraph* cgraph )
+{
+    if( data.ensemble_member != iMOAB_ENSEMBLE_ALL ) return -1;
+    const int peer = cgraph->get_peer_member();
+    return ( peer >= 0 ) ? peer : -1;
+}
+#endif
 
 /// Receive side of a slot transfer: write the staged scalar values into component `slot` of
 /// `tag`, keeping the other components. Nothing to do when the tag was scalar.
@@ -3458,6 +3508,10 @@ ErrCode iMOAB_SendMesh( iMOAB_AppID pid,
     // pco is needed for MOAB operations (packing), not for MPI communication
     MB_CHK_ERR( cgraph->send_mesh_parts( global, pco, owned ) );
 
+    // Tell the receiver which ensemble member this application is (non-blocking; completed by
+    // iMOAB_FreeSenderBuffers)
+    MB_CHK_ERR( cgraph->send_member_id( global, context.appDatas[*pid].ensemble_member ) );
+
     // Clean up temporary MPI group to prevent memory leaks
     MPI_Group_free( &senderGroup );
     return moab::MB_SUCCESS;
@@ -3686,6 +3740,9 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
     // Update mesh information with current data statistics
     MB_CHK_ERR( iMOAB_UpdateMeshInfo( pid ) );
 
+    // Which ensemble member the sending application is
+    MB_CHK_ERR( cgraph->receive_member_id( global, receive ) );
+
     // Clean up temporary MPI group to prevent memory leaks
     MPI_Group_free( &receiverGroup );
 
@@ -3795,6 +3852,10 @@ static ErrCode send_element_tag_impl( iMOAB_AppID pid,
     // Execute the tag data transfer using the communication graph
     // This packs tag values and sends them to appropriate receiver processes
     // pco is needed for MOAB operations (packing), not for MPI communication
+    // An application holding all ensemble members, talking to an application that is one
+    // member, moves that member's component of each multi-component tag.
+    if( slot < 0 ) slot = auto_slot( data, cgraph );
+
     // Slot transfer: stage component `slot` of each multi-component tag in a scalar tag, so the
     // graph moves one value per entity whatever the length on the other side.
     if( slot >= 0 )
@@ -3943,6 +4004,9 @@ static ErrCode receive_element_tag_impl( iMOAB_AppID pid,
     // Execute the tag data reception using the communication graph
     // This receives tag values from sender processes and applies them to local entities
     // pco is needed for MOAB operations (unpacking), not for MPI communication
+    // As for sends: an all-members application receiving from one member fills that member.
+    if( slot < 0 ) slot = auto_slot( data, cgraph );
+
     // Slot transfer: receive into scalar staging tags, then write them into component `slot`.
     std::vector< Tag > slotTargets;
     if( slot >= 0 )
@@ -4437,6 +4501,19 @@ ErrCode iMOAB_ComputeCommGraph( iMOAB_AppID pid1,
         // Set up reverse communication graph for component 2 based on discovered communication patterns
         // This establishes which processes component 2 needs to communicate with
         cgraph_rev->settle_comm_by_ids( *comp2, TLBackToComp2, valuesComp2 );
+    }
+
+    // Exchange the ensemble members of the two applications (collective over the joint
+    // communicator, like the rest of this call). Encoded as member + 2 so that 0 means "not on
+    // this rank": iMOAB_ENSEMBLE_ALL -> 1, member k -> k + 2.
+    {
+        int enc[2] = { 0, 0 };
+        if( *pid1 >= 0 ) enc[0] = context.appDatas[*pid1].ensemble_member + 2;
+        if( *pid2 >= 0 ) enc[1] = context.appDatas[*pid2].ensemble_member + 2;
+        int ierrm = MPI_Allreduce( MPI_IN_PLACE, enc, 2, MPI_INT, MPI_MAX, global );
+        if( ierrm != 0 ) return moab::MB_FAILURE;
+        if( cgraph ) cgraph->set_peer_member( enc[1] > 0 ? enc[1] - 2 : ParCommGraph::PEER_MEMBER_UNKNOWN );
+        if( cgraph_rev ) cgraph_rev->set_peer_member( enc[0] > 0 ? enc[0] - 2 : ParCommGraph::PEER_MEMBER_UNKNOWN );
     }
 
     // Communication graph computation complete - both components now know their communication partners
@@ -5355,6 +5432,7 @@ ErrCode iMOAB_LoadMapFile( iMOAB_AppID pid_source,
 
     // if we are on target mesh (row based partition)
     tdata.pid_src  = pid_source;
+    inherit_ensemble_member( data_intx, pid_source );
     tdata.pid_dest = pid_target;
 
     /// @todo Perform filter based on available source/target nnz data in the map when coverage set exists.
@@ -6253,6 +6331,7 @@ ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMO
     data_intx.dimension = data_tgt.dimension;
     // set the context for the source and destination applications
     tdata.pid_src  = pid_src;
+    inherit_ensemble_member( data_intx, pid_src );
     tdata.pid_dest = pid_tgt;
 
     // Now allocate and initialize the remapper object
@@ -6465,6 +6544,7 @@ ErrCode iMOAB_ComputePointDoFIntersection( iMOAB_AppID pid_src, iMOAB_AppID pid_
     // set the context for the source and destination applications
     // set the context for the source and destination applications
     tdata.pid_src         = pid_src;
+    inherit_ensemble_member( data_intx, pid_src );
     tdata.pid_dest        = pid_tgt;
     data_intx.point_cloud = ( data_src.point_cloud || data_tgt.point_cloud );
     assert( data_intx.point_cloud == true );

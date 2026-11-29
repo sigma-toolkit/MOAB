@@ -7,6 +7,9 @@ module iMOAB
    use iso_c_binding
    implicit none
 
+   ! ensemble member id of an application holding all members (iMOAB_SetEnsembleMemberId)
+   integer, parameter :: iMOAB_ENSEMBLE_ALL = -1
+
 ! Interface to all the API routines
    interface
 
@@ -387,6 +390,18 @@ module iMOAB
         integer, intent(in) :: joint_comm ! MPI_Comm
         integer(c_int), intent(in) :: context_id
       end function iMOAB_ReceiveElementTag
+
+      integer(c_int) function iMOAB_SetEnsembleMemberId(pid, member) bind(C, name='iMOAB_SetEnsembleMemberId')
+        use, intrinsic :: iso_c_binding, only: c_int
+        integer(c_int), intent(in) :: pid
+        integer(c_int), intent(in) :: member    ! 0-based member, or iMOAB_ENSEMBLE_ALL (-1)
+      end function iMOAB_SetEnsembleMemberId
+
+      integer(c_int) function iMOAB_GetEnsembleMemberId(pid, member) bind(C, name='iMOAB_GetEnsembleMemberId')
+        use, intrinsic :: iso_c_binding, only: c_int
+        integer(c_int), intent(in) :: pid
+        integer(c_int), intent(out) :: member
+      end function iMOAB_GetEnsembleMemberId
 
       integer(c_int) function iMOAB_SendElementTagSlot(pid, tag_storage_name, joint_comm, context_id, slot) &
                               bind(C, name='iMOAB_SendElementTagSlot')
