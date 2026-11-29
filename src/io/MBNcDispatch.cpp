@@ -263,6 +263,79 @@ int bsuf_get_vara( int taggedFileId, int varid, const size_t* start, const size_
         return recv_rc;
     }
 }
+
+// ----------------------------------------------------------------------------
+// NCB_BUFFERED writes — every rank calls each write (as with the reads above);
+// rank 0, the only one with the file open, does the libnetcdf work.
+// ----------------------------------------------------------------------------
+
+/// Define-mode and attribute calls: rank 0 runs fn( libId ) and every rank
+/// returns its result.
+template < typename Fn >
+int bsuf_root_call( int taggedFileId, Fn fn )
+{
+    int rc = NC_NOERR;
+    if( mbnc_buffered_rank( taggedFileId ) == 0 ) rc = fn( mbnc_lib_id( taggedFileId ) );
+    MPI_Bcast( &rc, 1, MPI_INT, 0, mbnc_buffered_comm( taggedFileId ) );
+    return rc;
+}
+
+/// Generic buffered put_vara_T: each rank's (start, count, data) slab goes to
+/// rank 0, which writes the slabs in rank order with the serial nc_put_vara_T.
+/// Every rank returns the first error rank 0 met (NC_NOERR if none), so the
+/// outcome is the same everywhere. Ranks with an empty slab send no data.
+template < typename T, typename Fn >
+int bsuf_put_vara( int taggedFileId, int varid, const size_t* start, const size_t* count, const T* data,
+                   MPI_Datatype mpi_type, Fn nc_put_fn )
+{
+    MPI_Comm comm   = mbnc_buffered_comm( taggedFileId );
+    const int rank  = mbnc_buffered_rank( taggedFileId );
+    const int size  = mbnc_buffered_size( taggedFileId );
+    const int libId = mbnc_lib_id( taggedFileId );
+
+    int ndims = 0;
+    int rc    = NC_NOERR;
+    if( rank == 0 ) rc = nc_inq_varndims( libId, varid, &ndims );
+    MPI_Bcast( &rc, 1, MPI_INT, 0, comm );
+    if( rc != NC_NOERR ) return rc;
+    MPI_Bcast( &ndims, 1, MPI_INT, 0, comm );
+    if( ndims > kMaxDims ) return NC_EMAXDIMS;
+
+    size_t my_n = 1;
+    for( int i = 0; i < ndims; ++i )
+        my_n *= count[i];
+
+    // tags 4..6: apart from the read path's 0..3
+    if( rank == 0 )
+    {
+        if( my_n > 0 ) rc = nc_put_fn( libId, varid, start, count, data );
+        std::vector< T > buf;
+        for( int src = 1; src < size; ++src )
+        {
+            size_t srcStart[kMaxDims], srcCount[kMaxDims];
+            MPI_Recv( srcStart, ndims * static_cast< int >( sizeof( size_t ) ), MPI_BYTE, src, 4, comm,
+                      MPI_STATUS_IGNORE );
+            MPI_Recv( srcCount, ndims * static_cast< int >( sizeof( size_t ) ), MPI_BYTE, src, 5, comm,
+                      MPI_STATUS_IGNORE );
+            size_t n = 1;
+            for( int i = 0; i < ndims; ++i )
+                n *= srcCount[i];
+            if( n == 0 ) continue;
+            buf.resize( n );
+            MPI_Recv( buf.data(), static_cast< int >( n ), mpi_type, src, 6, comm, MPI_STATUS_IGNORE );
+            const int s_rc = nc_put_fn( libId, varid, srcStart, srcCount, buf.data() );
+            if( rc == NC_NOERR ) rc = s_rc;
+        }
+    }
+    else
+    {
+        MPI_Send( start, ndims * static_cast< int >( sizeof( size_t ) ), MPI_BYTE, 0, 4, comm );
+        MPI_Send( count, ndims * static_cast< int >( sizeof( size_t ) ), MPI_BYTE, 0, 5, comm );
+        if( my_n > 0 ) MPI_Send( data, static_cast< int >( my_n ), mpi_type, 0, 6, comm );
+    }
+    MPI_Bcast( &rc, 1, MPI_INT, 0, comm );
+    return rc;
+}
 #endif
 
 }  // namespace
@@ -609,6 +682,9 @@ int mbnc_redef( int taggedFileId )
 #ifdef MOAB_HAVE_PNETCDF
     if( backend == NCB_PNETCDF ) return ncmpi_redef( libId );
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED ) return bsuf_root_call( taggedFileId, []( int id ) { return nc_redef( id ); } );
+#endif
     (void)backend;
     return nc_redef( libId );
 }
@@ -619,6 +695,9 @@ int mbnc_enddef( int taggedFileId )
     const NcBackend backend = mbnc_backend_of( taggedFileId );
 #ifdef MOAB_HAVE_PNETCDF
     if( backend == NCB_PNETCDF ) return ncmpi_enddef( libId );
+#endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED ) return bsuf_root_call( taggedFileId, []( int id ) { return nc_enddef( id ); } );
 #endif
     (void)backend;
     return nc_enddef( libId );
@@ -631,6 +710,14 @@ int mbnc_def_dim( int taggedFileId, const char* name, size_t len, int* dimid )
 #ifdef MOAB_HAVE_PNETCDF
     if( backend == NCB_PNETCDF ) return ncmpi_def_dim( libId, name, static_cast< MPI_Offset >( len ), dimid );
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+    {
+        int rc = NC_NOERR, id = -1;
+        if( mbnc_buffered_rank( taggedFileId ) == 0 ) rc = nc_def_dim( libId, name, len, &id );
+        return bsuf_bcast_int( taggedFileId, rc, id, dimid );
+    }
+#endif
     (void)backend;
     return nc_def_dim( libId, name, len, dimid );
 }
@@ -641,6 +728,14 @@ int mbnc_def_var( int taggedFileId, const char* name, nc_type xtype, int ndims, 
     const NcBackend backend = mbnc_backend_of( taggedFileId );
 #ifdef MOAB_HAVE_PNETCDF
     if( backend == NCB_PNETCDF ) return ncmpi_def_var( libId, name, xtype, ndims, dimids, varid );
+#endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+    {
+        int rc = NC_NOERR, id = -1;
+        if( mbnc_buffered_rank( taggedFileId ) == 0 ) rc = nc_def_var( libId, name, xtype, ndims, dimids, &id );
+        return bsuf_bcast_int( taggedFileId, rc, id, varid );
+    }
 #endif
     (void)backend;
     return nc_def_var( libId, name, xtype, ndims, dimids, varid );
@@ -1141,6 +1236,10 @@ int mbnc_put_att_text( int taggedFileId, int varid, const char* name, size_t len
     if( backend == NCB_PNETCDF )
         return ncmpi_put_att_text( libId, varid, name, static_cast< MPI_Offset >( len ), value );
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_root_call( taggedFileId, [&]( int id ) { return nc_put_att_text( id, varid, name, len, value ); } );
+#endif
     (void)backend;
     return nc_put_att_text( libId, varid, name, len, value );
 }
@@ -1152,6 +1251,10 @@ int mbnc_put_att_int( int taggedFileId, int varid, const char* name, nc_type xty
 #ifdef MOAB_HAVE_PNETCDF
     if( backend == NCB_PNETCDF )
         return ncmpi_put_att_int( libId, varid, name, xtype, static_cast< MPI_Offset >( len ), value );
+#endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_root_call( taggedFileId, [&]( int id ) { return nc_put_att_int( id, varid, name, xtype, len, value ); } );
 #endif
     (void)backend;
     return nc_put_att_int( libId, varid, name, xtype, len, value );
@@ -1165,6 +1268,10 @@ int mbnc_put_att_short( int taggedFileId, int varid, const char* name, nc_type x
     if( backend == NCB_PNETCDF )
         return ncmpi_put_att_short( libId, varid, name, xtype, static_cast< MPI_Offset >( len ), value );
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_root_call( taggedFileId, [&]( int id ) { return nc_put_att_short( id, varid, name, xtype, len, value ); } );
+#endif
     (void)backend;
     return nc_put_att_short( libId, varid, name, xtype, len, value );
 }
@@ -1177,6 +1284,10 @@ int mbnc_put_att_float( int taggedFileId, int varid, const char* name, nc_type x
     if( backend == NCB_PNETCDF )
         return ncmpi_put_att_float( libId, varid, name, xtype, static_cast< MPI_Offset >( len ), value );
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_root_call( taggedFileId, [&]( int id ) { return nc_put_att_float( id, varid, name, xtype, len, value ); } );
+#endif
     (void)backend;
     return nc_put_att_float( libId, varid, name, xtype, len, value );
 }
@@ -1188,6 +1299,10 @@ int mbnc_put_att_double( int taggedFileId, int varid, const char* name, nc_type 
 #ifdef MOAB_HAVE_PNETCDF
     if( backend == NCB_PNETCDF )
         return ncmpi_put_att_double( libId, varid, name, xtype, static_cast< MPI_Offset >( len ), value );
+#endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_root_call( taggedFileId, [&]( int id ) { return nc_put_att_double( id, varid, name, xtype, len, value ); } );
 #endif
     (void)backend;
     return nc_put_att_double( libId, varid, name, xtype, len, value );
@@ -1380,6 +1495,10 @@ int mbnc_put_vara_double( int taggedFileId, int varid, const size_t* start, cons
         return ncmpi_put_vara_double_all( libId, varid, s, c, data );
     }
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_put_vara< double >( taggedFileId, varid, start, count, data, MPI_DOUBLE, nc_put_vara_double );
+#endif
     (void)backend;
     return nc_put_vara_double( libId, varid, start, count, data );
 }
@@ -1398,6 +1517,10 @@ int mbnc_put_vara_int( int taggedFileId, int varid, const size_t* start, const s
         return ncmpi_put_vara_int_all( libId, varid, s, c, data );
     }
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_put_vara< int >( taggedFileId, varid, start, count, data, MPI_INT, nc_put_vara_int );
+#endif
     (void)backend;
     return nc_put_vara_int( libId, varid, start, count, data );
 }
@@ -1415,6 +1538,10 @@ int mbnc_put_vara_text( int taggedFileId, int varid, const size_t* start, const 
         if( rc != NC_NOERR ) return rc;
         return ncmpi_put_vara_text_all( libId, varid, s, c, data );
     }
+#endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_put_vara< char >( taggedFileId, varid, start, count, data, MPI_CHAR, nc_put_vara_text );
 #endif
     (void)backend;
     return nc_put_vara_text( libId, varid, start, count, data );
@@ -1607,6 +1734,10 @@ int mbnc_put_vara_double_indep( int taggedFileId, int varid, const size_t* start
         return ncmpi_put_vara_double( libId, varid, s, c, data );
     }
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_put_vara< double >( taggedFileId, varid, start, count, data, MPI_DOUBLE, nc_put_vara_double );
+#endif
     (void)backend;
     return nc_put_vara_double( libId, varid, start, count, data );
 }
@@ -1625,6 +1756,10 @@ int mbnc_put_vara_int_indep( int taggedFileId, int varid, const size_t* start, c
         return ncmpi_put_vara_int( libId, varid, s, c, data );
     }
 #endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_put_vara< int >( taggedFileId, varid, start, count, data, MPI_INT, nc_put_vara_int );
+#endif
     (void)backend;
     return nc_put_vara_int( libId, varid, start, count, data );
 }
@@ -1642,6 +1777,10 @@ int mbnc_put_vara_text_indep( int taggedFileId, int varid, const size_t* start, 
         if( rc != NC_NOERR ) return rc;
         return ncmpi_put_vara_text( libId, varid, s, c, data );
     }
+#endif
+#ifdef MOAB_HAVE_MPI
+    if( backend == NCB_BUFFERED )
+        return bsuf_put_vara< char >( taggedFileId, varid, start, count, data, MPI_CHAR, nc_put_vara_text );
 #endif
     (void)backend;
     return nc_put_vara_text( libId, varid, start, count, data );
