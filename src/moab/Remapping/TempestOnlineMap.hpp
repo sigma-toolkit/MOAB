@@ -15,6 +15,7 @@
 
 #include "moab/Remapping/TempestRemapper.hpp"
 #include <map>
+#include <functional>
 
 // Tempest includes
 #pragma GCC diagnostic push
@@ -588,6 +589,36 @@ class TempestOnlineMap : public OfflineMap
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.
     ///	</summary>
+    ///	<summary>
+    ///		Apply the weight matrix to several tags in one pass over the matrix. Each tag may carry
+    ///     several components per entity (e.g. one per ensemble member); all fields and
+    ///     components are gathered into one row-major block and multiplied together. Every
+    ///     component gives the same bits as applying the map to it alone. The source and target
+    ///     tags of a pair must have the same number of components. Multi-component tags are
+    ///     supported on finite-volume and point-cloud meshes. No CAAS filtering is done here.
+    ///	</summary>
+    moab::ErrorCode ApplyWeightsMulti( const std::vector< moab::Tag >& srcTags,
+                                       const std::vector< moab::Tag >& tgtTags,
+                                       bool transpose            = false,
+                                       double default_projection = 0.0 );
+
+    ///	<summary>
+    ///		Run a single-component apply (CAAS, dual map) on each component of a multi-component
+    ///     tag pair: component c of the source is copied to a scalar tag, \p apply maps it, and the
+    ///     result goes to component c of the target. A scalar pair is passed to \p apply as is.
+    ///     The norm8wt tag set with SetNorm8wtTag is staged per component the same way.
+    ///	</summary>
+    moab::ErrorCode ApplyPerComponent( moab::Tag srcSolutionTag,
+                                       moab::Tag tgtSolutionTag,
+                                       const std::function< moab::ErrorCode( moab::Tag, moab::Tag ) >& apply );
+
+    /// Tag holding the per-source-cell normalization weights read by ApplyWeightsWithDualMap
+    /// (nullptr: look up "norm8wt" by name, as before).
+    void SetNorm8wtTag( moab::Tag t )
+    {
+        m_normTag = t;
+    }
+
     moab::ErrorCode ApplyWeightsWithDualMap( moab::Tag srcSolutionTag,
                                              moab::Tag tgtSolutionTag,
                                              TempestOnlineMap* loWeightMap,
@@ -717,6 +748,7 @@ class TempestOnlineMap : public OfflineMap
 
     int num_rows, num_cols;
     WeightMatrix m_weightMatrix;
+    moab::Tag m_normTag = nullptr;  // see SetNorm8wtTag
     WeightRowVector m_rowVector;
     WeightColVector m_colVector;
 

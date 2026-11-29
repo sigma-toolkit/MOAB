@@ -2104,6 +2104,116 @@ static void split_tag_names( std::string input_names,
     return;
 }
 
+/**
+ * @brief Name under which a tag of `length` components is stored when the plain name is taken.
+ *
+ * @details All iMOAB applications on a process share one moab::Core, so a tag name has one length
+ * per process. When an application asks for a name that already exists with a different length
+ * (for example a coupler defining an ensemble vector of a field that a component on the same rank
+ * defined as a scalar), the tag is stored as "name#length" and the application keeps using
+ * "name"; its tag map resolves to the right handle.
+ */
+static std::string length_qualified_tag_name( const std::string& name, int length )
+{
+    return name + "#" + std::to_string( length );
+}
+
+/**
+ * @brief Resolve a user-visible tag name in the scope of one application.
+ *
+ * @details Tags the application defined (its tag map) win. An intersection application next
+ * looks in the source and target applications of its map, whose fields it carries on the
+ * coverage and target meshes. Otherwise the process-wide tag with that exact name is used, which
+ * keeps the behaviour of tags no application defined (GLOBAL_ID, tags loaded from files)
+ * unchanged.
+ */
+static ErrorCode resolve_app_tag( const appData& data, const std::string& name, Tag& tag )
+{
+    std::map< std::string, Tag >::const_iterator it = data.tagMap.find( name );
+    if( it != data.tagMap.end() )
+    {
+        tag = it->second;
+        return MB_SUCCESS;
+    }
+#ifdef MOAB_HAVE_TEMPESTREMAP
+    // pid_src/pid_dest are only set once the coverage or map exists, i.e. when remapper is set.
+    if( data.tempestData.remapper != nullptr )
+    {
+        const iMOAB_AppID related[2] = { data.tempestData.pid_src, data.tempestData.pid_dest };
+        for( int k = 0; k < 2; k++ )
+        {
+            if( related[k] == nullptr ) continue;
+            std::map< int, appData >::const_iterator ait = context.appDatas.find( *related[k] );
+            if( ait == context.appDatas.end() ) continue;
+            std::map< std::string, Tag >::const_iterator rit = ait->second.tagMap.find( name );
+            if( rit != ait->second.tagMap.end() )
+            {
+                tag = rit->second;
+                return MB_SUCCESS;
+            }
+        }
+    }
+#endif
+    tag            = nullptr;
+    ErrorCode rval = context.MBI->tag_get_handle( name.c_str(), tag );
+    if( MB_SUCCESS != rval || nullptr == tag ) return MB_TAG_NOT_FOUND;
+    return MB_SUCCESS;
+}
+
+/**
+ * @brief Scalar tag used to move one component of a multi-component tag through a comm graph.
+ *
+ * @details `tag` has one double per entity and component (cell or point-cloud fields). For a
+ * scalar tag the tag itself is used and `slot` must be 0. Otherwise a process-wide scalar tag
+ * "__imoab_slot_<tag name>" is used; when `copy_in` is true, component `slot` of `tag` on `ents`
+ * is copied into it (send side).
+ */
+static ErrorCode stage_slot_values( Tag tag, int slot, const Range& ents, bool copy_in, Tag& staging )
+{
+    int len = 0;
+    MB_CHK_ERR( context.MBI->tag_get_length( tag, len ) );
+    DataType dtype;
+    MB_CHK_ERR( context.MBI->tag_get_data_type( tag, dtype ) );
+    if( dtype != MB_TYPE_DOUBLE ) MB_SET_ERR( MB_TYPE_OUT_OF_RANGE, "slot transfer needs a double tag" );
+    if( slot >= len ) MB_SET_ERR( MB_INDEX_OUT_OF_RANGE, "slot " << slot << " out of range for a tag of length " << len );
+    if( len == 1 )
+    {
+        staging = tag;
+        return MB_SUCCESS;
+    }
+    std::string name;
+    MB_CHK_ERR( context.MBI->tag_get_name( tag, name ) );
+    const std::string stagingName = "__imoab_slot_" + name;
+    double def                    = -1e+10;
+    MB_CHK_ERR( context.MBI->tag_get_handle( stagingName.c_str(), 1, MB_TYPE_DOUBLE, staging,
+                                             MB_TAG_DENSE | MB_TAG_CREAT, &def ) );
+    if( copy_in && !ents.empty() )
+    {
+        std::vector< double > all( ents.size() * (size_t)len ), one( ents.size() );
+        MB_CHK_ERR( context.MBI->tag_get_data( tag, ents, all.data() ) );
+        for( size_t e = 0; e < ents.size(); e++ )
+            one[e] = all[e * len + slot];
+        MB_CHK_ERR( context.MBI->tag_set_data( staging, ents, one.data() ) );
+    }
+    return MB_SUCCESS;
+}
+
+/// Receive side of a slot transfer: write the staged scalar values into component `slot` of
+/// `tag`, keeping the other components. Nothing to do when the tag was scalar.
+static ErrorCode unstage_slot_values( Tag staging, Tag tag, int slot, const Range& ents )
+{
+    if( staging == tag || ents.empty() ) return MB_SUCCESS;
+    int len = 0;
+    MB_CHK_ERR( context.MBI->tag_get_length( tag, len ) );
+    std::vector< double > all( ents.size() * (size_t)len ), one( ents.size() );
+    MB_CHK_ERR( context.MBI->tag_get_data( tag, ents, all.data() ) );
+    MB_CHK_ERR( context.MBI->tag_get_data( staging, ents, one.data() ) );
+    for( size_t e = 0; e < ents.size(); e++ )
+        all[e * len + slot] = one[e];
+    MB_CHK_ERR( context.MBI->tag_set_data( tag, ents, all.data() ) );
+    return MB_SUCCESS;
+}
+
 ErrCode iMOAB_DefineTagStorage( iMOAB_AppID pid,
                                 const iMOAB_String tag_storage_name,
                                 int* tag_type,
@@ -2185,40 +2295,89 @@ ErrCode iMOAB_DefineTagStorage( iMOAB_AppID pid,
     ErrorCode rval           = moab::MB_SUCCESS;  // assume success already :)
     appData& data            = context.appDatas[*pid];
     int already_defined_tags = 0;
+    bool any_failed          = false;
+    const int nComp          = *components_per_entity;
+
+    // Length and data type of an existing tag; a variable-length tag reports length -1.
+    auto tag_shape = []( Tag t, int& len, DataType& dtype ) {
+        if( MB_SUCCESS != context.MBI->tag_get_length( t, len ) ) len = -1;
+        if( MB_SUCCESS != context.MBI->tag_get_data_type( t, dtype ) ) dtype = MB_TYPE_OPAQUE;
+    };
 
     Tag tagHandle;
     for( size_t i = 0; i < tagNames.size(); i++ )
     {
-        rval = context.MBI->tag_get_handle( tagNames[i].c_str(), *components_per_entity, tagDataType, tagHandle,
-                                            tagType | MB_TAG_EXCL | MB_TAG_CREAT, defaultVal );
+        int existingLen = 0;
+        DataType existingType;
 
+        // The application already knows this name: the request must match what it has.
+        std::map< std::string, Tag >::iterator mit = data.tagMap.find( tagNames[i] );
+        if( mit != data.tagMap.end() )
+        {
+            tag_shape( mit->second, existingLen, existingType );
+            if( existingLen != nComp || existingType != tagDataType )
+            {
+                std::cout << " iMOAB_DefineTagStorage: tag " << tagNames[i] << " is already defined in application "
+                          << data.name << " with " << existingLen << " component(s) of type " << existingType
+                          << "; requested " << nComp << " of type " << tagDataType << "\n";
+                any_failed = true;
+            }
+            else
+                already_defined_tags++;
+            continue;
+        }
+
+        // Use the plain name when it is free or already has this shape. When another application
+        // on this process holds it with a different length, store this one as "name#length".
+        rval = context.MBI->tag_get_handle( tagNames[i].c_str(), nComp, tagDataType, tagHandle,
+                                            tagType | MB_TAG_EXCL | MB_TAG_CREAT, defaultVal );
         if( MB_ALREADY_ALLOCATED == rval )
         {
-            std::map< std::string, Tag >& mTags        = data.tagMap;
-            std::map< std::string, Tag >::iterator mit = mTags.find( tagNames[i].c_str() );
-
-            if( mit == mTags.end() )
+            tag_shape( tagHandle, existingLen, existingType );
+            if( existingType != tagDataType )
             {
-                // add it to the map
-                mTags[tagNames[i]] = tagHandle;
-                // push it to the list of tags, too
-                *tag_index = (int)data.tagList.size();
-                data.tagList.push_back( tagHandle );
+                std::cout << " iMOAB_DefineTagStorage: tag " << tagNames[i] << " exists with data type "
+                          << existingType << "; requested " << tagDataType << "\n";
+                any_failed = true;
+                continue;
             }
-            rval = MB_SUCCESS;
-            already_defined_tags++;
+            if( existingLen == nComp )
+                already_defined_tags++;
+            else
+            {
+                const std::string qualified = length_qualified_tag_name( tagNames[i], nComp );
+                rval = context.MBI->tag_get_handle( qualified.c_str(), nComp, tagDataType, tagHandle,
+                                                    tagType | MB_TAG_EXCL | MB_TAG_CREAT, defaultVal );
+                if( MB_ALREADY_ALLOCATED == rval )
+                {
+                    tag_shape( tagHandle, existingLen, existingType );
+                    if( existingLen != nComp || existingType != tagDataType )
+                    {
+                        std::cout << " iMOAB_DefineTagStorage: tag " << qualified
+                                  << " exists with an unexpected shape\n";
+                        any_failed = true;
+                        continue;
+                    }
+                    already_defined_tags++;
+                }
+                else if( MB_SUCCESS != rval )
+                {
+                    any_failed = true;
+                    continue;
+                }
+            }
         }
-        else if( MB_SUCCESS == rval )
+        else if( MB_SUCCESS != rval )
         {
-            data.tagMap[tagNames[i]] = tagHandle;
-            *tag_index               = (int)data.tagList.size();
-            data.tagList.push_back( tagHandle );
+            any_failed = true;  // some tags were not created
+            continue;
         }
-        else
-        {
-            rval = moab::MB_FAILURE;  // some tags were not created
-        }
+
+        data.tagMap[tagNames[i]] = tagHandle;
+        *tag_index               = (int)data.tagList.size();
+        data.tagList.push_back( tagHandle );
     }
+    rval = any_failed ? moab::MB_FAILURE : moab::MB_SUCCESS;
     // we don't need default values anymore, avoid leaks
     int rankHere = 0;
 #ifdef MOAB_HAVE_MPI
@@ -2749,7 +2908,7 @@ ErrCode iMOAB_SetDoubleTagStorageOnCoverage( iMOAB_AppID pid,
 
     std::string tagName( tag_storage_name );
     moab::Tag tag = nullptr;
-    if( moab::MB_SUCCESS != context.MBI->tag_get_handle( tagName.c_str(), tag ) || !tag ) return moab::MB_FAILURE;
+    if( moab::MB_SUCCESS != resolve_app_tag( context.appDatas[*pid], tagName, tag ) || !tag ) return moab::MB_FAILURE;
 
     int tagLen = 0;
     MB_CHK_ERR( context.MBI->tag_get_length( tag, tagLen ) );
@@ -3567,10 +3726,11 @@ ErrCode iMOAB_ReceiveMesh( iMOAB_AppID pid, MPI_Comm* joint_communicator, MPI_Gr
  *
  * @return moab::MB_SUCCESS on success, moab::MB_FAILURE if graph missing or tags not found
  */
-ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
-                              const iMOAB_String tag_storage_name,
-                              MPI_Comm* joint_communicator,
-                              int* context_id )
+static ErrCode send_element_tag_impl( iMOAB_AppID pid,
+                                      const iMOAB_String tag_storage_name,
+                                      MPI_Comm* joint_communicator,
+                                      int* context_id,
+                                      int slot )
 {
     // Get application data and look up the communication graph for this context
     appData& data                               = context.appDatas[*pid];
@@ -3623,7 +3783,7 @@ ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
     for( size_t i = 0; i < tagNames.size(); i++ )
     {
         Tag tagHandle;
-        ErrorCode rval = context.MBI->tag_get_handle( tagNames[i].c_str(), tagHandle );
+        ErrorCode rval = resolve_app_tag( data, tagNames[i], tagHandle );
         if( MB_SUCCESS != rval || nullptr == tagHandle )
         {
             MB_CHK_SET_ERR( moab::MB_FAILURE,
@@ -3635,6 +3795,12 @@ ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
     // Execute the tag data transfer using the communication graph
     // This packs tag values and sends them to appropriate receiver processes
     // pco is needed for MOAB operations (packing), not for MPI communication
+    // Slot transfer: stage component `slot` of each multi-component tag in a scalar tag, so the
+    // graph moves one value per entity whatever the length on the other side.
+    if( slot >= 0 )
+        for( size_t i = 0; i < tagHandles.size(); i++ )
+            MB_CHK_ERR( stage_slot_values( tagHandles[i], slot, owned, true, tagHandles[i] ) );
+
     MB_CHK_ERR( cgraph->send_tag_values( global, pco, owned, tagHandles ) );
 
     return moab::MB_SUCCESS;
@@ -3674,10 +3840,11 @@ ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
  *
  * @return moab::MB_SUCCESS on success, moab::MB_FAILURE if graph missing or tags not found
  */
-ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
-                                 const iMOAB_String tag_storage_name,
-                                 MPI_Comm* joint_communicator,
-                                 int* context_id )
+static ErrCode receive_element_tag_impl( iMOAB_AppID pid,
+                                         const iMOAB_String tag_storage_name,
+                                         MPI_Comm* joint_communicator,
+                                         int* context_id,
+                                         int slot )
 {
     // Get application data and look up the communication graph for this context
     appData& data                               = context.appDatas[*pid];
@@ -3760,7 +3927,7 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
     for( size_t i = 0; i < tagNames.size(); i++ )
     {
         Tag tagHandle;
-        ErrorCode rval = context.MBI->tag_get_handle( tagNames[i].c_str(), tagHandle );
+        ErrorCode rval = resolve_app_tag( data, tagNames[i], tagHandle );
         if( MB_SUCCESS != rval || nullptr == tagHandle )
         {
             MB_CHK_SET_ERR( moab::MB_FAILURE,
@@ -3776,13 +3943,64 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
     // Execute the tag data reception using the communication graph
     // This receives tag values from sender processes and applies them to local entities
     // pco is needed for MOAB operations (unpacking), not for MPI communication
+    // Slot transfer: receive into scalar staging tags, then write them into component `slot`.
+    std::vector< Tag > slotTargets;
+    if( slot >= 0 )
+    {
+        slotTargets = tagHandles;
+        for( size_t i = 0; i < tagHandles.size(); i++ )
+            MB_CHK_ERR( stage_slot_values( slotTargets[i], slot, owned, false, tagHandles[i] ) );
+    }
+
     MB_CHK_SET_ERR( cgraph->receive_tag_values( global, pco, owned, tagHandles ), "failed to receive tag values" );
+
+    if( slot >= 0 )
+        for( size_t i = 0; i < tagHandles.size(); i++ )
+            MB_CHK_ERR( unstage_slot_values( tagHandles[i], slotTargets[i], slot, owned ) );
 
 #ifdef VERBOSE
     std::cout << pco->rank() << ". Looking to receive data for tags: " << tag_name << "\n";
 #endif
 
     return moab::MB_SUCCESS;
+}
+
+ErrCode iMOAB_SendElementTag( iMOAB_AppID pid,
+                              const iMOAB_String tag_storage_name,
+                              MPI_Comm* joint_communicator,
+                              int* context_id )
+{
+    return send_element_tag_impl( pid, tag_storage_name, joint_communicator, context_id, -1 );
+}
+
+ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
+                                 const iMOAB_String tag_storage_name,
+                                 MPI_Comm* joint_communicator,
+                                 int* context_id )
+{
+    return receive_element_tag_impl( pid, tag_storage_name, joint_communicator, context_id, -1 );
+}
+
+ErrCode iMOAB_SendElementTagSlot( iMOAB_AppID pid,
+                                  const iMOAB_String tag_storage_name,
+                                  MPI_Comm* joint_communicator,
+                                  int* context_id,
+                                  int* slot )
+{
+    IMOAB_CHECKPOINTER( slot, 5 );
+    if( *slot < 0 ) return moab::MB_INDEX_OUT_OF_RANGE;
+    return send_element_tag_impl( pid, tag_storage_name, joint_communicator, context_id, *slot );
+}
+
+ErrCode iMOAB_ReceiveElementTagSlot( iMOAB_AppID pid,
+                                     const iMOAB_String tag_storage_name,
+                                     MPI_Comm* joint_communicator,
+                                     int* context_id,
+                                     int* slot )
+{
+    IMOAB_CHECKPOINTER( slot, 5 );
+    if( *slot < 0 ) return moab::MB_INDEX_OUT_OF_RANGE;
+    return receive_element_tag_impl( pid, tag_storage_name, joint_communicator, context_id, *slot );
 }
 
 ErrCode iMOAB_FreeSenderBuffers( iMOAB_AppID pid, int* context_id )
@@ -6533,7 +6751,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
 // Forward declaration of internal helper
 static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
                                  const iMOAB_String solution_weights_identifier,
-                                 const iMOAB_String source_solution_tag_name,
+                                 Tag srcTag,
                                  const iMOAB_String lower_bound_tag_name,
                                  const iMOAB_String upper_bound_tag_name );
 
@@ -6579,15 +6797,20 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     {
         Tag tagHandle;
         // get source tag handles and arrange in order
-        rval = context.MBI->tag_get_handle( srcNames[i].c_str(), tagHandle );
+        // source values sit on the coverage, held by the intersection application
+        rval = resolve_app_tag( data_intx, srcNames[i], tagHandle );
         if( MB_SUCCESS != rval || nullptr == tagHandle )
         {
             return moab::MB_TAG_NOT_FOUND;
         }
         srcTagHandles.push_back( tagHandle );
 
-        // get corresponding target handles and arrange in the same order
-        rval = context.MBI->tag_get_handle( tgtNames[i].c_str(), tagHandle );
+        // get corresponding target handles and arrange in the same order; the target entities
+        // belong to the target application of the map
+        if( tdata.pid_dest != nullptr && context.appDatas.count( *tdata.pid_dest ) )
+            rval = resolve_app_tag( context.appDatas[*tdata.pid_dest], tgtNames[i], tagHandle );
+        else
+            rval = resolve_app_tag( data_intx, tgtNames[i], tagHandle );
         if( MB_SUCCESS != rval || nullptr == tagHandle )
         {
             return moab::MB_TAG_NOT_FOUND;
@@ -6684,15 +6907,30 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         useDualMapBounds = ( loWeightMap && caasType != moab::TempestOnlineMap::CAAS_NONE );
     }
 
+    // norm8wt, as this application sees it, for the dual map's normalization.
+    {
+        Tag normTag = nullptr;
+        if( MB_SUCCESS != resolve_app_tag( data_intx, "norm8wt", normTag ) ) normTag = nullptr;
+        weightMap->SetNorm8wtTag( normTag );
+    }
+
     if( useDualMapBounds )
     {
         for( size_t i = 0; i < srcTagHandles.size(); i++ )
         {
             // Apply high-order projection with dual-map CAAS bounds from low-order map
-            // If caasType == CAAS_NONE, this just returns the low-order projection back
-            MB_CHK_ERR(
-                weightMap->ApplyWeightsWithDualMap( srcTagHandles[i], tgtTagHandles[i], loWeightMap, caasType ) );
+            // If caasType == CAAS_NONE, this just returns the low-order projection back.
+            // Multi-component tags (e.g. ensemble members) are mapped one component at a time.
+            rval = weightMap->ApplyPerComponent( srcTagHandles[i], tgtTagHandles[i], [&]( Tag s, Tag t ) {
+                return weightMap->ApplyWeightsWithDualMap( s, t, loWeightMap, caasType );
+            } );
+            if( MB_SUCCESS != rval )
+            {
+                weightMap->SetNorm8wtTag( nullptr );
+                MB_CHK_ERR( rval );
+            }
         }
+        weightMap->SetNorm8wtTag( nullptr );
 
         // Store diagnostic per-row bounds from the HIGH-ORDER stencil on
         // target entities. ApplyWeightsWithDualMap uses the high-order
@@ -6702,16 +6940,26 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         {
             std::string loBoundName = srcNames[i] + "_DualMapLoBound";
             std::string hiBoundName = srcNames[i] + "_DualMapHiBound";
-            MB_CHK_ERR( ComputeRowBounds( pid_intersection, solution_weights_identifier, srcNames[i].c_str(),
+            MB_CHK_ERR( ComputeRowBounds( pid_intersection, solution_weights_identifier, srcTagHandles[i],
                                           loBoundName.c_str(), hiBoundName.c_str() ) );
         }
     }
+    else if( caasType == moab::TempestOnlineMap::CAAS_NONE )
+    {
+        weightMap->SetNorm8wtTag( nullptr );
+        // All fields and components of this call in one pass over the matrix; each component
+        // gives the same bits as the single-tag apply.
+        MB_CHK_ERR( weightMap->ApplyWeightsMulti( srcTagHandles, tgtTagHandles, false ) );
+    }
     else
     {
+        weightMap->SetNorm8wtTag( nullptr );
         for( size_t i = 0; i < srcTagHandles.size(); i++ )
         {
-            // Standard: apply projection with optional overlap-based CAAS
-            MB_CHK_ERR( weightMap->ApplyWeights( srcTagHandles[i], tgtTagHandles[i], false, caasType ) );
+            // Standard: apply projection with overlap-based CAAS, one component at a time
+            MB_CHK_ERR( weightMap->ApplyPerComponent( srcTagHandles[i], tgtTagHandles[i], [&]( Tag s, Tag t ) {
+                return weightMap->ApplyWeights( s, t, false, caasType );
+            } ) );
         }
     }
 
@@ -6787,7 +7035,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
 
 static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
                                  const iMOAB_String solution_weights_identifier,
-                                 const iMOAB_String source_solution_tag_name,
+                                 Tag srcTag,
                                  const iMOAB_String lower_bound_tag_name,
                                  const iMOAB_String upper_bound_tag_name )
 {
@@ -6812,12 +7060,15 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     int srcNDof = weightMap->GetSourceNDofsPerElement();
     int tgtNDof = weightMap->GetDestinationNDofsPerElement();
 
-    // Read source field values from coverage mesh
-    Tag srcTag;
-    moab::ErrorCode rval = context.MBI->tag_get_handle( source_solution_tag_name, srcTag );
-    if( rval != moab::MB_SUCCESS ) return moab::MB_TAG_NOT_FOUND;
+    // Read source field values from coverage mesh. A multi-component tag (e.g. ensemble
+    // members) gets one bound per target dof and component.
+    int srcLen = 0;
+    MB_CHK_ERR( context.MBI->tag_get_length( srcTag, srcLen ) );
+    if( srcLen % ( srcNDof * srcNDof ) != 0 ) return moab::MB_INVALID_SIZE;
+    const int ncomp = srcLen / ( srcNDof * srcNDof );
+    if( ncomp > 1 && ( srcNDof > 1 || tgtNDof > 1 ) ) return moab::MB_NOT_IMPLEMENTED;
 
-    std::vector< double > srcVals( covSrcEnts.size() * srcNDof * srcNDof, 0.0 );
+    std::vector< double > srcVals( covSrcEnts.size() * srcNDof * srcNDof * ncomp, 0.0 );
     // An empty (handles, count) pair is MOAB's whole-mesh tag convention and would write through
     // a null srcVals.data(); a rank with no coverage simply has no bounds to derive.
     if( covSrcEnts.size() )
@@ -6825,12 +7076,20 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
 
     // Get or create lower/upper bound tags on target entities
     size_t nTargetDofs = tgtEnts.size() * tgtNDof * tgtNDof;
+    // Bound tags have the field's length; when the plain name is taken with another length on
+    // this process, use "name#length" (as iMOAB_DefineTagStorage does).
+    const int boundLen = tgtNDof * tgtNDof * ncomp;
+    auto get_bound_tag = [boundLen]( const char* name, Tag& t ) -> ErrorCode {
+        ErrorCode rv = context.MBI->tag_get_handle( name, boundLen, MB_TYPE_DOUBLE, t, MB_TAG_DENSE | MB_TAG_CREAT );
+        if( MB_INVALID_SIZE == rv )
+            rv = context.MBI->tag_get_handle( length_qualified_tag_name( name, boundLen ).c_str(), boundLen,
+                                              MB_TYPE_DOUBLE, t, MB_TAG_DENSE | MB_TAG_CREAT );
+        return rv;
+    };
     Tag loTag, hiTag;
-    MB_CHK_SET_ERR( context.MBI->tag_get_handle( lower_bound_tag_name, tgtNDof * tgtNDof, MB_TYPE_DOUBLE, loTag,
-                                                 MB_TAG_DENSE | MB_TAG_CREAT ),
+    MB_CHK_SET_ERR( get_bound_tag( lower_bound_tag_name, loTag ),
                     "Failed to get or create lower bound tag on target entities" );
-    MB_CHK_SET_ERR( context.MBI->tag_get_handle( upper_bound_tag_name, tgtNDof * tgtNDof, MB_TYPE_DOUBLE, hiTag,
-                                                 MB_TAG_DENSE | MB_TAG_CREAT ),
+    MB_CHK_SET_ERR( get_bound_tag( upper_bound_tag_name, hiTag ),
                     "Failed to get or create upper bound tag on target entities" );
 
     // Compute per-row bounds from weight matrix stencil.
@@ -6839,39 +7098,44 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
     auto& W                            = weightMap->GetWeightMatrix();
     const std::vector< int >& col_dtoc = weightMap->GetColDofMap();
     const std::vector< int >& row_dtoc = weightMap->GetRowDofMap();
+    const size_t nSrcDofs              = srcVals.size() / ncomp;
     int maxMatCol                      = -1;
-    for( size_t k = 0; k < srcVals.size() && k < col_dtoc.size(); k++ )
+    for( size_t k = 0; k < nSrcDofs && k < col_dtoc.size(); k++ )
         if( col_dtoc[k] > maxMatCol ) maxMatCol = col_dtoc[k];
     std::vector< int > col_inv( maxMatCol + 1, -1 );
-    for( size_t k = 0; k < srcVals.size() && k < col_dtoc.size(); k++ )
+    for( size_t k = 0; k < nSrcDofs && k < col_dtoc.size(); k++ )
         if( col_dtoc[k] >= 0 ) col_inv[col_dtoc[k]] = (int)k;
 
-    std::vector< double > loBound( nTargetDofs, 1e308 );
-    std::vector< double > hiBound( nTargetDofs, -1e308 );
+    std::vector< double > loBound( nTargetDofs * ncomp, 1e308 );
+    std::vector< double > hiBound( nTargetDofs * ncomp, -1e308 );
 
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
         int r = ( i < row_dtoc.size() ) ? row_dtoc[i] : -1;
-        if( r < 0 || r >= W.outerSize() )
+        for( int c = 0; c < ncomp; c++ )
         {
-            loBound[i] = 0.0;
-            hiBound[i] = 0.0;
-            continue;
-        }
-        for( moab::TempestOnlineMap::WeightMatrix::InnerIterator it( W, r ); it; ++it )
-        {
-            int mc = (int)it.col();
-            if( mc < 0 || mc > maxMatCol ) continue;
-            int srcIdx = col_inv[mc];
-            if( srcIdx < 0 || srcIdx >= (int)srcVals.size() ) continue;
-            double v = srcVals[srcIdx];
-            if( v < loBound[i] ) loBound[i] = v;
-            if( v > hiBound[i] ) hiBound[i] = v;
-        }
-        if( loBound[i] > hiBound[i] )
-        {
-            loBound[i] = 0.0;
-            hiBound[i] = 0.0;
+            const size_t b = i * ncomp + c;
+            if( r < 0 || r >= W.outerSize() )
+            {
+                loBound[b] = 0.0;
+                hiBound[b] = 0.0;
+                continue;
+            }
+            for( moab::TempestOnlineMap::WeightMatrix::InnerIterator it( W, r ); it; ++it )
+            {
+                int mc = (int)it.col();
+                if( mc < 0 || mc > maxMatCol ) continue;
+                int srcIdx = col_inv[mc];
+                if( srcIdx < 0 || srcIdx >= (int)nSrcDofs ) continue;
+                double v = srcVals[(size_t)srcIdx * ncomp + c];
+                if( v < loBound[b] ) loBound[b] = v;
+                if( v > hiBound[b] ) hiBound[b] = v;
+            }
+            if( loBound[b] > hiBound[b] )
+            {
+                loBound[b] = 0.0;
+                hiBound[b] = 0.0;
+            }
         }
     }
 

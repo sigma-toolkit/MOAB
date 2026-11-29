@@ -276,7 +276,8 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                     parallel/imoab_ptest2.cpp parallel/imoab_read_compute_map.cpp
                     parallel/imoab_scrip.cpp parallel/imoab_setwithGid.cpp parallel/imoab_phatm_ocn_coupler.cpp
                     parallel/imoab_apg2_ol_coupler.cpp parallel/imoab_spmv_bfb.cpp
-                    parallel/imoab_dualmap_caas.cpp parallel/imoab_gll_target.cpp )
+                    parallel/imoab_dualmap_caas.cpp parallel/imoab_gll_target.cpp
+                    parallel/imoab_multicomp.cpp )
     
     foreach( fname ${MBTR_TESTS} )
       string( REPLACE ".cpp" "" base ${fname} )
@@ -285,6 +286,15 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       set_target_properties( ${noparbase} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
       target_link_libraries( ${noparbase} MOAB ${TEMPESTREMAP_LIBRARIES} )
       add_test( ${noparbase} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 1 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/${noparbase} ${MPIEXEC_POSTFLAGS} )
+    endforeach()
+
+    # Multi-component (ensemble) tags: batched apply and slot transfers bitwise equal to
+    # single-member applies, at several rank counts.
+    foreach( np 2 3 4 )
+      add_test( NAME imoab_multicomp_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/imoab_multicomp ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( imoab_multicomp_np${np} PROPERTIES LABELS "iMOAB" PROCESSORS ${np} TIMEOUT 300 )
     endforeach()
 
     # SharedDofDirectory + GllRowAssembler: assembled values must be bit-identical to the

@@ -388,6 +388,26 @@ module iMOAB
         integer(c_int), intent(in) :: context_id
       end function iMOAB_ReceiveElementTag
 
+      integer(c_int) function iMOAB_SendElementTagSlot(pid, tag_storage_name, joint_comm, context_id, slot) &
+                              bind(C, name='iMOAB_SendElementTagSlot')
+        use, intrinsic :: iso_c_binding, only: c_int, c_char
+        integer(c_int), intent(in) :: pid
+        character(kind=c_char), intent(in) :: tag_storage_name(*)
+        integer, intent(in) :: joint_comm ! MPI_Comm
+        integer(c_int), intent(in) :: context_id
+        integer(c_int), intent(in) :: slot      ! 0-based component
+      end function iMOAB_SendElementTagSlot
+
+      integer(c_int) function iMOAB_ReceiveElementTagSlot(pid, tag_storage_name, joint_comm, context_id, slot) &
+                              bind(C, name='iMOAB_ReceiveElementTagSlot')
+        use, intrinsic :: iso_c_binding, only: c_int, c_char
+        integer(c_int), intent(in) :: pid
+        character(kind=c_char), intent(in) :: tag_storage_name(*)
+        integer, intent(in) :: joint_comm ! MPI_Comm
+        integer(c_int), intent(in) :: context_id
+        integer(c_int), intent(in) :: slot      ! 0-based component
+      end function iMOAB_ReceiveElementTagSlot
+
       integer(c_int) function iMOAB_ComputeCommGraph(pid1, pid2, joint_comm, group1, group2, type1, type2, &
                                                      comp1, comp2) bind(C, name='iMOAB_ComputeCommGraph')
         use, intrinsic :: iso_c_binding, only: c_int, c_ptr
