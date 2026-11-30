@@ -40,8 +40,9 @@ add_test(NAME mbtempest_manifest_runner
   COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_manifest_runner.sh)
 set_tests_properties(mbtempest_manifest_runner PROPERTIES TIMEOUT 30 LABELS "mbtempest")
 
-# Guard: only build if TempestRemap is available
-if(NOT MOAB_HAVE_TEMPESTREMAP)
+# Guard: only build if TempestRemap is available. The matrix converts TempestRemap .g meshes,
+# which needs NetCDF, so a PnetCDF-only build does not register it.
+if(NOT MOAB_HAVE_TEMPESTREMAP OR NOT MOAB_HAVE_NETCDF)
   return()
 endif()
 
@@ -702,6 +703,7 @@ set_tests_properties(mbtempest_se_convert_cs30_o4 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
   DEPENDS mbtempest_se_gen_cs30)
+_mbt_link_deps(mbtempest_se_convert_cs30_o4 mbtempest_se_gen_cs30)
 
 # Convert CS30 with order 2 DOFs
 add_test(NAME mbtempest_se_convert_cs30_o2
@@ -712,6 +714,7 @@ set_tests_properties(mbtempest_se_convert_cs30_o2 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
   DEPENDS mbtempest_se_gen_cs30)
+_mbt_link_deps(mbtempest_se_convert_cs30_o2 mbtempest_se_gen_cs30)
 
 # Convert CS25 with order 4 DOFs (for SE-SE tests)
 add_test(NAME mbtempest_se_convert_cs25_o4
@@ -722,6 +725,7 @@ set_tests_properties(mbtempest_se_convert_cs25_o4 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
   DEPENDS mbtempest_se_gen_cs25)
+_mbt_link_deps(mbtempest_se_convert_cs25_o4 mbtempest_se_gen_cs25)
 # Convert CS25 with order 2 DOFs (for order-2 SE-SE tests). Mixed orders on one map are not
 # possible: the two files carry GLOBAL_DOFS/DGLOBAL_DOFS of different lengths and MOAB has one
 # type per tag name, so the second file fails to load.
@@ -733,6 +737,7 @@ set_tests_properties(mbtempest_se_convert_cs25_o2 PROPERTIES
   LABELS "mbtempest;mbtempest_se_prep"
   TIMEOUT 60
   DEPENDS mbtempest_se_gen_cs25)
+_mbt_link_deps(mbtempest_se_convert_cs25_o2 mbtempest_se_gen_cs25)
 
 # ==============================================================================
 # Category 2: FV-FV Remapping (serial + parallel)
@@ -2071,6 +2076,7 @@ macro(add_convergence_test)
       DEPENDS "${CV_DEPENDS}"
     )
   endif()
+  _mbt_link_deps(${CV_NAME} "${CV_DEPENDS}")
 endmacro()
 
 # --- FV-FV order 1 vs order 2: higher order should have lower error ---

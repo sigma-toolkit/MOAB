@@ -26,7 +26,7 @@ will be called <source_mesh>.h5m
 
 target_mesh: is one of two options:
 
-(1) A list of vertex points in .qsv format
+(1) A list of vertex points in .qnv format
 
 (2) A .unv mesh file.  Note that if this is used, a .vtk file
 called <target_mesh>.vtk is generated with the interpolated data.

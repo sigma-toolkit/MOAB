@@ -96,7 +96,7 @@ jobs:
     - run:
         name: CMake tests (including the mbtempest regression matrix)
         no_output_timeout: 60m
-        command: ctest --output-on-failure
+        command: circleci testsuite run "cmake tests"
     - run:
         name: Collect test diagnostics
         when: always
@@ -140,6 +140,13 @@ jobs:
     - codecov/upload:
         files: coverage.xml
         disable_search: true
+        # The CLI cannot infer the git host from CircleCI's SSH checkout remote,
+        # and without it every upload is rejected ("Upload service is missing").
+        git_service: bitbucket
+        # coverage.xml is already the gcovr report; do not let the CLI run gcov again.
+        plugins: noop
+        # Note: codecov/codecov@6.1.0 resets CODECOV_FAIL_ON_ERROR in its setup
+        # step, so an upload error still does not fail this job.
         fail_on_error: true
 
   dockerbuild:

@@ -12,9 +12,9 @@
 # pre-built TPLs, with no dependency on its --download-* macros.
 #
 # This decoupling means:
-#   * MOAB can be driven via either autotools (--build-system=autotools,
-#     default) or CMake (--build-system=cmake) using exactly the same TPL
-#     stack
+#   * MOAB can be driven via either CMake (--build-system=cmake, default) or
+#     autotools (--build-system=autotools, deprecated in MOAB 5.7.0) using
+#     exactly the same TPL stack
 #   * each TPL has its own download/configure/build/install retry loop with
 #     targeted remediations (network, GCC>=10 -fcommon, missing autoreconf,
 #     NetCDF/HDF5 hint vars, C++14, LAPACK)
@@ -60,7 +60,7 @@ MOAB_REPO_URL="${MOAB_REPO_URL:-https://bitbucket.org/fathomteam/moab.git}"
 MOAB_BRANCH="${MOAB_BRANCH:-master}"
 NO_SOURCE_UPDATE="${NO_SOURCE_UPDATE:-no}"
 
-BUILD_SYSTEM="${BUILD_SYSTEM:-autotools}"   # autotools | cmake
+BUILD_SYSTEM="${BUILD_SYSTEM:-cmake}"       # cmake | autotools (autotools is deprecated)
 ENABLE_DEBUG="${ENABLE_DEBUG:-yes}"
 ENABLE_OPTIMIZE="${ENABLE_OPTIMIZE:-yes}"
 ENABLE_SHARED="${ENABLE_SHARED:-no}"
@@ -531,10 +531,11 @@ Usage: $(basename "$0") [options]
 Builds MOAB and (on demand) its third-party libraries (TPLs). Each TPL is
 either taken from a pre-installed root you point at, built from source under
 \$TPL_PREFIX/<tpl>, or left out -- and then handed to MOAB explicitly, so MOAB
-can be driven via either autotools or CMake against exactly the same stack.
+can be driven via either CMake or autotools against exactly the same stack.
 
 MOAB build system (both drive the same TPL stack):
-  --build-system=autotools|cmake, or --autotools / --cmake   [default: autotools]
+  --build-system=cmake|autotools, or --cmake / --autotools   [default: cmake]
+                (autotools is deprecated and will be removed after MOAB 5.7)
 
 Third-party libraries:
   TPL           env var stem(s)      built by default with profile
@@ -1608,7 +1609,10 @@ esac
 # Up-front tooling checks. The MOAB source tree itself is validated later,
 # after prepare_moab_source has had a chance to clone it.
 if [[ "$BUILD_SYSTEM" == "cmake" ]]; then
-    command -v cmake >/dev/null 2>&1 || die "cmake not found on PATH (required by --build-system=cmake)" 2
+    command -v cmake >/dev/null 2>&1 \
+        || die "cmake not found on PATH; CMake is the default build system (install CMake >= 3.20 or load a cmake module; --build-system=autotools still works but is deprecated)" 2
+else
+    warn "the autotools build of MOAB is deprecated and will be removed after MOAB 5.7; prefer the default --build-system=cmake"
 fi
 
 if [[ "$SERIAL_BUILD" == "yes" && -n "${MPI_ROOT:-}" ]]; then
@@ -1958,15 +1962,6 @@ resolve_all_tpls() {
         _tpl_is_explicit eigen3 \
             && die "TempestRemap is enabled but Eigen3 was disabled ($(tpl_src eigen3)); MOAB's TempestRemap support requires Eigen3 -- drop --without-eigen3 or also pass --without-tempestremap" 2
         _set_tpl eigen3 build "$(tpl_install_dir eigen3)" "required by TempestRemap"
-    fi
-    # MOAB's CMake build only compiles its NetCDF reader layer when NetCDF-C
-    # is enabled, so PnetCDF alone fails to link there (autotools handles
-    # PnetCDF-only builds fine).
-    if [[ "$BUILD_SYSTEM" == "cmake" ]] && tpl_on pnetcdf && ! tpl_on netcdf; then
-        _tpl_is_explicit netcdf \
-            && die "MOAB's CMake build needs NetCDF-C when PnetCDF is enabled, but NetCDF-C was disabled ($(tpl_src netcdf)); also pass --without-pnetcdf, or use --build-system=autotools" 2
-        warn "MOAB's CMake build needs NetCDF-C alongside PnetCDF; building NetCDF-C $NETCDF_VERSION too (pass --netcdf-root=PATH to use an existing one, or --without-pnetcdf to skip both)"
-        _set_tpl netcdf build "$(tpl_install_dir netcdf)" "required by PnetCDF (CMake build)"
     fi
     # NetCDF-4 needs HDF5 -- the HDF5 it was built with. An HDF5 that is only
     # on by default (or --download-all) yields to a user-supplied NetCDF:
@@ -2397,6 +2392,15 @@ prepare_moab_source() {
         cmake)
             [[ -f "$MOAB_SRC_DIR/CMakeLists.txt" ]] \
                 || die "CMakeLists.txt missing at $MOAB_SRC_DIR" 2
+            # The source tree states the CMake it needs; check it before configuring.
+            local need have
+            need="$(grep -iE '^[[:space:]]*cmake_minimum_required' "$MOAB_SRC_DIR/CMakeLists.txt" \
+                    | head -1 | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"
+            have="$(cmake --version 2>/dev/null | awk 'NR==1{print $3}')"
+            if [[ -n "$need" && -n "$have" ]] \
+               && [[ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -1)" != "$need" ]]; then
+                die "cmake $have is older than the $need this MOAB source requires (load a newer cmake module, or pass --build-system=autotools, which is deprecated)" 2
+            fi
             ;;
     esac
 

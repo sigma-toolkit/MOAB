@@ -117,8 +117,8 @@ AC_ARG_WITH( [mpi], AS_HELP_STRING([[--with-mpi@<:@=DIR@:>@]], [Enable parallel 
     [case "x${withval}" in
 		  xyes)  WITH_MPI="$MPI_DIR";   enablempi=yes ;;
       x)     WITH_MPI="$MPI_DIR"; ;;
-      *)     WITH_MPI="$withval"; enablempi=yes ;;
       xno)   WITH_MPI="";  enablempi=no ;;
+      *)     WITH_MPI="$withval"; enablempi=yes ;;
 		esac], [enablempi=no])
 
 if test "xno" != "x$enablempi"; then
@@ -141,8 +141,9 @@ if test "xno" != "x$enablempi"; then
   if test "x" != "x$WITH_MPI"; then
     COMPILERPATHS="${WITH_MPI}/bin"
   else
-    COMPILERPATHS="`which mpicc | sed -e "s/\/bin\/mpicc//"`"
-    WITH_MPI="$COMPILERPATHS"
+    # MPI prefix from the mpicc on PATH; the compilers are in its bin directory
+    WITH_MPI="`which mpicc | sed -e "s/\/bin\/mpicc//"`"
+    COMPILERPATHS="${WITH_MPI}/bin"
   fi
 fi
 

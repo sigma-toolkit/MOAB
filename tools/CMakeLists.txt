@@ -40,8 +40,11 @@ include_directories(
 if (MOAB_HAVE_TEMPESTREMAP)
   include_directories( ${TEMPESTREMAP_INCLUDES} ${EIGEN3_INCLUDE_DIR} )
   set(MOAB_BUILD_MBTEMPEST ${MOAB_HAVE_TEMPESTREMAP})
-  # Enable mbcmpmaps when TempestRemap is available (implies Eigen3 + NetCDF)
-  set(MOAB_BUILD_MBCMPMAPS TRUE)
+  # Enable mbcmpmaps when TempestRemap is available (implies Eigen3); it also needs NetCDF,
+  # which a PnetCDF-only TempestRemap build does not have (as in tools/Makefile.am)
+  if (MOAB_HAVE_NETCDF)
+    set(MOAB_BUILD_MBCMPMAPS TRUE)
+  endif (MOAB_HAVE_NETCDF)
 endif (MOAB_HAVE_TEMPESTREMAP)
 
 # Build mbpart if Zoltan or Metis is configured
@@ -102,12 +105,14 @@ endif ( )
 # MBMERGE
 if ( MOAB_BUILD_MBMERGE )
   add_moab_tool( mbmerge merge.cpp MOAB_HAVE_MBMERGE )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbmerge.md)
 endif ( )
 
 
 # MBMEM
 if ( MOAB_BUILD_MBMEM )
   add_moab_tool( mbmem mbmem.cpp MOAB_HAVE_MBMEM )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbmem.md)
 endif ( )
 
 # MBCONVERT
@@ -119,11 +124,13 @@ endif ( )
 # MBHONODES
 if ( MOAB_BUILD_MBHONODES )
   add_moab_tool( mbhonodes honodes.cpp MOAB_HAVE_MBHONODES )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbhonodes.md)
 endif ( )
 
 # MBDEPTH
 if ( MOAB_BUILD_MBDEPTH )
   add_moab_tool( mbdepth depth.cpp MOAB_HAVE_MBDEPTH )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbdepth.md)
 endif ( )
 
 # MBSKIN
@@ -147,16 +154,19 @@ endif ( )
 # MBGSETS
 if ( MOAB_BUILD_MBGSETS )
   add_moab_tool( mbgsets gsets.cpp MOAB_HAVE_MBGSETS )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbgsets.md)
 endif( )
 
 # MBUMR
 if ( MOAB_BUILD_MBUMR )
   add_moab_tool( mbumr umr.cpp MOAB_HAVE_MBUMR )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbumr.md)
 endif( )
 
 # MBSLAVEPART
 if ( MOAB_BUILD_MBSLAVEPART )
   add_moab_tool( mbslavepart mbslavepart.cpp MOAB_HAVE_MBSLAVEPART )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbslavepart.md)
 endif( )
 
 # MBTEMPEST
@@ -168,6 +178,7 @@ endif( )
 # H5MTOSCRIP — bundles with mbtempest in autotools; same here.
 if ( MOAB_BUILD_H5MTOSCRIP )
   add_moab_tool( h5mtoscrip h5mtoscrip.cpp MOAB_HAVE_H5MTOSCRIP "${TEMPESTREMAP_LIBRARIES}")
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/h5mtoscrip.md)
 endif( )
 
 # MBINTXCHK — verifies a precomputed intersection's per-cell areas.
@@ -179,12 +190,15 @@ endif( )
 # MBADDNC / MBADDCHUNK / MBEDGESPLIT — NetCDF data manipulation utilities.
 if ( MOAB_BUILD_MBADDNC )
   add_moab_tool( mbaddnc addncdata.cpp MOAB_HAVE_MBADDNC )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbaddnc.md)
 endif( )
 if ( MOAB_BUILD_MBADDCHUNK )
   add_moab_tool( mbaddchunk mbaddchunk.cpp MOAB_HAVE_MBADDCHUNK )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbaddchunk.md)
 endif( )
 if ( MOAB_BUILD_MBEDGESPLIT )
   add_moab_tool( mbedgesplit mbedgesplit.cpp MOAB_HAVE_MBEDGESPLIT )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbedgesplit.md)
 endif( )
 
 if (MOAB_HAVE_NETCDF OR MOAB_HAVE_PNETCDF)
@@ -201,6 +215,7 @@ if (MOAB_HAVE_NETCDF OR MOAB_HAVE_PNETCDF)
     # reference pointed at a file that doesn't exist; aligned with
     # tools/Makefile.am which uses visuMap.cpp).
     add_moab_tool( mbvisumap visuMap.cpp MOAB_HAVE_MBVISUMAP )
+    SET(MOAB_DOCS ${MOAB_DOCS} docs/mbvisumap.md)
   endif( )
 
 endif (MOAB_HAVE_NETCDF OR MOAB_HAVE_PNETCDF)
@@ -214,11 +229,13 @@ endif( )
 # MBQUALITY
 if ( MOAB_BUILD_MBQUALITY )
   add_moab_tool( mbquality quality.cpp MOAB_HAVE_MBQUALITY )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbquality.md)
 endif( )
 
 # MOAB_BUILD_MBCLEANTAGS
 if ( MOAB_BUILD_MBCLEANTAGS )
   add_moab_tool( mbcleantags cleanTags.cpp MOAB_HAVE_MBCLEANTAGS )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mbcleantags.md)
 endif( )
 
 

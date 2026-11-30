@@ -43,7 +43,9 @@
 
 #ifdef MOAB_HAVE_TEMPESTREMAP
 #include "moab/Remapping/TempestRemapper.hpp"
+#ifdef MOAB_HAVE_NETCDF
 #include <netcdf.h>
+#endif
 
 constexpr bool offlineGenerator = true;
 #endif
@@ -434,6 +436,8 @@ int main( int argc, char* argv[] )
     // Mesh::Write). The plain MOAB Exodus reader loads these files without error but never
     // assigns GLOBAL_ID to elements, which silently breaks downstream Zoltan partitioning
     // (mbpart) with no diagnostic pointing back to the conversion step.
+    // Reading the attribute needs NetCDF; without it (e.g. a PnetCDF-only build) pass -B.
+#ifdef MOAB_HAVE_NETCDF
     if( !tempestin && !tempestout && in.size() == 1 )
     {
         int ncFile = -1;
@@ -455,6 +459,7 @@ int main( int argc, char* argv[] )
             nc_close( ncFile );
         }
     }
+#endif  // MOAB_HAVE_NETCDF
 
     if( tempestin && in.size() > 1 )
     {

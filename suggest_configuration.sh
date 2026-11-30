@@ -38,7 +38,7 @@ Inspects this host and prints a detailed, validated suggestion for building
 MOAB here: the detected machine and toolchain, what happens to every
 third-party library (TPL), the checks that passed or failed, and ready-to-run
 commands -- install/install-moab.sh (recommended), the equivalent MOAB
-autotools configure and CMake commands, a Spack spec, and the E3SM-profile
+CMake and (deprecated) autotools configure commands, a Spack spec, and the E3SM-profile
 command when the machine is known to E3SM. Nothing is built or installed.
 
 Suggest options:
@@ -47,13 +47,14 @@ Suggest options:
                         tpls      every TPL: pre-installed root / built / off
                         checks    tools, versions, compile tests, disk space
                         install   the install/install-moab.sh command line
-                        autotools MOAB configure command (TPL roots filled in)
+                        autotools MOAB configure command (TPL roots filled in;
+                                  autotools is deprecated)
                         cmake     MOAB cmake command (TPL roots filled in)
                         spack     equivalent Spack spec
                         e3sm      --profile=e3sm command (known E3SM machines)
                       Default: all of them.
-  --brief             Print only the MOAB configure (or, with --cmake, cmake)
-                      command -- the legacy behavior of this script.
+  --brief             Print only the MOAB cmake command (or, with --autotools,
+                      the configure command) -- the legacy behavior of this script.
   --strict            Exit with status 1 if any check produced a warning.
   --check-downloads   Also check that every TPL source that would be
                       downloaded (tarball or git repository) is reachable.
@@ -63,7 +64,7 @@ Suggest options:
 
 Every other option is passed to install/install-moab.sh, e.g.
   --machine=NAME[:COMPILER]  --compiler=NAME  --profile=standalone|e3sm
-  --build-system=autotools|cmake (or --autotools / --cmake)
+  --build-system=cmake|autotools (or --cmake / --autotools; default cmake)
   --serial-build  --shared  --prefix=PATH  --mpi-root=PATH
   --<tpl>-root=PATH  --download-<tpl>  --without-<tpl>  --download-all
   --without-e3sm-tpls
@@ -78,7 +79,7 @@ Examples:
   ./suggest_configuration.sh                         # auto-detect everything
   ./suggest_configuration.sh --machine=perlmutter:gnu --download-all
   HDF5_DIR=/opt/hdf5 ./suggest_configuration.sh --cmake --section=cmake,checks
-  ./suggest_configuration.sh --brief --machine=bebop  # just the configure line
+  ./suggest_configuration.sh --brief --machine=bebop  # just the cmake command
 EOF
 }
 

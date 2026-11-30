@@ -3,7 +3,7 @@ from conan import ConanFile
 from conan.tools.cmake import CMakeToolchain, CMakeDeps, CMake
 
 class Moab(ConanFile):
-    version = "5.6.0"
+    version = "5.7.0"
 
     name = "moab"
     license = "LGPL-3.0/BSD"
@@ -53,7 +53,7 @@ class Moab(ConanFile):
         if self.options.parallel:
             tc.variables["ENABLE_MPI"] = True
         tc.variables["ENABLE_ZLIB"] = True
-        tc.variables["ENABLE_EIGEN3"] = True
+        tc.variables["ENABLE_EIGEN"] = True
         tc.variables["ENABLE_BLASLAPACK"] = False
         tc.generate()
         tc2 = CMakeDeps(self)
@@ -69,5 +69,10 @@ class Moab(ConanFile):
         cmake.install()
 
     def package_info(self):
-        self.env_info.path.append(os.path.join(self.package_folder, "bin"))
         self.cpp_info.libs = ["MOAB"]
+        # Match the names MOAB's own install uses: find_package(MOAB) and MOAB::MOAB, MOAB.pc.
+        self.cpp_info.set_property("cmake_file_name", "MOAB")
+        self.cpp_info.set_property("cmake_target_name", "MOAB::MOAB")
+        self.cpp_info.set_property("pkg_config_name", "MOAB")
+        # The MOAB tools (mbconvert, mbsize, ...) are on PATH in the run environment.
+        self.runenv_info.prepend_path("PATH", os.path.join(self.package_folder, "bin"))

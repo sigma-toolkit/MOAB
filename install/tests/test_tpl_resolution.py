@@ -166,10 +166,6 @@ def model(case, fakes, tpl_prefix):
         if explicit["eigen3"]:
             return None, "requires Eigen3"
         res["eigen3"] = ("build", os.path.join(tpl_prefix, "eigen3"))
-    if case["build_system"] == "cmake" and res["pnetcdf"][0] != "off" and res["netcdf"][0] == "off":
-        if explicit["netcdf"]:
-            return None, "needs NetCDF-C when PnetCDF is enabled"
-        res["netcdf"] = ("build", os.path.join(tpl_prefix, "netcdf"))
     h5_soft = res["hdf5"][0] == "build" and not explicit["hdf5"]
     if res["netcdf"][0] != "off" and (res["hdf5"][0] == "off" or (res["netcdf"][0] == "path" and h5_soft)):
         if res["hdf5"][0] == "off" and explicit["hdf5"]:
@@ -379,14 +375,30 @@ def exhaustive_single_cases(fakes, src):
 # --------------------------------------------------------------------------
 def scenarios(script, fakes, src, workroot):
     """Each scenario: (name, args, env-additions, expect_rc_zero, [stdout must contain],
-    [stderr must contain], [stdout must NOT contain])."""
+    [stderr must contain], [stdout must NOT contain], [stderr must NOT contain])."""
     F = fakes
     S = []
 
-    def add(name, args, env=None, ok=True, out_has=(), err_has=(), out_not=()):
-        S.append((name, args, env or {}, ok, list(out_has), list(err_has), list(out_not)))
+    def add(name, args, env=None, ok=True, out_has=(), err_has=(), out_not=(), err_not=()):
+        S.append((name, args, env or {}, ok, list(out_has), list(err_has), list(out_not), list(err_not)))
 
-    P = ["--print", "--src-dir=" + src]
+    # The build system itself: CMake is the default, autotools is deprecated.
+    D = ["--print", "--src-dir=" + src]
+    add("default build system is cmake", D, out_has=["cmake -S", "-DENABLE_MPI=ON"], out_not=["/configure"])
+    add("default (cmake) standalone TPLs = HDF5, METIS, Eigen3; the rest off", D,
+        out_has=["-DENABLE_HDF5=ON", "/tpls/hdf5", "-DENABLE_METIS=ON", "/tpls/metis", "-DENABLE_EIGEN=ON",
+                 "/tpls/eigen3", "-DENABLE_PNETCDF=OFF", "-DENABLE_NETCDF=OFF", "-DENABLE_ZOLTAN=OFF",
+                 "-DENABLE_TEMPESTREMAP=OFF", "-DENABLE_PARMETIS=OFF"])
+    add("default cmake build does not warn about autotools", D, out_has=["cmake -S"],
+        err_not=["deprecated"])
+    add("--autotools warns that autotools is deprecated", D + ["--autotools"],
+        out_has=["/configure"], err_has=["autotools build of MOAB is deprecated"])
+    add("BUILD_SYSTEM=autotools env still selects autotools", D, {"BUILD_SYSTEM": "autotools"},
+        out_has=["/configure"], out_not=["cmake -S"], err_has=["deprecated"])
+
+    # TPL resolution is the same for both build systems; these scenarios read it
+    # from the autotools configure flags (--with-<tpl>=PATH / --without-<tpl>).
+    P = ["--print", "--src-dir=" + src, "--autotools"]
     add("default (standalone) = HDF5, METIS, Eigen3 built; the rest off", P,
         out_has=["/tpls/hdf5", "/tpls/metis", "/tpls/eigen3", "--without-pnetcdf", "--without-zoltan",
                  "--without-tempestremap", "--without-netcdf", "--without-parmetis"])
@@ -506,8 +518,12 @@ def scenarios(script, fakes, src, workroot):
         out_has=["moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +parmetis +tempest", "^hdf5+mpi"],
         out_not=["+tempestremap", "parallel-netcdf +", "tempest-remap"])
     add("spack spec: no +tempest without NetCDF (Spack's moab requires +hdf5 +netcdf)",
-        ["--print-spack-spec", "--src-dir=" + src, "--with-e3sm-tpls"], out_has=["~netcdf", "NOTE: TempestRemap left out"],
-        out_not=["~parmetis +tempest"])
+        ["--print-spack-spec", "--src-dir=" + src, "--with-e3sm-tpls", "--autotools"],
+        out_has=["~netcdf", "NOTE: TempestRemap left out"], out_not=["~parmetis +tempest"])
+    add("default cmake + --with-e3sm-tpls leaves NetCDF-C out next to PnetCDF",
+        ["--print", "--src-dir=" + src, "--with-e3sm-tpls"],
+        out_has=["-DENABLE_PNETCDF=ON", "-DENABLE_NETCDF=OFF"], out_not=["/tpls/netcdf"],
+        err_not=["NetCDF-C"])
     add("spack spec (bare serial)", ["--print-spack-spec", "--src-dir=" + src, "--serial-build", "--without-default-tpls"],
         out_has=["~mpi"], out_not=["+zoltan", "    ^", "    %\n"])
     add("dry-run lists every TPL", ["--dry-run", "--verbose", "--src-dir=" + src, "--download-all"],
@@ -519,7 +535,7 @@ def scenarios(script, fakes, src, workroot):
 
 
 def run_scenario(sc, script, workroot):
-    name, args, envadd, ok, out_has, err_has, out_not = sc
+    name, args, envadd, ok, out_has, err_has, out_not, err_not = sc
     env = base_env()
     env.update(envadd)
     rc, out, err = run_script(script, args, env, workroot)
@@ -538,6 +554,9 @@ def run_scenario(sc, script, workroot):
     for s in out_not:
         if s in out:
             raise Error(f"{ctx}\n  stdout unexpectedly contains '{s}':\n{out[-1500:]}")
+    for s in err_not:
+        if s in err:
+            raise Error(f"{ctx}\n  stderr unexpectedly contains '{s}':\n{err[-1500:]}")
 
 
 def main():

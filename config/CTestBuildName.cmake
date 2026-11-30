@@ -76,7 +76,7 @@ set(_moab_feature_map
     "ENABLE_HDF5;h5"
     "ENABLE_NETCDF;nc"
     "ENABLE_PNETCDF;pnc"
-    "ENABLE_EIGEN3;eig"
+    "ENABLE_EIGEN;eig"
     "ENABLE_ZOLTAN;zlt"
     "ENABLE_METIS;mts"
     "ENABLE_PARMETIS;pmts"

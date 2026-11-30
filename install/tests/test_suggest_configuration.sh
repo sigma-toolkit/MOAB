@@ -56,8 +56,10 @@ t "unknown install-moab option is rejected" 2 "unknown option: --bogus" -- "${S[
 t "unknown TPL is rejected" 2 "unknown TPL 'foo'" -- "${S[@]}" --download-foo
 t "unknown section is rejected" 2 "unknown section 'bogus'" -- "${S[@]}" --section=bogus
 t "dependency conflict is an error" 2 "requires Eigen3" -- "${S[@]}" --download-tempestremap --without-eigen3
-t "--brief prints just the configure command (legacy)" 0 "/configure" "--with-mpi" "!== Checks ==" -- bash "$SUGGEST" --brief
-t "--brief --cmake prints the cmake command" 0 "cmake -S" "-DENABLE_MPI=ON" "!/configure " -- bash "$SUGGEST" --brief --cmake
+t "--brief prints just the cmake command (the default build system)" 0 "cmake -S" "-DENABLE_MPI=ON" "!/configure " "!== Checks ==" -- bash "$SUGGEST" --brief
+t "--brief --autotools prints the configure command" 0 "/configure" "--with-mpi" "!cmake -S" -- bash "$SUGGEST" --brief --autotools
+t "build system defaults to cmake" 0 "build system       cmake" -- "${S[@]}" --section=summary
+t "--autotools choice shown" 0 "build system       autotools" -- "${S[@]}" --autotools --section=summary
 t "--section limits output" 0 "== Third-party libraries ==" "!== Checks ==" "!spack install" -- "${S[@]}" --section=tpls
 t "build-system choice shown" 0 "build system       cmake" -- "${S[@]}" --cmake --section=summary
 t "nonexistent root is an error" 2 "NOT READY" "does not exist" -- "${S[@]}" --hdf5-root=/nonexistent/hdf5
@@ -68,7 +70,7 @@ t "*_PATH beats *_DIR beats *_ROOT" 0 "--metis-root=$TMP/metis" \
 t "--strict turns warnings into exit 1" 1 "warning(s)" \
   -- env METIS_ROOT=/nonexistent/r METIS_PATH="$TMP/metis" "${S[@]}" --strict --section=tpls
 t "serial: no MPI, Spack ~mpi" 0 "serial (no MPI)" "moab@master ~mpi" "!--with-mpi" -- "${S[@]}" --serial-build
-t "CMake+PnetCDF pulls NetCDF into the cmake command" 0 "-DENABLE_NETCDF=ON" -- "${S[@]}" --section=cmake --with-e3sm-tpls
+t "CMake+PnetCDF leaves NetCDF out of the cmake command" 0 "-DENABLE_PNETCDF=ON" "-DENABLE_NETCDF=OFF" -- "${S[@]}" --section=cmake --with-e3sm-tpls
 t "standalone defaults: HDF5, METIS, Eigen3 only" 0 "default (standalone profile)" "!E3SM TPL" "!pnetcdf      build" \
   -- "${S[@]}" --section=tpls
 t "known machine: module hint + E3SM command" 0 "machine            perlmutter" "modules to load" \
