@@ -65,7 +65,7 @@ static bool same_bits( double x, double y )
 }
 
 // Element count and GLOBAL_IDs of all primary elements of an application.
-static void get_elems( iMOAB_AppID pid, std::vector< int >& gids )
+static int get_elems( iMOAB_AppID pid, std::vector< int >& gids )
 {
     int nelems[3] = { 0, 0, 0 };
     CHECKIERR( iMOAB_GetMeshInfo( pid, nullptr, nelems, nullptr, nullptr, nullptr ), "Cannot get mesh info" )
@@ -74,10 +74,11 @@ static void get_elems( iMOAB_AppID pid, std::vector< int >& gids )
     CHECKIERR( iMOAB_DefineTagStorage( pid, "GLOBAL_ID", &di, &one, &idx ), "Cannot define GLOBAL_ID" )
     gids.assign( n, 0 );
     if( n ) CHECKIERR( iMOAB_GetIntTagStorage( pid, "GLOBAL_ID", &n, &entType, gids.data() ), "Cannot read GLOBAL_ID" )
+    return 0;
 }
 
 // Values of one or more tags ("a:b"), tag-major: all entities of the first tag, then the next.
-static void get_vals( iMOAB_AppID pid, const char* tag, int n, int ncomp, std::vector< double >& vals )
+static int get_vals( iMOAB_AppID pid, const char* tag, int n, int ncomp, std::vector< double >& vals )
 {
     int ntags = 1;
     for( const char* c = tag; *c; ++c )
@@ -85,12 +86,14 @@ static void get_vals( iMOAB_AppID pid, const char* tag, int n, int ncomp, std::v
     vals.assign( (size_t)n * ncomp * ntags, 0.0 );
     int len = n * ncomp * ntags, entType = 1;
     if( n ) CHECKIERR( iMOAB_GetDoubleTagStorage( pid, tag, &len, &entType, vals.data() ), "Cannot get tag values" )
+    return 0;
 }
 
-static void set_vals( iMOAB_AppID pid, const char* tag, std::vector< double >& vals )
+static int set_vals( iMOAB_AppID pid, const char* tag, std::vector< double >& vals )
 {
     int len = (int)vals.size(), entType = 1;
     if( len ) CHECKIERR( iMOAB_SetDoubleTagStorage( pid, tag, &len, &entType, vals.data() ), "Cannot set tag values" )
+    return 0;
 }
 
 int main( int argc, char* argv[] )
