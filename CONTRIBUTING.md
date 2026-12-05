@@ -1,17 +1,17 @@
 # Contributing to the [MOAB][homepage] repository
 
-All contributions to configuration, source code, and documentation is accepted through the pull request process in [Bitbucket](https://bitbucket.org/fathomteam/moab). If you plan to submit a large contribution to MOAB, we do recommend discussing the changes and motivations through the use of issue pages, or in the [developer mailing list](mailto:moab-dev@mcs.anl.gov).
+All contributions to configuration, source code, and documentation is accepted through the pull request process in [GitHub](https://github.com/sigma-toolkit/MOAB). If you plan to submit a large contribution to MOAB, we do recommend discussing the changes and motivations through the use of issue pages, or in the [developer mailing list](mailto:moab-dev@mcs.anl.gov).
 
 Please note we have a [code of conduct](CODE_OF_CONDUCT.md), and so please follow it in all your interactions with the project team and members.
 
 ## Pull Request (PR) Process
 
-1. When submitting a PR containing your contribution, please ensure that the destination branch is `master`.
-2. All PR changes will be merged to the `develop` branch by maintainers in order to verify that tests in the continuous integration (CI) systems ([Buildbot][buildbot], [CircleCI][circleci]) pass cleanly. This process ensures source stability, and minimizes regressions. The contributor are encouraged to additionally request review of code formatting, test coverage and memory leaks specifically on their changeset.
+1. When submitting a PR containing your contribution, please ensure that the destination branch is `main`.
+2. All PR changes will be merged to the `develop` branch by maintainers in order to verify that tests in the continuous integration (CI) systems ([GitHub Actions][ghactions]) pass cleanly. This process ensures source stability, and minimizes regressions. The contributor are encouraged to additionally request review of code formatting, test coverage and memory leaks specifically on their changeset.
 3. If the PR contains changes to the build system (autotools or CMake), which affect code configuration in certain architectures, ensure that the PR description explicitly states it. If appropriate, changes to README.md should be propagated about the updated build process.
-4. All public API changes in source artifacts should include Doxygen-based comments to ensure that the [code documentation][moabdocs] is current for `master` branch. If appropriate, request a version number change during PR submission in line with the [SemVer](http://semver.org/) scheme.
+4. All public API changes in source artifacts should include Doxygen-based comments to ensure that the [code documentation][moabdocs] is current for `main` branch. If appropriate, request a version number change during PR submission in line with the [SemVer](http://semver.org/) scheme.
 5. Please address comments and concerns from developers in a timely manner when reviewers **Request changes** to a PR changeset.
-6. You may request the PR be merged to `master` once you have received the **Approved-by** status from two reviewers.
+6. You may request the PR be merged to `main` once you have received the **Approved-by** status from two reviewers.
 
 MOAB is distributed under the LGPL version-3 license (see [LICENSE](LICENSE)). The act of submitting a pull request will be understood as an affirmation of the following:
 
@@ -44,6 +44,6 @@ MOAB is distributed under the LGPL version-3 license (see [LICENSE](LICENSE)). T
 
 [homepage]: https://sigma.mcs.anl.gov/moab-library
 [buildbot]: http://gnep.mcs.anl.gov:8010
-[circleci]: https://app.circleci.com/pipelines/bitbucket/fathomteam/moab
+[ghactions]: https://github.com/sigma-toolkit/MOAB/actions
 [moabdocs]: http://ftp.mcs.anl.gov/pub/fathom/moab-docs/index.html
 

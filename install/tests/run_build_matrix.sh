@@ -21,7 +21,7 @@
 # CMake styles) fails to build or run; STRICT_CONSUMERS=no reports those only.
 #
 # Without --src-dir, configs build MOAB from a clone of $MATRIX_MOAB_BRANCH
-# (default master) prepared once in $WORKDIR/moab-src with autoreconf already
+# (default main) prepared once in $WORKDIR/moab-src with autoreconf already
 # run -- except configs that test the script's own git-clone path. The
 # install-moab.sh under test is always the one next to this directory.
 set -uo pipefail
@@ -59,7 +59,7 @@ C12|cmake, shared+static, standalone defaults|--build-system=cmake --shared|MPI 
 C13|autotools, GCC 14 toolchain, --download-all|--build-system=autotools --download-all @GCC14@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C14|cmake (CMake 4.x), defaults + ParMETIS on demand (METIS from its build)|--build-system=cmake --download-parmetis @CMAKE4@|MPI HDF5 HDF5_PARALLEL METIS PARMETIS EIGEN3
 C15|resume/incremental sequence on top of C01 (rebuild cascades HDF5 -> NetCDF)|@RESUME:C01@|MPI HDF5 HDF5_PARALLEL NETCDF METIS EIGEN3
-C16|script-managed git clone of MOAB master, no TPLs|--build-system=autotools --without-default-tpls @CLONE@|MPI
+C16|script-managed git clone of MOAB main, no TPLs|--build-system=autotools --without-default-tpls @CLONE@|MPI
 C17|autotools, clang/clang++ via MPI wrappers, --download-all|--build-system=autotools --download-all @CLANG@|MPI HDF5 HDF5_PARALLEL NETCDF PNETCDF METIS PARMETIS ZOLTAN TEMPESTREMAP EIGEN3
 C18|autotools, serial, distro serial HDF5/NetCDF via env + METIS env|--build-system=autotools --serial-build @SYSSERIAL@|HDF5 NETCDF METIS EIGEN3
 C19|autotools, parallel, defaults + --with-e3sm-tpls (PnetCDF without NetCDF-C, with TempestRemap)|--build-system=autotools --with-e3sm-tpls|MPI HDF5 HDF5_PARALLEL PNETCDF METIS ZOLTAN TEMPESTREMAP EIGEN3
@@ -99,13 +99,13 @@ export OMPI_MCA_rmaps_base_oversubscribe=1 PRTE_MCA_rmaps_default_mapping_policy
 
 prepare_src() {
     [[ -n "$SRC_DIR" ]] && return 0
-    # MOAB itself is built from $MATRIX_MOAB_BRANCH (default master -- what
+    # MOAB itself is built from $MATRIX_MOAB_BRANCH (default main -- what
     # install-moab.sh clones for users), prepared once and shared by configs.
     SRC_DIR="$WORKDIR/moab-src"
     if [[ ! -x "$SRC_DIR/configure" ]]; then
-        log "preparing MOAB ${MATRIX_MOAB_BRANCH:-master} source at $SRC_DIR (autoreconf once, shared by all configs)"
+        log "preparing MOAB ${MATRIX_MOAB_BRANCH:-main} source at $SRC_DIR (autoreconf once, shared by all configs)"
         rm -rf "$SRC_DIR"
-        git clone -q --depth 1 -b "${MATRIX_MOAB_BRANCH:-master}" "${MATRIX_MOAB_REPO:-https://bitbucket.org/fathomteam/moab.git}" "$SRC_DIR" \
+        git clone -q --depth 1 -b "${MATRIX_MOAB_BRANCH:-main}" "${MATRIX_MOAB_REPO:-https://github.com/sigma-toolkit/MOAB.git}" "$SRC_DIR" \
             || { log "git clone of MOAB failed"; exit 2; }
         (cd "$SRC_DIR" && autoreconf -fi >"$WORKDIR/autoreconf.log" 2>&1) || { log "autoreconf failed (see $WORKDIR/autoreconf.log)"; exit 2; }
     fi
@@ -337,7 +337,7 @@ run_config() {
                 [[ -x "$c4" ]] || { detail="CMake 4 not found (pip install --target=$WORKDIR/cmake4 'cmake>=4')"; break; }
                 envs+=( "PATH=$(dirname "$c4"):$PATH" ) ;;
             @CLONE@)
-                src_args=( "--build-dir=$cdir/build" "--moab-branch=master" ) ;;
+                src_args=( "--build-dir=$cdir/build" "--moab-branch=main" ) ;;
             @RESUME:*@)
                 ;;
             *) extra+=( "$w" ) ;;
