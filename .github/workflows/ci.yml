@@ -145,6 +145,11 @@ jobs:
         run: |
           cmake --install build
           bash install/tests/downstream/check_downstream.sh "$RUNNER_TEMP/moab-install"
+      - name: Show how the mbtempest manifest differs
+        if: failure()
+        run: |
+          diff -u test/mbtempest_regression/mbtempest_suite.manifest \
+            build/test/mbtempest_regression/mbtempest_suite.manifest || true
       - name: Collect logs
         if: always()
         run: bash config/ci/collect-logs.sh build/Testing build/CMakeFiles

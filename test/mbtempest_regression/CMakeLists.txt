@@ -231,12 +231,19 @@ set(MBTEMPEST_MESH_FIXTURE "mbtempest_base_meshes")
 #
 # Fields are separated by '|'; paths are relative to the work directory, except a baseline,
 # which is written under @BASELINE@/ so the replayer can skip it when no golds were downloaded.
+#
+# A block whose steps depend on the machine it is configured on (the high-rank case below, sized
+# to the core count) sets MBT_RECORD_SUSPENDED around itself. Its steps then run under CTest
+# only: recording them would make the committed manifest differ from one machine to the next
+# and fail mbtempest_manifest_in_sync everywhere but where the copy was generated.
 macro(_mbt_record line)
+  if(NOT MBT_RECORD_SUSPENDED)
   string(REPLACE "${MBTEMPEST_TEST_DIR}/" "" _mbt_rec "${line}")
   string(REPLACE "${MBTEMPEST_BASELINE_DIR}/" "@BASELINE@/" _mbt_rec "${_mbt_rec}")
   string(REPLACE "${MESH_DIR}/" "@MESHDIR@/" _mbt_rec "${_mbt_rec}")
   string(REPLACE ";" " " _mbt_rec "${_mbt_rec}")
   set_property(GLOBAL APPEND PROPERTY MBT_MANIFEST "${_mbt_rec}")
+  endif()
 endmacro()
 
 macro(_mbt_claim_output tname fname)
@@ -1915,8 +1922,11 @@ if(MBT_MAXPROCS GREATER 16)
   set(MBT_MAXPROCS 16)
 endif()
 
+# Whether these tests exist, and at how many ranks, depends on the machine, so they are kept
+# out of the suite manifest (see _mbt_record): they are CTest-only.
 if(DEFINED MPIEXEC_MAX_NUMPROCS AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL ${MBT_MAXPROCS})
   message(STATUS "mbtempest regression: high-rank coverage tests at ${MBT_MAXPROCS} ranks")
+  set(MBT_RECORD_SUSPENDED TRUE)
 
   add_partition_test(NAME mbtempest_partition_ne30_rll90_npmax
     NPROCS ${MBT_MAXPROCS}
@@ -1971,6 +1981,7 @@ if(DEFINED MPIEXEC_MAX_NUMPROCS AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL ${MBT_MAX
     TOL 0.0
     LABELS "mbtempest_parallel;mbtempest_options"
     DEPENDS "mbtempest_remap_ne30_rll90_gnomonic_npmax;mbtempest_remap_ne30_rll90_box3d_npmax")
+  unset(MBT_RECORD_SUSPENDED)
 endif()
 
 # Advancing front algorithm
