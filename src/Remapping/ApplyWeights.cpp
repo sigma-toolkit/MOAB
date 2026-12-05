@@ -231,7 +231,10 @@ static void deterministicSparseMatMultiVecMulSorted( const std::vector< int >& r
             const double a = val[k];
             const double* x = X + (size_t)col[k] * nc;
             for( int c = 0; c < nc; ++c )
-                y[c] += a * x[c];
+            {
+                const double p = a * x[c];  // rounded product, then the sum: no fused multiply-add
+                y[c] += p;
+            }
         }
     }
 }
@@ -263,7 +266,10 @@ static void deterministicSparseMatTransposeMultiVecMulClean( const typename moab
             const double v = it.value();
             double* y      = Y + (size_t)it.col() * nc;
             for( int c = 0; c < nc; ++c )
-                y[c] += v * x[c];
+            {
+                const double p = v * x[c];  // rounded product, then the sum: no fused multiply-add
+                y[c] += p;
+            }
         }
     }
 }

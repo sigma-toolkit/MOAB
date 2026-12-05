@@ -281,6 +281,15 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/GllTargetAssembly.cpp
                         Remapping/netcdfcpp_par.hpp
                         )
+
+  # Round every product of the sparse matrix-vector kernels before it is summed, as the
+  # Fortran coupler (MCT) does: no fused multiply-add contraction in this file.
+  if( CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|IntelLLVM" )
+    set_source_files_properties( Remapping/ApplyWeights.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off" )
+  elseif( CMAKE_CXX_COMPILER_ID STREQUAL "Intel" )
+    set_source_files_properties( Remapping/ApplyWeights.cpp PROPERTIES COMPILE_OPTIONS "-no-fma" )
+  endif()
+
   set( MOAB_INSTALL_HEADERS ${MOAB_INSTALL_HEADERS}
         moab/Remapping/Remapper.hpp
         moab/Remapping/TempestRemapper.hpp
