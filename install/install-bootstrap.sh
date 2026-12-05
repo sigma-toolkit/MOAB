@@ -14,13 +14,13 @@
 #
 # Usage (one-liner):
 #
-#     curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+#     curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap.sh \
 #         | bash -s -- --machine=auto --dry-run
 #
 # Or save and run:
 #
 #     curl -fsSLo install-bootstrap.sh \
-#         https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh
+#         https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap.sh
 #
 #     # Default: builds HDF5, METIS and Eigen3 from source; all other TPLs
 #     # are optional (MPI comes from your environment)
@@ -41,8 +41,8 @@
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
 # survive the pipe naturally) OR env vars. Flags take precedence over env.
 #
-#     --bootstrap-branch=NAME     Branch / tag to fetch       (default: master)
-#     --bootstrap-repo=URL        Raw-URL base for the repo   (default: bitbucket fathomteam/moab)
+#     --bootstrap-branch=NAME     Branch / tag to fetch       (default: main)
+#     --bootstrap-repo=URL        Raw-URL base for the repo   (default: GitHub sigma-toolkit/MOAB)
 #     --bootstrap-dir=PATH        Where to download install/  (default: $PWD/install)
 #     --bootstrap-refresh         Force re-download even if cache present
 #
@@ -54,7 +54,7 @@
 # Important: env vars set BEFORE 'curl' do NOT propagate to the piped bash.
 # Use --bootstrap-* flags for the curl|bash pattern, e.g.:
 #
-#     curl -fsSL https://bitbucket.org/fathomteam/moab/raw/myfork-branch/install/install-bootstrap.sh \
+#     curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/myfork-branch/install/install-bootstrap.sh \
 #         | bash -s -- --bootstrap-branch=myfork-branch --machine=auto
 #
 # (The bootstrap intercepts its own --bootstrap-* flags and forwards the
@@ -63,8 +63,8 @@
 # Examples:
 #
 #     # Fetch from a fork's branch (one-liner, args survive the pipe)
-#     curl -fsSL https://bitbucket.org/myuser/moab/raw/master/install/install-bootstrap.sh \
-#         | bash -s -- --bootstrap-repo=https://bitbucket.org/myuser/moab/raw \
+#     curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/refs/heads/main/install/install-bootstrap.sh \
+#         | bash -s -- --bootstrap-repo=https://raw.githubusercontent.com/myuser/MOAB \
 #                      --machine=auto
 #
 #     # Pin to a release branch
@@ -99,8 +99,8 @@ if [[ -f "$_common_local" ]]; then
     # shellcheck disable=SC1091
     source "$_common_local"
 else
-    _boot_branch="${INSTALL_MOAB_BRANCH:-master}"
-    _boot_repo="${INSTALL_MOAB_REPO_RAW_URL:-https://bitbucket.org/fathomteam/moab/raw}"
+    _boot_branch="${INSTALL_MOAB_BRANCH:-main}"
+    _boot_repo="${INSTALL_MOAB_REPO_RAW_URL:-https://raw.githubusercontent.com/sigma-toolkit/MOAB}"
     for _a in "$@"; do
         case "$_a" in
             --bootstrap-branch=*) _boot_branch="${_a#*=}" ;;
