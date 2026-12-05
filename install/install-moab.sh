@@ -56,8 +56,8 @@ JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 # to the latest $MOAB_BRANCH HEAD on every run, so a re-invocation also picks
 # up upstream changes. To opt out (use a private dev checkout), pass
 # --src-dir=PATH (no git operations are performed against that path).
-MOAB_REPO_URL="${MOAB_REPO_URL:-https://bitbucket.org/fathomteam/moab.git}"
-MOAB_BRANCH="${MOAB_BRANCH:-master}"
+MOAB_REPO_URL="${MOAB_REPO_URL:-https://github.com/sigma-toolkit/MOAB.git}"
+MOAB_BRANCH="${MOAB_BRANCH:-main}"
 NO_SOURCE_UPDATE="${NO_SOURCE_UPDATE:-no}"
 
 BUILD_SYSTEM="${BUILD_SYSTEM:-cmake}"       # cmake | autotools (autotools is deprecated)
@@ -1777,7 +1777,7 @@ eigen3_include_dir() {
 }
 
 # Directory holding Eigen3Config.cmake for the selected Eigen (MOAB's CMake
-# build on master uses find_package(Eigen3 CONFIG)). Empty if none found.
+# build on main uses find_package(Eigen3 CONFIG)). Empty if none found.
 eigen3_cmake_dir() {
     local r inc d
     r="$(tpl_root eigen3)"; inc="$(eigen3_include_dir)"
@@ -3438,7 +3438,7 @@ moab_cmake_args() {
         args+=( "-DENABLE_PARMETIS=OFF" )
     fi
     # Older MOAB spells the option ENABLE_EIGEN3 and takes the headers from
-    # EIGEN3_DIR; MOAB master spells it ENABLE_EIGEN and finds Eigen through
+    # EIGEN3_DIR; MOAB main spells it ENABLE_EIGEN and finds Eigen through
     # Eigen3Config.cmake (Eigen3_DIR), with EIGEN3_INCLUDE_DIR as the fallback
     # for a headers-only Eigen. Pass only what this source defines.
     local eopt=ENABLE_EIGEN

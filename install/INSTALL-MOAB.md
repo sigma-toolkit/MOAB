@@ -65,7 +65,7 @@ A single invocation performs, in order:
    PATH, or environment (in that priority).
 3. Compile-and-link a tiny MPI program with each compiler to validate the
    wrapper (skippable).
-4. Clone or update the MOAB source tree from `master` (or a chosen branch).
+4. Clone or update the MOAB source tree from `main` (or a chosen branch).
 5. With `--build-system=autotools` only: run `autoreconf -fi` to bootstrap
    MOAB's autotools build (if `configure` is missing).
 6. Build the three TPLs into separate per-TPL prefixes:
@@ -252,12 +252,12 @@ list and the E3SM defaults/validation above.
 
 ```bash
 # General / standalone (the full one-liner, copy-pasteable):
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap.sh \
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
 # E3SM users:
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap-e3sm.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap-e3sm.sh \
     | bash -s -- --e3sm-root=$E3SM_ROOT --machine=pm-cpu
 ```
 
@@ -270,8 +270,8 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
-| `--bootstrap-branch=NAME` | `INSTALL_MOAB_BRANCH` | `master` | Branch / tag to fetch |
-| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://bitbucket.org/fathomteam/moab/raw` | Raw-URL base; override for a fork |
+| `--bootstrap-branch=NAME` | `INSTALL_MOAB_BRANCH` | `main` | Branch / tag to fetch |
+| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://raw.githubusercontent.com/sigma-toolkit/MOAB` | Raw-URL base; override for a fork |
 | `--bootstrap-dir=PATH` | `INSTALL_MOAB_DIR` | `$PWD/install` | Where to download `install/` |
 | `--bootstrap-refresh` | `INSTALL_MOAB_REFRESH=yes` | off | Force re-download even if cache present |
 
@@ -280,7 +280,7 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 > the env var applies to `curl`, not to the piped `bash`. Use
 > `--bootstrap-branch=foo` after `bash -s --` instead.
 
-> ⚠️ **Bitbucket raw URLs are CDN-cached.** A fresh `git push` may take a
+> ⚠️ **GitHub raw URLs are CDN-cached.** A fresh `git push` may take a
 > few minutes to propagate; until then the curl|bash one-liner can fetch
 > a stale `install-bootstrap.sh`. The bootstrap itself appends a
 > cache-bust query string (`?cb=<unix-ts>`) to its internal fetches so
@@ -297,20 +297,20 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 #### Common examples
 
 ```bash
-# Default: install from master (the canonical bitbucket repo)
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+# Default: install from main (the canonical GitHub repo)
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap.sh \
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
 # Pin to a release tag (the install/ scripts first shipped in 5.7.0)
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/5.7.0/install/install-bootstrap.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/tags/5.7.0/install/install-bootstrap.sh \
     | bash -s -- --bootstrap-branch=5.7.0 \
                  --machine=auto
 
 # Use a fork (note: --bootstrap-repo AND --bootstrap-branch must agree
 # with the URL the bootstrap was fetched from)
-curl -fsSL https://bitbucket.org/myuser/moab/raw/myfeature/install/install-bootstrap.sh \
-    | bash -s -- --bootstrap-repo=https://bitbucket.org/myuser/moab/raw \
+curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/refs/heads/myfeature/install/install-bootstrap.sh \
+    | bash -s -- --bootstrap-repo=https://raw.githubusercontent.com/myuser/MOAB \
                  --bootstrap-branch=myfeature \
                  --machine=auto
 
@@ -322,7 +322,7 @@ curl -fsSL .../install-bootstrap.sh \
 # Save the bootstrap and inspect before running (recommended for
 # first-time use on sensitive systems)
 curl -fsSLo install-bootstrap.sh \
-    https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh
+    https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap.sh
 less install-bootstrap.sh
 bash install-bootstrap.sh --machine=auto --dry-run
 ```
@@ -357,11 +357,11 @@ About 100 KB compressed; trivial to email or drop into a shared filesystem.
 ```bash
 # User runs, no full MOAB clone needed
 git clone --depth 1 --filter=blob:none --no-checkout \
-    https://bitbucket.org/fathomteam/moab.git moab-installer
+    https://github.com/sigma-toolkit/MOAB.git moab-installer
 cd moab-installer
 git sparse-checkout init --cone
 git sparse-checkout set install
-git checkout master
+git checkout main
 ./install/install-moab.sh --machine=auto [...]
 ```
 
@@ -375,7 +375,7 @@ For environments that don't have git available on the install host (rare on
 HPC, common in containers), fetch the files directly:
 
 ```bash
-BASE=https://bitbucket.org/fathomteam/moab/raw/master/install
+BASE=https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install
 mkdir -p install/scripts
 for f in install-moab.sh INSTALL-MOAB.md CONTRIBUTING-MACHINES.md; do
     curl -fsSLo install/$f $BASE/$f
@@ -392,8 +392,8 @@ Substitute the canonical raw-file URL for your fork / branch as needed.
 
 On a user's machine that has nothing but the `install/` directory:
 
-1. **Clones MOAB**: `git clone --branch master --single-branch
-   https://bitbucket.org/fathomteam/moab.git $BUILD_DIR/moab-src`
+1. **Clones MOAB**: `git clone --branch main --single-branch
+   https://github.com/sigma-toolkit/MOAB.git $BUILD_DIR/moab-src`
    (override the URL with `--moab-repo=URL` or branch with `--moab-branch=NAME`).
 2. **Bootstraps autotools** (only with `--build-system=autotools`): runs
    `autoreconf -fi` if `configure` is missing.
@@ -457,11 +457,11 @@ module load PrgEnv-gnu cray-hdf5-parallel cray-netcdf-hdf5parallel cray-parallel
     --prefix=/lustre/orion/$USER/install/MOAB
 ```
 
-### Re-running to update MOAB to latest master
+### Re-running to update MOAB to latest main
 
 ```bash
 # Same command as before — script does the right thing:
-#   * git fetch + reset --hard origin/master
+#   * git fetch + reset --hard origin/main
 #   * skip TPLs (already installed)
 #   * reconfigure MOAB if HEAD changed (fingerprint differs)
 #   * incremental make + make install
@@ -931,8 +931,8 @@ $HOME/install/MOAB/                              PREFIX_PATH
 
 | Flag | Default | Description |
 |---|---|---|
-| `--moab-repo=URL` | `https://bitbucket.org/fathomteam/moab.git` | Git remote for MOAB |
-| `--moab-branch=NAME` | `master` | Branch to track |
+| `--moab-repo=URL` | `https://github.com/sigma-toolkit/MOAB.git` | Git remote for MOAB |
+| `--moab-branch=NAME` | `main` | Branch to track |
 | `--no-source-update` | off | Skip `git fetch + reset --hard` on the script-managed clone (use whatever is on disk) |
 
 ### Build system & flags
@@ -1148,10 +1148,10 @@ the same way, but you'll have an explicit warning.
 If `--src-dir` is **not** set, the script owns the MOAB checkout at
 `$BUILD_DIR/moab-src`:
 
-- **First run**: `git clone --branch master --single-branch
-  https://bitbucket.org/fathomteam/moab.git $BUILD_DIR/moab-src`
-- **Subsequent runs**: `git fetch origin master && git checkout master &&
-  git reset --hard origin/master` (forced fast-forward to upstream)
+- **First run**: `git clone --branch main --single-branch
+  https://github.com/sigma-toolkit/MOAB.git $BUILD_DIR/moab-src`
+- **Subsequent runs**: `git fetch origin main && git checkout main &&
+  git reset --hard origin/main` (forced fast-forward to upstream)
 - After clone/update, if `configure` is missing, runs `autoreconf -fi`
   to generate it.
 
@@ -1428,7 +1428,7 @@ $ ./install-moab.sh --dry-run --hdf5-root=/opt/hdf5 --netcdf-root=/opt/netcdf --
 
 ========== MOAB orchestration ==========
 
-[install-moab] MOAB source dir : /home/me/moab-build/moab-src (script-managed: https://bitbucket.org/fathomteam/moab.git @ master)
+[install-moab] MOAB source dir : /home/me/moab-build/moab-src (script-managed: https://github.com/sigma-toolkit/MOAB.git @ main)
 [install-moab] Build dir       : /home/me/moab-build
 [install-moab] MOAB install    : /home/me/install/MOAB
 [install-moab] TPL install     : /home/me/install/MOAB/tpls
@@ -1541,10 +1541,10 @@ or to stdout/stderr (CMake). On configure failure, the last 60 lines of
     --prefix=$HOME/install/MOAB --jobs=16
 ```
 
-### Update MOAB to latest master
+### Update MOAB to latest main
 
 Same command. The script:
-1. `git fetch + reset --hard origin/master`
+1. `git fetch + reset --hard origin/main`
 2. Skips TPLs (markers exist)
 3. Reconfigures MOAB (HEAD changed → fingerprint differs)
 4. `make` rebuilds only changed files
@@ -1557,7 +1557,7 @@ Same command. The script:
 ./install-moab.sh --moab-branch=release-v5.6.0 ...
 
 # Option 2: check out manually and use --src-dir
-git clone https://bitbucket.org/fathomteam/moab.git /scratch/me/moab-src
+git clone https://github.com/sigma-toolkit/MOAB.git /scratch/me/moab-src
 cd /scratch/me/moab-src && git checkout 91b54bd8e
 ./install-moab.sh --src-dir=/scratch/me/moab-src ...
 ```
