@@ -45,7 +45,7 @@ jobs:
     env:
       TEMPESTREMAP_PREFIX: ${{ github.workspace }}/.tpl/tempestremap-serial
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -58,7 +58,7 @@ jobs:
       - name: Cache TempestRemap
         if: matrix.tempest
         id: cache-tempestremap
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .tpl/tempestremap-serial
           key: tempestremap-${{ runner.os }}-ubuntu24.04-serial-clang-v1
@@ -103,7 +103,7 @@ jobs:
       - name: Collect logs
         if: always()
         run: bash config/ci/collect-logs.sh build/Testing build/CMakeFiles
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: logs-cmake-serial-${{ matrix.compiler }}-${{ matrix.build_type }}
@@ -125,7 +125,7 @@ jobs:
       FC: mpif90
       TEMPESTREMAP_PREFIX: ${{ github.workspace }}/.tpl/tempestremap
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -135,7 +135,7 @@ jobs:
             libtrilinos-zoltan-dev libmetis-dev libopenblas-dev libeigen3-dev
       - name: Cache TempestRemap
         id: cache-tempestremap
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .tpl/tempestremap
           # TempestRemap master moves; bump the suffix to pick up a newer one.
@@ -187,7 +187,7 @@ jobs:
       - name: Collect logs
         if: always()
         run: bash config/ci/collect-logs.sh build/Testing build/CMakeFiles
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: logs-cmake-mpi
@@ -221,7 +221,7 @@ jobs:
         -DMETIS_DIR=/usr
         -DEIGEN3_DIR=/usr/include/eigen3
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -257,7 +257,7 @@ jobs:
         working-directory: test/pymoab
         run: python -m pytest -ra --cov=pymoab --cov-branch --cov-report=xml
       - name: Upload Python coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: test/pymoab/coverage.xml
@@ -266,7 +266,7 @@ jobs:
       - name: Collect logs
         if: always()
         run: bash config/ci/collect-logs.sh build/Testing build/CMakeFiles
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: logs-cmake-pymoab
@@ -281,7 +281,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -293,7 +293,7 @@ jobs:
       - name: Generate coverage report
         run: bash config/ci/coverage.sh report
       - name: Upload coverage reports to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
@@ -317,7 +317,7 @@ jobs:
       BOOT_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
       BOOT_REF: ${{ github.head_ref || github.ref_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Install compilers, MPI and build tools
         run: |
           sudo apt-get update
@@ -325,7 +325,7 @@ jobs:
             gfortran cmake autoconf automake libtool m4 pkg-config curl git \
             openmpi-bin libopenmpi-dev libopenblas-dev zlib1g-dev
       - name: Cache the third-party libraries
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .install/moab/tpls
           # install-moab.sh reuses the TPLs it finds under <prefix>/tpls.
@@ -357,7 +357,7 @@ jobs:
           cd "$RUNNER_TEMP/bootstrap" 2>/dev/null || exit 0
           bash "$GITHUB_WORKSPACE/config/ci/collect-logs.sh" moab-build
           mv ci-logs "$GITHUB_WORKSPACE/ci-logs" 2>/dev/null || true
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: logs-autotools-bootstrap
