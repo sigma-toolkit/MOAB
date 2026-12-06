@@ -122,6 +122,12 @@ bootstrap_run() {
         boot_log "Fetching install scripts from $URL_BASE"
         boot_log "  -> $INSTALL_DIR"
         mkdir -p "$INSTALL_DIR/scripts"
+        # Prefer the explicit branch ref, which stays unambiguous for names
+        # containing slashes; tags, commits and full refs are used as given.
+        if fetch "$INSTALL_DIR/.ref-probe" "$REPO_RAW_URL/refs/heads/$BRANCH/install/install-moab.sh" 2>/dev/null; then
+            URL_BASE="$REPO_RAW_URL/refs/heads/$BRANCH/install"
+        fi
+        rm -f "$INSTALL_DIR/.ref-probe"
         local f
         for f in "${BOOT_FILES[@]}"; do
             boot_log "  $f"
