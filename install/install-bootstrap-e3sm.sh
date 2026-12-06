@@ -84,22 +84,26 @@ else
             --bootstrap-repo=*)   _boot_repo="${_a#*=}" ;;
         esac
     done
-    _common_url="$_boot_repo/$_boot_branch/install/scripts/bootstrap-common.sh"
     _common_tmp="$(mktemp -t bootstrap-common.XXXXXX.sh)"
     trap 'rm -f "$_common_tmp"' EXIT
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$_common_tmp" "$_common_url" \
-            || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_url" >&2; exit 1; }
+        _get() { curl -fsSL -o "$_common_tmp" "$1" 2>/dev/null; }
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$_common_tmp" "$_common_url" \
-            || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_url" >&2; exit 1; }
+        _get() { wget -q -O "$_common_tmp" "$1"; }
     else
         echo "[$BOOT_LABEL] ERROR: neither 'curl' nor 'wget' is on PATH; install one and retry" >&2
         exit 1
     fi
+    # Try the name as a branch first (refs/heads/ stays unambiguous for names
+    # containing slashes), then as given: a tag, commit or full ref.
+    _common_path="install/scripts/bootstrap-common.sh"
+    _get "$_boot_repo/refs/heads/$_boot_branch/$_common_path" \
+        || _get "$_boot_repo/$_boot_branch/$_common_path" \
+        || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_path for '$_boot_branch' from $_boot_repo" >&2; exit 1; }
     # shellcheck disable=SC1090
     source "$_common_tmp"
-    unset _boot_branch _boot_repo _a _common_url _common_tmp
+    unset _boot_branch _boot_repo _a _common_path _common_tmp
+    unset -f _get
 fi
 unset _common_local
 
