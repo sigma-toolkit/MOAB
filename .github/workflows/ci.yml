@@ -233,7 +233,7 @@ jobs:
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/venv"
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install numpy cython mpi4py pytest scikit-build-core
+          "$RUNNER_TEMP/venv/bin/python" -m pip install numpy cython mpi4py pytest pytest-cov scikit-build-core
       - name: Configure
         run: |
           # shellcheck disable=SC2086
@@ -255,7 +255,14 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL=4 python -m pip -v install --no-build-isolation .
       - name: PyMOAB tests
         working-directory: test/pymoab
-        run: python -m pytest -ra
+        run: python -m pytest -ra --cov=pymoab --cov-branch --cov-report=xml
+      - name: Upload Python coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: test/pymoab/coverage.xml
+          disable_search: true
+          flags: python
       - name: Collect logs
         if: always()
         run: bash config/ci/collect-logs.sh build/Testing build/CMakeFiles
@@ -265,6 +272,34 @@ jobs:
           name: logs-cmake-pymoab
           path: ci-logs
           if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  # C++ coverage of the core library, using the same script as CircleCI.
+  # ---------------------------------------------------------------------------
+  coverage:
+    name: C++ coverage (Codecov)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build gcovr libeigen3-dev
+      - name: Build
+        run: bash config/ci/coverage.sh build
+      - name: Test
+        run: bash config/ci/coverage.sh test
+      - name: Generate coverage report
+        run: bash config/ci/coverage.sh report
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          disable_search: true
+          plugins: noop
+          flags: cpp
 
   # ---------------------------------------------------------------------------
   # The one remaining autotools build (deprecated in 5.7.0). It installs MOAB
