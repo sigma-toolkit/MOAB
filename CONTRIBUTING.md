@@ -43,7 +43,6 @@ MOAB is distributed under the LGPL version-3 license (see [LICENSE](LICENSE)). T
 
 
 [homepage]: https://sigma.mcs.anl.gov/moab-library
-[buildbot]: http://gnep.mcs.anl.gov:8010
 [ghactions]: https://github.com/sigma-toolkit/MOAB/actions
 [moabdocs]: http://ftp.mcs.anl.gov/pub/fathom/moab-docs/index.html
 
