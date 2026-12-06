@@ -14,7 +14,7 @@ export PYTHONPATH=$MOABHOMEDIR/.local/lib/python3.6/site-packages/:$PYTHONPATH
 #--------------------------------------------------#
 echo "Starting bootstrap script at " `date +"%T"` on host `hostname` > $MOABHOMEDIR/bootstrap.log
 # Configure and build MOAB as needed
-git clone https://bitbucket.org/fathomteam/moab.git $MOAB_SRCDIR --depth 1 2>&1 | tee -a $MOABHOMEDIR/bootstrap.log
+git clone https://github.com/sigma-toolkit/MOAB.git $MOAB_SRCDIR --depth 1 2>&1 | tee -a $MOABHOMEDIR/bootstrap.log
 echo "cd $MOAB_SRCDIR && autoreconf -fi && mkdir -p $MOAB_BUILDDIR && cd $MOAB_BUILDDIR" >> $MOABHOMEDIR/bootstrap.log
 cd $MOAB_SRCDIR && autoreconf -fi && mkdir -p $MOAB_BUILDDIR && cd $MOAB_BUILDDIR
 # All dependencies installed by spack are available under /opt/view
