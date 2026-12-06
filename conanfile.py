@@ -8,7 +8,7 @@ class Moab(ConanFile):
     name = "moab"
     license = "LGPL-3.0/BSD"
     author = "moab-dev@anl.gov"
-    url = "https://bitbucket.org/fathomteam/moab/src/master/"
+    url = "https://github.com/sigma-toolkit/MOAB"
     description = "MOAB: Mesh-Oriented datABase"
     settings = "os", "compiler", "build_type", "arch"
     options = {"shared": [True, False], "fPIC": [True, False], "plugin": [True, False], "hdf5": [True, False], "parallel": [True, False]}
