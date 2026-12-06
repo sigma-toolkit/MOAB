@@ -27,37 +27,71 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Serial CMake builds: no MPI and no third-party libraries, so a compiler or
-  # warning regression in the core library shows up within a few minutes.
+  # Serial CMake builds. Two have no third-party libraries, so a compiler or
+  # warning regression in the core library shows up within a few minutes; the
+  # third covers serial TempestRemap remapping (Clang, Debug, Eigen3).
   # ---------------------------------------------------------------------------
   cmake-serial:
-    name: CMake serial (${{ matrix.compiler }}, ${{ matrix.build_type }})
+    name: CMake serial (${{ matrix.compiler }}, ${{ matrix.build_type }}${{ matrix.tempest && ', TempestRemap' || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { compiler: gcc,   cc: gcc,   cxx: g++,     build_type: Release }
           - { compiler: gcc,   cc: gcc,   cxx: g++,     build_type: Debug }
           - { compiler: clang, cc: clang, cxx: clang++, build_type: Release }
+          - { compiler: clang, cc: clang, cxx: clang++, build_type: Debug, tempest: true }
+    env:
+      TEMPESTREMAP_PREFIX: ${{ github.workspace }}/.tpl/tempestremap-serial
     steps:
       - uses: actions/checkout@v6
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build clang libeigen3-dev
+      - name: Install TempestRemap dependencies
+        if: matrix.tempest
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            gfortran autoconf automake libtool libhdf5-dev libnetcdf-dev libblas-dev liblapack-dev
+      - name: Cache TempestRemap
+        if: matrix.tempest
+        id: cache-tempestremap
+        uses: actions/cache@v5
+        with:
+          path: .tpl/tempestremap-serial
+          key: tempestremap-${{ runner.os }}-ubuntu24.04-serial-clang-v1
+      - name: Build TempestRemap
+        if: matrix.tempest && steps.cache-tempestremap.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tr" && cd "$RUNNER_TEMP/tr"
+          curl -fsSL https://github.com/E3SM-Project/tempestremap/archive/refs/heads/master.tar.gz | tar xz
+          cd tempestremap-master
+          autoreconf -fi
+          ./configure --prefix="$TEMPESTREMAP_PREFIX" --with-pic \
+            --with-netcdf=/usr --with-hdf5=/usr/lib/x86_64-linux-gnu/hdf5/serial \
+            CC=clang CXX=clang++ LDFLAGS="-L/usr/lib/x86_64-linux-gnu/hdf5/serial"
+          make -j4 install
       - name: Configure
         run: |
+          if [ "${{ matrix.tempest }}" = "true" ]; then
+            # Fortran stays on: without it MOAB skips the BLAS/LAPACK search,
+            # and TempestRemap needs LAPACK at link time.
+            tpls=(-DENABLE_FORTRAN=ON -DENABLE_HDF5=ON -DHDF5_DIR=/usr/lib/x86_64-linux-gnu/hdf5/serial
+                  -DENABLE_NETCDF=ON -DNETCDF_DIR=/usr
+                  -DENABLE_TEMPESTREMAP=ON -DTEMPESTREMAP_DIR="$TEMPESTREMAP_PREFIX")
+          else
+            tpls=(-DENABLE_FORTRAN=OFF -DENABLE_HDF5=OFF -DENABLE_NETCDF=OFF -DENABLE_TEMPESTREMAP=OFF)
+          fi
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
             -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/moab-install" \
             -DBUILD_SHARED_LIBS=ON \
-            -DENABLE_MPI=OFF -DENABLE_FORTRAN=OFF \
-            -DENABLE_HDF5=OFF -DENABLE_NETCDF=OFF -DENABLE_PNETCDF=OFF \
-            -DENABLE_EIGEN=ON -DENABLE_TEMPESTREMAP=OFF -DENABLE_PYMOAB=OFF \
-            -DENABLE_TESTING=ON
+            -DENABLE_MPI=OFF -DENABLE_PNETCDF=OFF \
+            -DENABLE_EIGEN=ON -DENABLE_PYMOAB=OFF \
+            -DENABLE_TESTING=ON "${tpls[@]}"
       - name: Build
         run: cmake --build build --parallel 4
       - name: Test
