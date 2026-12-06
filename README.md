@@ -45,7 +45,7 @@ Every push to `main` and every pull request is built and tested with [GitHub Act
 
 | Job | Build system | What it covers |
 |---|---|---|
-| `cmake-serial` | CMake | Serial builds without third-party libraries, with GCC (Release and Debug) and Clang; unit tests; downstream consumer check |
+| `cmake-serial` | CMake | Serial builds: GCC Debug and Clang Release without HDF5, NetCDF or TempestRemap, and Clang Debug with Eigen3 and TempestRemap; unit tests; downstream consumer check |
 | `cmake-mpi` | CMake | MPI build with HDF5, NetCDF, PnetCDF, Zoltan, Metis, Eigen3 and TempestRemap; full test suite, including the mbtempest regression matrix |
 | `cmake-pymoab` | CMake | MPI build with PyMOAB, the `pip install .` workflow and the Python tests |
 | `autotools-bootstrap` | Autotools (deprecated) | The one remaining Autotools build: installs MOAB with `install-bootstrap.sh --autotools --download-all`, which builds every dependency from source and enables Eigen3 and TempestRemap |
