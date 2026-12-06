@@ -11,7 +11,7 @@ Please note we have a [code of conduct](CODE_OF_CONDUCT.md), and so please follo
 3. If the PR contains changes to the build system (autotools or CMake), which affect code configuration in certain architectures, ensure that the PR description explicitly states it. If appropriate, changes to README.md should be propagated about the updated build process.
 4. All public API changes in source artifacts should include Doxygen-based comments to ensure that the [code documentation][moabdocs] is current for `main` branch. If appropriate, request a version number change during PR submission in line with the [SemVer](http://semver.org/) scheme.
 5. Please address comments and concerns from developers in a timely manner when reviewers **Request changes** to a PR changeset.
-6. You may request the PR be merged to `main` once you have received the **Approved-by** status from two reviewers.
+6. You may request the PR be merged to `main` once you have received approving reviews from two reviewers.
 
 MOAB is distributed under the LGPL version-3 license (see [LICENSE](LICENSE)). The act of submitting a pull request will be understood as an affirmation of the following:
 
