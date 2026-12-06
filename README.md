@@ -48,6 +48,7 @@ Every push to `main` and every pull request is built and tested with [GitHub Act
 | `cmake-serial` | CMake | Serial builds: GCC Debug and Clang Release without HDF5, NetCDF or TempestRemap, and Clang Debug with Eigen3 and TempestRemap; unit tests; downstream consumer check |
 | `cmake-mpi` | CMake | MPI build with HDF5, NetCDF, PnetCDF, Zoltan, Metis, Eigen3 and TempestRemap; full test suite, including the mbtempest regression matrix |
 | `cmake-pymoab` | CMake | MPI build with PyMOAB, the `pip install .` workflow and the Python tests |
+| `coverage` | CMake | C++ coverage of the core library, uploaded to Codecov (`cmake-pymoab` uploads the Python coverage) |
 | `autotools-bootstrap` | Autotools (deprecated) | The one remaining Autotools build: installs MOAB with `install-bootstrap.sh --autotools --download-all`, which builds every dependency from source and enables Eigen3 and TempestRemap |
 
 [![GitHub Actions CI Status](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml)
