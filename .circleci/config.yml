@@ -7,7 +7,7 @@ orbs:
 
 jobs:
   build:
-    working_directory: ~/fathomteam/moab
+    working_directory: ~/sigma-toolkit/MOAB
     parallelism: 1
     shell: /bin/bash -eo pipefail
     environment:
@@ -47,7 +47,7 @@ jobs:
     - store_artifacts:
         path: ci-logs
   cmakebuild:
-    working_directory: ~/fathomteam/moab-cmake
+    working_directory: ~/sigma-toolkit/MOAB-cmake
     parallelism: 1
     shell: /bin/bash -eo pipefail
     environment:
@@ -104,7 +104,7 @@ jobs:
     - store_artifacts:
         path: ci-logs
   coverage-job:
-    working_directory: ~/fathomteam/moab-cov
+    working_directory: ~/sigma-toolkit/MOAB-cov
     parallelism: 1
     shell: /bin/bash -eo pipefail
     environment:
@@ -142,7 +142,7 @@ jobs:
         disable_search: true
         # The CLI cannot infer the git host from CircleCI's SSH checkout remote,
         # and without it every upload is rejected ("Upload service is missing").
-        git_service: bitbucket
+        git_service: github
         # coverage.xml is already the gcovr report; do not let the CLI run gcov again.
         plugins: noop
         # Note: codecov/codecov@6.1.0 resets CODECOV_FAIL_ON_ERROR in its setup
@@ -172,7 +172,7 @@ workflows:
           filters:
               branches:
                 only:
-                  - master
+                  - main
                   - develop
   docker_build:
     jobs:
