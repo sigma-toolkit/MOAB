@@ -1,30 +1,20 @@
-# `install-moab.sh` — Handoff Document
+# Installing MOAB with `install-moab.sh`
 
-> **Single entry point: `install/install-moab.sh`.** Earlier work-in-progress
-> revisions had wrapper shims (`install-moab-e3sm.sh`, `workflow.sh`) for
-> backwards compatibility; those have been removed. Use `--profile=e3sm` to
-> opt into the E3SM environment flow.
->
-> **Push 1 (2026-05)** added a machine database and `--machine` /
-> `--list-machines` / `--compiler` flags. Database entries are pure
-> metadata (no hardcoded TPL paths).
->
-> **Push 2 (this revision)** added `--profile={e3sm,standalone}`, a
-> `--print` mode, `--e3sm-root=PATH` (or `$E3SM_ROOT`), and a Python helper
-> (`install/scripts/e3sm_env.py`) that sources E3SM's
-> `cime_config/machines/config_machines.xml` for the resolved
-> (machine, compiler) pair. The e3sm profile auto-loads modules and env
-> vars and even auto-fills `--with-blas=`/`--with-lapack=` from
-> `$BLAS_ROOT`/`$LAPACK_ROOT` when E3SM exposes them. The legacy
-> `suggest_configuration.sh` is now a 3-line shim onto
-> `install-moab.sh --print --profile=standalone`.
+`install/install-moab.sh` is the single entry point for building MOAB together
+with the third-party libraries (TPLs) it needs. It builds whatever TPLs you do
+not supply, configures, builds and installs MOAB, and verifies the result.
+Designed for HPC clusters: portable across Linux/macOS, robust against
+transient network and TPL build failures, resumable across runs, and capable
+of self-correcting common configuration problems before they cascade.
 
-End-to-end orchestrator that builds and installs MOAB plus its three required
-TPLs (Eigen3, Zoltan, TempestRemap) on systems where E3SM is already
-buildable. Designed for HPC clusters: portable across Linux/macOS, robust
-against transient network and TPL build failures, resumable across runs,
-and capable of self-correcting common configuration problems before they
-cascade.
+Two profiles select the environment (see [Profiles](#profiles---profile)):
+`--profile=standalone` (default) trusts the environment you have loaded;
+`--profile=e3sm` loads the modules and variables E3SM uses for the machine
+and compiler, from E3SM's `cime_config/machines/config_machines.xml`. A
+machine database (`--machine`, `--compiler`, `--list-machines`) identifies
+supported HPC systems. `--print` shows the resolved configuration without
+building; `suggest_configuration.sh` at the top of the MOAB tree wraps it
+with host checks.
 
 ---
 
@@ -38,21 +28,21 @@ cascade.
 5. [Machine database](#machine-database)
 6. [Directory layout](#directory-layout)
 7. [All command-line options](#all-command-line-options)
-6. [All environment variables](#all-environment-variables)
-7. [Compiler resolution rules](#compiler-resolution-rules)
-8. [MPI wrapper validation](#mpi-wrapper-validation)
-9. [MOAB source management](#moab-source-management)
-10. [TPL build pipeline](#tpl-build-pipeline)
-11. [Build-system selection (CMake vs autotools)](#build-system-selection)
-12. [Resume behavior and incremental rebuilds](#resume-behavior)
-13. [Failure remediation](#failure-remediation)
-14. [Cray PrgEnv detection](#cray-prgenv-detection)
-15. [Dry-run mode](#dry-run-mode)
-16. [Verification](#verification)
-17. [Logging and live progress](#logging-and-live-progress)
-18. [Exit codes](#exit-codes)
-19. [Common workflows](#common-workflows)
-20. [Troubleshooting](#troubleshooting)
+8. [All environment variables](#all-environment-variables)
+9. [Compiler resolution rules](#compiler-resolution-rules)
+10. [MPI wrapper validation](#mpi-wrapper-validation)
+11. [MOAB source management](#moab-source-management)
+12. [TPL build pipeline](#tpl-build-pipeline)
+13. [Build-system selection (CMake vs autotools)](#build-system-selection)
+14. [Resume behavior and incremental rebuilds](#resume-behavior)
+15. [Failure remediation](#failure-remediation)
+16. [Cray PrgEnv detection](#cray-prgenv-detection)
+17. [Dry-run mode](#dry-run-mode)
+18. [Verification](#verification)
+19. [Logging and live progress](#logging-and-live-progress)
+20. [Exit codes](#exit-codes)
+21. [Common workflows](#common-workflows)
+22. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -68,16 +58,15 @@ A single invocation performs, in order:
 4. Clone or update the MOAB source tree from `main` (or a chosen branch).
 5. With `--build-system=autotools` only: run `autoreconf -fi` to bootstrap
    MOAB's autotools build (if `configure` is missing).
-6. Build the three TPLs into separate per-TPL prefixes:
-   - `eigen3` (header-only): download tarball → copy headers
-   - `zoltan` (autotools): download tarball → configure → make → install
-   - `tempestremap` (autotools): shallow `git clone` of master → configure →
-     make → install
+6. Build each TPL that is not supplied into its own prefix (which TPLs depends
+   on the profile and options; see [Third-party libraries](#third-party-libraries-tpls)).
+   For example, `eigen3` (header-only) is a tarball whose headers are copied,
+   `zoltan` is configured and built with autotools, and `tempestremap` is a
+   shallow `git clone` of its `master` branch, then configured and built.
    Each TPL has its own per-phase log file, retry budget, and remediation
    logic.
-7. Configure MOAB (CMake by default, or the deprecated autotools build) with `--with-eigen3=... --with-zoltan=...
-   --with-tempestremap=...` (or the CMake equivalents) pointing at the
-   pre-built TPL prefixes.
+7. Configure MOAB (CMake by default, or the deprecated autotools build)
+   against the supplied and pre-built TPL prefixes.
 8. Build and install MOAB.
 9. Verify the install by checking for known headers and libraries.
 
@@ -215,7 +204,7 @@ HDF5_ROOT=/opt/hdf5 NETCDF_ROOT=/opt/netcdf PNETCDF_ROOT=/opt/pnetcdf ./install/
 
 ## Standalone distribution (no MOAB checkout required)
 
-The `install/` directory is **fully self-contained**. You can hand off just
+The `install/` directory is **fully self-contained**. You can give just
 this directory to a user — the script clones MOAB itself into the build dir
 on first run. Required on the user's side:
 
@@ -230,7 +219,7 @@ on first run. Required on the user's side:
   demand (`--download-<tpl>`, `--download-all`); building METIS/ParMETIS needs
   `cmake`.
 
-### Four ways to hand off
+### Four ways to distribute the installer
 
 #### 1. One-liner via `install-bootstrap*.sh` (recommended for end users)
 
@@ -338,7 +327,7 @@ local HTTP server.
 > `INSTALL_MOAB_DIR` and exec's `install-moab.sh` from there — no other
 > side effects.
 
-#### 2. Tarball (simplest manual handoff)
+#### 2. Tarball (simplest manual distribution)
 
 ```bash
 # On a machine with the MOAB checkout
@@ -408,7 +397,7 @@ On a user's machine that has nothing but the `install/` directory:
 
 The user never has to clone MOAB by hand or know the TPL versions.
 
-### Verifying the handoff works on a target machine
+### Verifying the installer on a target machine
 
 Before committing to a real build, the user can sanity-check with no env
 vars and no compiles:
@@ -502,9 +491,7 @@ The script supports two audiences via a profile knob:
 | `standalone` (default) | MOAB downstream user; or you want manual control over modules/env. | Trusts your loaded environment as-is. No CIME interaction, no E3SM checkout needed. |
 | `e3sm` (opt-in) | You want the same environment E3SM uses for the target machine, with or without a local E3SM checkout. | Sources modules + env vars for the resolved (machine, compiler) pair (see [E3SM env resolution](#e3sm-env-resolution)). `--e3sm-root=PATH`/`$E3SM_ROOT` is optional — the preferred `query_machine_env` tier self-bootstraps E3SM's config from GitHub when it's omitted; it's required only if that tier falls back to the bundled `e3sm_env.py`. Auto-fills `--with-blas=`/`--with-lapack=` from `$BLAS_ROOT`/`$LAPACK_ROOT` if E3SM exposes them. |
 
-> **Default flipped in 2026-05.** Earlier revisions defaulted to `--profile=e3sm`,
-> which surprised MOAB downstream users by requiring `--e3sm-root=`. E3SM users
-> now opt in explicitly with `--profile=e3sm`.
+E3SM users opt in explicitly with `--profile=e3sm`.
 
 ### `--profile=standalone` walk-through (default)
 
@@ -688,12 +675,12 @@ the rest of the verbose output.
 
 The script ships with a registry of currently-supported HPC environments.
 Each entry is **pure metadata**: a hostname/env-var match predicate, a default
-compiler family, an E3SM machine name (used by Push 2 for CIME lookup), a
+compiler family, an E3SM machine name (used by `--profile=e3sm` to look up the machine in E3SM's configuration), a
 module-load hint string, and a last-validated date. **No TPL paths are
 hardcoded** — the user is expected to load modules so that `HDF5_ROOT`,
 `NETCDF_C_PATH`, and `PNETCDF_PATH` are set in the environment before
-invoking the script. (Push 2 will automate this for `--profile=e3sm` by
-sourcing `config_machines.xml`.)
+invoking the script, or use `--profile=e3sm`, which loads them from
+`config_machines.xml`.
 
 ### Listing entries
 
@@ -867,11 +854,11 @@ on the target machine completes successfully.
 
 ### Why no paths
 
-`suggest_configuration.sh` (the deprecated predecessor) had hardcoded paths for
+The old `suggest_configuration.sh` (before it became a wrapper around this script) had hardcoded paths for
 six retired machines (vesta, mira, blogin, theta, cori, edison), all of which
 silently misdirected users for years. The lesson: machine path data ages
-faster than this script does. For Push 1, the only obligation is **detection
-and informational hinting**. Push 2 delegates the path-resolution problem to
+faster than this script does. The database therefore only **detects the
+machine and prints hints**; `--profile=e3sm` delegates path resolution to
 E3SM's `config_machines.xml`, which is maintained by the E3SM team and is
 already the source of truth for E3SM builds.
 
