@@ -57,8 +57,8 @@ In addition, Buildbot runs scheduled builds of `main` and `develop` on a wider s
 [![GitHub Actions CI Status](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml)
 [![CircleCI Status](https://circleci.com/bb/fathomteam/moab/tree/master.svg?style=shield)](https://circleci.com/bb/fathomteam/moab)
 [![Coverity Scan Build Status](https://scan.coverity.com/projects/6201/badge.svg)](https://scan.coverity.com/projects/moab)
-[![codcov](https://codecov.io/bb/fathomteam/moab/branch/master/graph/badge.svg)](https://codecov.io/bb/fathomteam/moab)
-[![Codacy grade](https://app.codacy.com/project/badge/Grade/a796f9d9f5f44d628de15ab95717b1d1)](https://www.codacy.com/bb/fathomteam/moab/dashboard?utm_source=vijaysm@bitbucket.org&amp;utm_medium=referral&amp;utm_content=fathomteam/moab&amp;utm_campaign=Badge_Grade)
+[![codecov](https://codecov.io/gh/sigma-toolkit/MOAB/graph/badge.svg?token=0UV2156Q4Y)](https://codecov.io/gh/sigma-toolkit/MOAB)
+[![Codacy Badge](https://app.codacy.com/project/badge/Grade/e9bfd1c9ed064dfbb5a64a7e6bfdccca)](https://app.codacy.com/gh/sigma-toolkit/MOAB/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 
 ### Dashboard submissions (CDash)
 
@@ -139,7 +139,7 @@ ctest -D Experimental
 
 Detailed API documentation and user/development guides are available for the following repository branches, updated daily.
 
-- [master](https://web.cels.anl.gov/projects/sigma/docs/moab/index.html)
+- [main](https://web.cels.anl.gov/projects/sigma/docs/moab/index.html)
 - [develop](https://web.cels.anl.gov/projects/sigma/docs/moab-develop/index.html)
 
 ### Building Documentation Locally
