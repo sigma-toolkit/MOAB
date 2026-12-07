@@ -51,6 +51,9 @@ Every push to `main` and every pull request is built and tested with [GitHub Act
 | `coverage` | CMake | C++ coverage of the core library, uploaded to Codecov (`cmake-pymoab` uploads the Python coverage) |
 | `autotools-bootstrap` | Autotools (deprecated) | The one remaining Autotools build: installs MOAB with `install-bootstrap.sh --autotools --download-all`, which builds every dependency from source and enables Eigen3 and TempestRemap |
 
+In addition, Buildbot runs scheduled builds of `main` and `develop` on a wider set of compilers and configurations. Results that are submitted to CDash can be browsed on the [MOAB CDash dashboard](https://my.cdash.org/index.php?project=MOAB).
+
+[![CDash Dashboard](https://img.shields.io/badge/CDash-dashboard-blue)](https://my.cdash.org/index.php?project=MOAB)
 [![GitHub Actions CI Status](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml)
 [![CircleCI Status](https://circleci.com/bb/fathomteam/moab/tree/master.svg?style=shield)](https://circleci.com/bb/fathomteam/moab)
 [![Coverity Scan Build Status](https://scan.coverity.com/projects/6201/badge.svg)](https://scan.coverity.com/projects/moab)
