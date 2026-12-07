@@ -19,15 +19,15 @@
 # MOAB_CXX, MOAB_CC, MOAB_F77, MOAB_FC - compilers used to compile MOAB
 # MOAB_CXXFLAGS, MOAB_CCFLAGS, MOAB_FFLAGS, MOAB_FCFLAGS - compiler flags used to compile MOAB; possibly need to use these in add_definitions or CMAKE_<LANG>_FLAGS_<MODE> 
 
-set(MOAB_VERSION @PACKAGE_VERSION@)
+set(MOAB_VERSION "@MOAB_VERSION@")
 
 set(MOAB_CC "@CMAKE_C_COMPILER@")
 set(MOAB_CXX "@CMAKE_CXX_COMPILER@")
 set(MOAB_FC "@CMAKE_Fortran_COMPILER@")
 set(MOAB_F77 "@CMAKE_Fortran_COMPILER@")
 # Compiler flags used by MOAB
-set(MOAB_CFLAGS "@CFLAGS@ @CPPFLAGS@")
-set(MOAB_CXXFLAGS "@CXXFLAGS@ @CPPFLAGS@")
+set(MOAB_CFLAGS "@CFLAGS@")
+set(MOAB_CXXFLAGS "@CXXFLAGS@")
 set(MOAB_FCFLAGS "@FFLAGS@")
 set(MOAB_FFLAGS "@FFLAGS@")
 
@@ -52,7 +52,8 @@ set(BLAS_LIBRARIES "@BLAS_LIBRARIES@")
 set(MOAB_USE_LAPACK @MOAB_HAVE_LAPACK@)
 set(LAPACK_LIBRARIES "@LAPACK_LIBRARIES@")
 set(MOAB_USE_EIGEN @MOAB_HAVE_EIGEN3@)
-set(EIGEN3_DIR "@EIGEN3_DIR@")
+set(EIGEN3_INCLUDE_DIR "@EIGEN3_INCLUDE_DIR@")
+set(EIGEN3_DIR "${EIGEN3_INCLUDE_DIR}")  # the name the autotools MOABConfig.cmake uses
 set(TEMPESTREMAP_DIR "@TEMPESTREMAP_DIR@")
 set(MOAB_USE_TEMPESTREMAP @MOAB_HAVE_TEMPESTREMAP@)
 set(MOAB_USE_SKBUILD @SKBUILD@)
@@ -68,13 +69,6 @@ include (${MOAB_CMAKE_DIR}/ResolveCompilerPaths.cmake)
 set(MOAB_PACKAGE_INCLUDES "@MOAB_TPL_INCLUDE_DIRS@")
 set(MOAB_DEFINITIONS "@MOAB_TPL_DEFINITIONS@")
 set(MOAB_PACKAGE_LIBS "@MOAB_TPL_LINK_LIBRARIES@")
-
-# Target information
-if(MOAB_USE_HDF5)
-  if(EXISTS "@HDF5_DIR@/share/cmake/hdf5/hdf5-config.cmake")
-    include(@HDF5_DIR@/share/cmake/hdf5/hdf5-config.cmake)
-  endif()
-endif()
 
 if(MOAB_USE_SKBUILD)
   # Find the Python interpreter and ensure it's available.
@@ -110,7 +104,7 @@ if(MOAB_USE_SKBUILD)
         "that modifies the shared libraries, which may cause problems.\n"
         "MOAB_EXTRA_LIBRARIES is not empty: ${MOAB_EXTRA_LIBRARIES}.\n"
         "To resolve this, please build MOAB from scratch. "
-        "For more information, visit: https://bitbucket.org/fathomteam/moab\n"
+        "For more information, visit: https://github.com/sigma-toolkit/moab\n"
       )
   endif()
 

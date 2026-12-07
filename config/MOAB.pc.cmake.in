@@ -12,7 +12,7 @@ Description: The Mesh-Oriented datABase, or MOAB, is a library
   metadata often accompanying the mesh (e.g. boundary 
   conditions, processor partitions, geometric topology). 
 URL: https://sigma.mcs.anl.gov/moab-library
-Repository: http://bitbucket.org/fathomteam/moab
+Repository: https://github.com/sigma-toolkit/moab
 Version: @MOAB_VERSION@
 Requires:
 Libs: -L${libdir} -lMOAB @MOAB_TPL_LINK_FLAGS@

@@ -37,6 +37,16 @@ set(__clean_library_list YES)
 function(clean_library_list _var)
 	# combine variable's current value with additional list items
 	set(_work ${${_var}} ${ARGN})
+	# A plain list (no build-type keywords): drop duplicates, keep the last
+	# instance, and leave the items unlabeled.  Labeling every item would export
+	# each library twice, under $<CONFIG:DEBUG> and $<NOT:$<CONFIG:DEBUG>>.
+	if(_work AND NOT "${_work}" MATCHES "(^|;)(optimized|debug|general);")
+		list(REVERSE _work)
+		list(REMOVE_DUPLICATES _work)
+		list(REVERSE _work)
+		set(${_var} ${_work} PARENT_SCOPE)
+		return()
+	endif()
 	if(_work)
 		# Turn each of optimized, debug, and general into flags
 		# prefixed on their respective library (combining list items)

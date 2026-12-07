@@ -82,7 +82,9 @@ macro(add_moab_tool target source_file variable)
   add_executable(${target} ${source_file})
   set_source_files_properties(${source_file} COMPILE_FLAGS "${MOAB_DEFINES}")
   target_link_libraries(${target} ${TOOLS_LINK_LIBS} ${ARGN})
+  # MOABConfig.h is configured in the top-level directory: export the flag there
   set( ${variable} 1 )
+  set( ${variable} 1 PARENT_SCOPE )
   if(PYMOAB_BINARY_RPATH)
     # Set the install RPATH
     set_target_properties(${target} PROPERTIES INSTALL_RPATH "${PYMOAB_BINARY_RPATH}")
@@ -248,10 +250,24 @@ if ( MOAB_BUILD_MBPART )
   include_directories( ${ZOLTAN_INCLUDES} ${PARMETIS_INCLUDES} ${METIS_INCLUDES} )
 endif ( MOAB_BUILD_MBPART )
 
-# MBCoupler
+# MBCoupler, and mcnpmit which uses it (both need MPI, as in autotools)
 if ( MOAB_HAVE_MPI AND MPI_FOUND AND MOAB_BUILD_MBCOUPLER )
   add_subdirectory( mbcoupler )
+  set( MOAB_HAVE_MBCOUPLER 1 PARENT_SCOPE )
+  add_subdirectory( mcnpmit )
+  set( MOAB_HAVE_MCNPMIT 1 PARENT_SCOPE )
+  SET(MOAB_DOCS ${MOAB_DOCS} docs/mcnpmit.md)
 endif ( )
+
+# parread: parallel read benchmark, built but not installed
+if ( MOAB_HAVE_MPI AND MPI_FOUND )
+  add_executable( parread parread.cpp )
+  set_source_files_properties( parread.cpp COMPILE_FLAGS "${MOAB_DEFINES}" )
+  target_link_libraries( parread ${TOOLS_LINK_LIBS} )
+endif ( )
+
+# cgm2moab, quads_to_tris
+add_subdirectory( geometry )
 
 # hexmodops
 if( MOAB_BUILD_HEXMODOPS )
