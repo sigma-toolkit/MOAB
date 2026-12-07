@@ -29,8 +29,8 @@ boot_die() { printf '[%s] ERROR: %s\n' "$BOOT_LABEL" "$*" >&2; exit 1; }
 
 bootstrap_run() {
     # Defaults (env vars seed the value; CLI flags override below)
-    local BRANCH="${INSTALL_MOAB_BRANCH:-master}"
-    local REPO_RAW_URL="${INSTALL_MOAB_REPO_RAW_URL:-https://bitbucket.org/fathomteam/moab/raw}"
+    local BRANCH="${INSTALL_MOAB_BRANCH:-main}"
+    local REPO_RAW_URL="${INSTALL_MOAB_REPO_RAW_URL:-https://raw.githubusercontent.com/sigma-toolkit/MOAB}"
     local INSTALL_DIR="${INSTALL_MOAB_DIR:-$PWD/install}"
     local REFRESH="${INSTALL_MOAB_REFRESH:-no}"
 
@@ -57,7 +57,7 @@ bootstrap_run() {
     # Print resolved config up-front so the user can spot "wrong branch" /
     # "wrong repo" mistakes before the fetch fails. Particularly useful when
     # the curl|bash pattern silently drops env vars (set before 'curl', not
-    # 'bash') -- you'll see BRANCH=master here when you expected something
+    # 'bash') -- you'll see BRANCH=main here when you expected something
     # else, making it obvious to add --bootstrap-branch=NAME.
     boot_log "Bootstrap config:"
     boot_log "  branch     : $BRANCH"
@@ -67,7 +67,7 @@ bootstrap_run() {
     boot_log ""
 
     # Pick a downloader. Prefer curl (more common on HPC); fall back to wget.
-    # Each fetch appends a cache-bust query string (?cb=<unix_ts>) so bitbucket's
+    # Each fetch appends a cache-bust query string (?cb=<unix_ts>) so the
     # raw-URL CDN can't return a stale snapshot from a previous push. Without
     # this, a fresh push followed by a curl|bash one-liner can hit a cached
     # bootstrap that fetches files which no longer exist on the branch (404).
@@ -122,6 +122,12 @@ bootstrap_run() {
         boot_log "Fetching install scripts from $URL_BASE"
         boot_log "  -> $INSTALL_DIR"
         mkdir -p "$INSTALL_DIR/scripts"
+        # Prefer the explicit branch ref, which stays unambiguous for names
+        # containing slashes; tags, commits and full refs are used as given.
+        if fetch "$INSTALL_DIR/.ref-probe" "$REPO_RAW_URL/refs/heads/$BRANCH/install/install-moab.sh" 2>/dev/null; then
+            URL_BASE="$REPO_RAW_URL/refs/heads/$BRANCH/install"
+        fi
+        rm -f "$INSTALL_DIR/.ref-probe"
         local f
         for f in "${BOOT_FILES[@]}"; do
             boot_log "  $f"
