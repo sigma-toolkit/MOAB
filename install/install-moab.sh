@@ -279,10 +279,10 @@ _set_tpl_request() {
 #-----------------------------------------------------------------------------
 # Per-machine entries are pure metadata (no hardcoded TPL paths) so the script
 # stays maintainable across path migrations and avoids leaking site-specific
-# layouts. Push 2 will use the metadata to drive E3SM CIME-based environment
-# resolution (--profile=e3sm); for now (Push 1), the metadata is informational
-# only -- the script reports the detected machine in the orchestration banner
-# and prints a module-load hint, but does not auto-load anything.
+# layouts. Under --profile=e3sm the machine name and compiler drive E3SM's
+# CIME-based environment resolution; under --profile=standalone the metadata
+# is informational only -- the script reports the detected machine in the
+# orchestration banner and prints a module-load hint, but loads nothing.
 #
 # Adding a new machine: define machine_<name>_match() and machine_<name>_meta(),
 # then append <name> to MACHINE_REGISTRY. Mark new entries with
@@ -690,7 +690,7 @@ Common options:
                         is equivalent to --machine=NAME --compiler=COMPILER.
   --compiler=NAME       Compiler family on the chosen machine (gnu, intel, cray,
                         nvidia, aocc, ...). Defaults to the machine entry's
-                        default_compiler. Informational in Push 1.
+                        default_compiler. Used by --profile=e3sm; informational otherwise.
   --list-machines       Print the registered machine entries with last-validated
                         dates, mark the auto-detected one, and exit.
   --self-check          Validate machine DB integrity (function presence,
@@ -1036,8 +1036,8 @@ fi
 #   <unset>              -> same as auto
 # After resolution, the chosen machine's meta() is invoked, populating
 # MACHINE_META_* globals. --compiler=NAME, if not passed, defaults to
-# MACHINE_META_DEFAULT_COMPILER. The compiler family is informational in
-# Push 1; Push 2 will use it to drive E3SM CIME env resolution.
+# MACHINE_META_DEFAULT_COMPILER. The compiler family drives E3SM CIME env
+# resolution under --profile=e3sm and is informational otherwise.
 apply_machine_defaults() {
     local requested="${MACHINE_NAME:-auto}"
     local resolved=""
