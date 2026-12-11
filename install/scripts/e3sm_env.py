@@ -7,21 +7,22 @@ Used by install-moab.sh under --profile=e3sm to load the same modules and
 environment variables that an E3SM build on the target machine would use,
 without duplicating that knowledge inside install-moab.sh.
 
-Default (and recommended) resolution is a direct parse of config_machines.xml
--- all the modules/env-vars E3SM defines live in that one file, so only the
-XML is needed (--xml=FILE, or --e3sm-root=CHECKOUT). It has no dependency on a
-CIME copy, so it cannot drift out of sync with the XML the way
-query_machine_env (which bundles its own CIME) can. Block matching follows
-CIME's attribute rules: regex compiler/mpilib ("gnu.*", "!gnu", ".*gpu") and
-blocks keyed on other settings (DEBUG, BUILD_THREADED, ...) don't apply.
+install-moab.sh prefers the lazily-fetched vijaysm/e3sm-machine-env
+query_machine_env tool (calls CIME's actual EnvMachSpecific resolver) and
+only falls back to this script when that tool is unavailable (old Python,
+no git/network, or --skip-query-machine-env). Keep this file's behavior
+stable since it's the offline-safe fallback.
 
 Output goes to stdout. Diagnostics go to stderr. Exit codes:
     0  success
-    2  argument / lookup failure (machine not in XML, XML missing, ...)
+    2  argument / lookup failure (machine not in XML, --e3sm-root missing, ...)
     3  XML parse / unexpected error
 
-Optional: --cime uses CIME's Machines class (needs --e3sm-root with cime/),
-falling back to the XML parse if it fails.
+Two-tier strategy:
+    Tier 1: prefer CIME's Machines class for XML traversal (handles schema
+            evolution and exposes machine_node / get_children() helpers).
+    Tier 2: fall back to xml.etree.ElementTree if CIME isn't importable
+            (refactor in a future E3SM, or no cime/ dir).
 
 Variable substitution: we deliberately do NOT use CIME's get_resolved_value()
 because it eagerly resolves $ENV{}/$SHELL{} against the LOCAL env (the host
@@ -92,33 +93,16 @@ def translate_value(raw):
     return (out, True)
 
 
-def _attr_match(pattern, value):
-    """CIME EnvMachSpecific-style attribute match: regex re.match(pattern + "$",
-    value); a leading "!" negates. (E3SM's XML uses e.g. compiler="gnu.*",
-    "!gnu", ".*gpu".)"""
-    neg = pattern.startswith("!")
-    pat = pattern[1:] if neg else pattern
-    try:
-        hit = re.match(pat + "$", value) is not None
-    except re.error:
-        hit = pat == value
-    return hit != neg
-
-
-# Attributes whose value we know and can evaluate. Any other attribute on a
-# block (DEBUG, BUILD_THREADED, unit_testing, queue, ...) describes a case
-# setting we don't have; those blocks only apply at CIME's defaults, i.e.
-# never for MOAB's plain build, except an explicit "FALSE".
 def block_matches(attrs, compiler, mpilib):
-    for k, v in (attrs or {}).items():
-        if k == "compiler":
-            if not _attr_match(v, compiler):
-                return False
-        elif k == "mpilib":
-            if not _attr_match(v, mpilib):
-                return False
-        elif v.strip().upper() != "FALSE":
-            return False
+    """A compiler/mpilib-attributed block applies if its attrs match the request.
+    Blocks with BUILD_THREADED are skipped (we don't build MOAB threaded here)."""
+    if "BUILD_THREADED" in attrs:
+        return False
+    if "compiler" in attrs and attrs["compiler"] != compiler:
+        return False
+    if "mpilib" in attrs and attrs["mpilib"] != mpilib:
+        return False
+    # debug_compiler, build_threaded etc. handled implicitly by the attr filter
     return True
 
 
@@ -231,12 +215,11 @@ def emit_via_cime(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
 # ---------- Tier 2: direct XML fallback -------------------------------------------
 
 
-def emit_via_xml(xml_path, machine, compiler, mpilib, shell_lang="sh"):
-    """Pure-stdlib default: walk config_machines.xml with ElementTree. Needs only
-    the XML file -- no CIME import, so it can't drift out of sync with a
-    CIME copy (the failure mode of Tier 1 / query_machine_env)."""
+def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
+    """Pure-stdlib fallback: walk config_machines.xml with ElementTree."""
     import xml.etree.ElementTree as ET
 
+    xml_path = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
     tree = ET.parse(xml_path)
     root = tree.getroot()
     mach_node = root.find(f"./machine[@MACH='{machine}']")
@@ -249,13 +232,13 @@ def emit_via_xml(xml_path, machine, compiler, mpilib, shell_lang="sh"):
         mpilib = mpilibs.split(",")[0].strip() if mpilibs else ""
 
     compilers = [c.strip() for c in (mach_node.findtext("COMPILERS") or "").split(",") if c.strip()]
-    if compiler not in compilers:  # exact: COMPILERS lists concrete names
+    if compiler not in compilers:
         sys.stderr.write(
             f"# WARN: compiler '{compiler}' not in {machine}'s COMPILERS={compilers}; proceeding\n"
         )
 
     print(f"# === e3sm_env.py output: machine={machine} compiler={compiler} mpilib={mpilib} ===")
-    print(f"# (via direct XML parse of {xml_path})")
+    print(f"# (via direct XML fallback; CIME API was not available)")
     print()
 
     ms_node = mach_node.find("module_system")
@@ -332,11 +315,8 @@ def emit_via_xml(xml_path, machine, compiler, mpilib, shell_lang="sh"):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--xml", type=Path,
-                    help="Path to a config_machines.xml (preferred; no E3SM checkout needed)")
-    ap.add_argument("--e3sm-root", type=Path,
-                    help="Path to E3SM checkout; its cime_config/machines/config_machines.xml "
-                         "is used when --xml is not given")
+    ap.add_argument("--e3sm-root", required=True, type=Path,
+                    help="Path to E3SM checkout (must contain cime_config/machines/config_machines.xml)")
     ap.add_argument("--machine", required=True,
                     help="Machine name as it appears in config_machines.xml (e.g. bebop, pm-cpu)")
     ap.add_argument("--compiler", required=True,
@@ -345,48 +325,38 @@ def main():
                     help="MPI library (auto-detected from MPILIBS if omitted)")
     ap.add_argument("--shell-lang", default="sh", choices=["sh", "csh", "python"],
                     help="Shell flavour for module init script (default: sh)")
-    ap.add_argument("--cime", action="store_true",
-                    help="Opt in to the CIME-API tier (needs --e3sm-root with a cime/ dir); "
-                         "falls back to the XML parse on failure. Default is XML-only.")
-    ap.add_argument("--no-cime", action="store_true", help=argparse.SUPPRESS)  # legacy no-op
+    ap.add_argument("--no-cime", action="store_true",
+                    help="Skip the CIME API tier; use direct XML parse only (for testing the fallback)")
     args = ap.parse_args()
 
-    if args.xml:
-        cm_xml = args.xml.resolve()
-    elif args.e3sm_root:
-        cm_xml = args.e3sm_root.resolve() / "cime_config" / "machines" / "config_machines.xml"
-    else:
-        sys.stderr.write("ERROR: pass --xml=FILE or --e3sm-root=PATH\n")
-        return 2
+    e3sm_root = args.e3sm_root.resolve()
+    cm_xml = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
     if not cm_xml.is_file():
-        sys.stderr.write(f"ERROR: {cm_xml} does not exist\n")
+        sys.stderr.write(f"ERROR: not an E3SM checkout: {cm_xml} does not exist\n")
         return 2
 
-    if args.cime and not args.no_cime:
-        if not args.e3sm_root:
-            sys.stderr.write("# --cime needs --e3sm-root; using direct XML parse\n")
-        else:
-            try:
-                emit_via_cime(args.e3sm_root.resolve(), args.machine, args.compiler,
-                              args.mpilib, shell_lang=args.shell_lang)
-                return 0
-            except SystemExit:
-                raise
-            except ImportError as e:
-                sys.stderr.write(f"# Tier 1 (CIME API) unavailable ({e}); using direct XML parse\n")
-            except Exception as e:
-                sys.stderr.write(
-                    f"# Tier 1 (CIME API) failed ({type(e).__name__}: {e}); using direct XML parse\n"
-                )
+    if not args.no_cime:
+        try:
+            emit_via_cime(e3sm_root, args.machine, args.compiler, args.mpilib,
+                          shell_lang=args.shell_lang)
+            return 0
+        except SystemExit:
+            raise
+        except ImportError as e:
+            sys.stderr.write(f"# Tier 1 (CIME API) unavailable ({e}); falling back to direct XML parse\n")
+        except Exception as e:
+            sys.stderr.write(
+                f"# Tier 1 (CIME API) failed ({type(e).__name__}: {e}); falling back to direct XML parse\n"
+            )
 
     try:
-        emit_via_xml(cm_xml, args.machine, args.compiler, args.mpilib,
+        emit_via_xml(e3sm_root, args.machine, args.compiler, args.mpilib,
                      shell_lang=args.shell_lang)
         return 0
     except SystemExit:
         raise
     except Exception as e:
-        sys.stderr.write(f"ERROR [e3sm_env, XML parse]: {type(e).__name__}: {e}\n")
+        sys.stderr.write(f"ERROR [e3sm_env, XML fallback]: {type(e).__name__}: {e}\n")
         return 3
 
 
