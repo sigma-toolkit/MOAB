@@ -147,9 +147,18 @@ bootstrap_run() {
         boot_log "Bootstrap complete."
     fi
 
+    # Drop an injected default the user already passed verbatim (avoids
+    # e.g. "--profile=e3sm --profile=e3sm" in the exec line).
     local -a extra_forward=()
+    local ea ua dup
     if declare -p BOOT_EXTRA_FORWARD_ARGS >/dev/null 2>&1; then
-        extra_forward=( "${BOOT_EXTRA_FORWARD_ARGS[@]}" )
+        for ea in "${BOOT_EXTRA_FORWARD_ARGS[@]}"; do
+            dup=no
+            for ua in ${FORWARDED_ARGS[@]+"${FORWARDED_ARGS[@]}"}; do
+                [[ "$ua" == "$ea" ]] && { dup=yes; break; }
+            done
+            [[ "$dup" == "no" ]] && extra_forward+=( "$ea" )
+        done
     fi
     local -a exec_args=()
     exec_args+=( ${extra_forward[@]+"${extra_forward[@]}"} )

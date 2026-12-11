@@ -125,6 +125,13 @@ else
         || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_path for '$_boot_branch' from $_boot_repo" >&2; exit 1; }
     # shellcheck disable=SC1090
     source "$_common_tmp"
+    # Sourced content is in memory now; remove the temp file here because
+    # bootstrap_run exec's install-moab.sh and an EXIT trap would never fire.
+    rm -f "$_common_tmp"; trap - EXIT
+    # Make bootstrap_run fetch from the same repo/branch this stub used, so a
+    # stale bootstrap-common.sh default can't send it somewhere else.
+    INSTALL_MOAB_BRANCH="$_boot_branch"
+    INSTALL_MOAB_REPO_RAW_URL="$_boot_repo"
     unset _boot_branch _boot_repo _a _common_path _common_tmp
     unset -f _get
 fi
