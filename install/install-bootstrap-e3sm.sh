@@ -8,12 +8,11 @@
 # CONTRIBUTING-MACHINES.md, and defaults to --profile=e3sm (a plain
 # --profile=standalone later in argv still wins).
 #
-# --e3sm-root=PATH/$E3SM_ROOT is optional -- install-moab.sh's preferred
-# query_machine_env tier self-bootstraps E3SM's config from GitHub when it's
-# omitted (requires git, python3 >= 3.9, network). It's required only if
-# that tier is unavailable and install-moab.sh falls back to the bundled
-# e3sm_env.py, which has no fetch capability. See INSTALL-MOAB.md's
-# "E3SM env resolution" section.
+# --e3sm-root=PATH/$E3SM_ROOT is optional -- install-moab.sh only needs E3SM's
+# config_machines.xml: from --e3sm-xml=PATH|URL, else $E3SM_ROOT's copy, else
+# fetched from GitHub (--e3sm-ref=REF, default master) and cached. It is parsed
+# directly by the bundled e3sm_env.py (python3, stdlib only). See
+# INSTALL-MOAB.md's "E3SM env resolution" section.
 #
 # General MOAB users without an E3SM checkout: use install-bootstrap.sh
 # instead, which skips these E3SM-only extras.
