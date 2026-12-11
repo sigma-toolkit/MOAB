@@ -473,7 +473,7 @@ _cime_xml_path() {
     elif [[ -n "${E3SM_ROOT:-}" && -f "${E3SM_ROOT}/cime_config/machines/config_machines.xml" ]]; then
         printf '%s' "${E3SM_ROOT}/cime_config/machines/config_machines.xml"
     elif [[ -f "$(_cime_xml_cache_path)" ]]; then
-        "$(_cime_xml_cache_path)"
+        printf '%s' "$(_cime_xml_cache_path)"
     else
         printf '%s' "${E3SM_ROOT:-}/cime_config/machines/config_machines.xml"
     fi
