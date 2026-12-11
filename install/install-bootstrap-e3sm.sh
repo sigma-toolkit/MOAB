@@ -34,12 +34,11 @@
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
 # survive the pipe naturally) OR env vars. Flags take precedence over env.
 #
-#     --bootstrap-branch=NAME     Branch / tag to fetch       (default: main)
 #     --bootstrap-repo=URL        Raw-URL base for the repo   (default: GitHub sigma-toolkit/MOAB)
+#                                 Scripts are always fetched from its 'main' branch.
 #     --bootstrap-dir=PATH        Where to download install/  (default: $PWD/install)
 #     --bootstrap-refresh         Force re-download even if cache present
 #
-#     INSTALL_MOAB_BRANCH         (same; env-var fallback)
 #     INSTALL_MOAB_REPO_RAW_URL   (same)
 #     INSTALL_MOAB_DIR            (same)
 #     INSTALL_MOAB_REFRESH=yes    (same)
@@ -75,11 +74,9 @@ if [[ -f "$_common_local" ]]; then
     # shellcheck disable=SC1091
     source "$_common_local"
 else
-    _boot_branch="${INSTALL_MOAB_BRANCH:-main}"
     _boot_repo="${INSTALL_MOAB_REPO_RAW_URL:-https://raw.githubusercontent.com/sigma-toolkit/MOAB}"
     for _a in "$@"; do
         case "$_a" in
-            --bootstrap-branch=*) _boot_branch="${_a#*=}" ;;
             --bootstrap-repo=*)   _boot_repo="${_a#*=}" ;;
         esac
     done
@@ -93,22 +90,21 @@ else
         echo "[$BOOT_LABEL] ERROR: neither 'curl' nor 'wget' is on PATH; install one and retry" >&2
         exit 1
     fi
-    # Try the name as a branch first (refs/heads/ stays unambiguous for names
-    # containing slashes), then as given: a tag, commit or full ref.
+    # Install scripts always come from main; fetch through refs/heads/ first,
+    # then the bare name, matching bootstrap_run's own probe.
     _common_path="install/scripts/bootstrap-common.sh"
-    _get "$_boot_repo/refs/heads/$_boot_branch/$_common_path" \
-        || _get "$_boot_repo/$_boot_branch/$_common_path" \
-        || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_path for '$_boot_branch' from $_boot_repo" >&2; exit 1; }
+    _get "$_boot_repo/refs/heads/main/$_common_path" \
+        || _get "$_boot_repo/main/$_common_path" \
+        || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_path from main of $_boot_repo" >&2; exit 1; }
     # shellcheck disable=SC1090
     source "$_common_tmp"
     # Sourced content is in memory now; remove the temp file here because
     # bootstrap_run exec's install-moab.sh and an EXIT trap would never fire.
     rm -f "$_common_tmp"; trap - EXIT
-    # Make bootstrap_run fetch from the same repo/branch this stub used, so a
-    # stale bootstrap-common.sh default can't send it somewhere else.
-    INSTALL_MOAB_BRANCH="$_boot_branch"
+    # Make bootstrap_run fetch from the same repo this stub used, so a stale
+    # bootstrap-common.sh default can't send it somewhere else.
     INSTALL_MOAB_REPO_RAW_URL="$_boot_repo"
-    unset _boot_branch _boot_repo _a _common_path _common_tmp
+    unset _boot_repo _a _common_path _common_tmp
     unset -f _get
 fi
 unset _common_local

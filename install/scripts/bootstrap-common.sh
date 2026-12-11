@@ -29,7 +29,8 @@ boot_die() { printf '[%s] ERROR: %s\n' "$BOOT_LABEL" "$*" >&2; exit 1; }
 
 bootstrap_run() {
     # Defaults (env vars seed the value; CLI flags override below)
-    local BRANCH="${INSTALL_MOAB_BRANCH:-main}"
+    # Install scripts always come from main; only the repo is overridable.
+    local BRANCH="main"
     local REPO_RAW_URL="${INSTALL_MOAB_REPO_RAW_URL:-https://raw.githubusercontent.com/sigma-toolkit/MOAB}"
     local INSTALL_DIR="${INSTALL_MOAB_DIR:-$PWD/install}"
     local REFRESH="${INSTALL_MOAB_REFRESH:-no}"
@@ -38,7 +39,8 @@ bootstrap_run() {
     local -a FORWARDED_ARGS=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            --bootstrap-branch=*)   BRANCH="${1#*=}" ;;
+            --bootstrap-branch=*)
+                boot_die "--bootstrap-branch was removed: the install scripts are always fetched from 'main'" ;;
             --bootstrap-repo=*)     REPO_RAW_URL="${1#*=}" ;;
             --bootstrap-dir=*)      INSTALL_DIR="${1#*=}" ;;
             --bootstrap-refresh)    REFRESH=yes ;;
@@ -54,11 +56,9 @@ bootstrap_run() {
 
     local URL_BASE="$REPO_RAW_URL/$BRANCH/install"
 
-    # Print resolved config up-front so the user can spot "wrong branch" /
-    # "wrong repo" mistakes before the fetch fails. Particularly useful when
-    # the curl|bash pattern silently drops env vars (set before 'curl', not
-    # 'bash') -- you'll see BRANCH=main here when you expected something
-    # else, making it obvious to add --bootstrap-branch=NAME.
+    # Print resolved config up-front so the user can spot a "wrong repo"
+    # mistake before the fetch fails. Particularly useful when the curl|bash
+    # pattern silently drops env vars (set before 'curl', not 'bash').
     boot_log "Bootstrap config:"
     boot_log "  branch     : $BRANCH"
     boot_log "  repo (raw) : $REPO_RAW_URL"
