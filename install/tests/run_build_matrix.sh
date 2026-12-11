@@ -99,13 +99,13 @@ export OMPI_MCA_rmaps_base_oversubscribe=1 PRTE_MCA_rmaps_default_mapping_policy
 
 prepare_src() {
     [[ -n "$SRC_DIR" ]] && return 0
-    # MOAB itself is built from $MATRIX_MOAB_BRANCH (default master -- what
+    # MOAB itself is built from $MATRIX_MOAB_BRANCH (default main -- what
     # install-moab.sh clones for users), prepared once and shared by configs.
     SRC_DIR="$WORKDIR/moab-src"
     if [[ ! -x "$SRC_DIR/configure" ]]; then
-        log "preparing MOAB ${MATRIX_MOAB_BRANCH:-master} source at $SRC_DIR (autoreconf once, shared by all configs)"
+        log "preparing MOAB ${MATRIX_MOAB_BRANCH:-main} source at $SRC_DIR (autoreconf once, shared by all configs)"
         rm -rf "$SRC_DIR"
-        git clone -q --depth 1 -b "${MATRIX_MOAB_BRANCH:-master}" "${MATRIX_MOAB_REPO:-https://bitbucket.org/fathomteam/moab.git}" "$SRC_DIR" \
+        git clone -q --depth 1 -b "${MATRIX_MOAB_BRANCH:-main}" "${MATRIX_MOAB_REPO:-https://github.com/sigma-toolkit/MOAB.git}" "$SRC_DIR" \
             || { log "git clone of MOAB failed"; exit 2; }
         (cd "$SRC_DIR" && autoreconf -fi >"$WORKDIR/autoreconf.log" 2>&1) || { log "autoreconf failed (see $WORKDIR/autoreconf.log)"; exit 2; }
     fi
@@ -337,7 +337,7 @@ run_config() {
                 [[ -x "$c4" ]] || { detail="CMake 4 not found (pip install --target=$WORKDIR/cmake4 'cmake>=4')"; break; }
                 envs+=( "PATH=$(dirname "$c4"):$PATH" ) ;;
             @CLONE@)
-                src_args=( "--build-dir=$cdir/build" "--moab-branch=master" ) ;;
+                src_args=( "--build-dir=$cdir/build" "--moab-branch=main" ) ;;
             @RESUME:*@)
                 ;;
             *) extra+=( "$w" ) ;;

@@ -65,7 +65,7 @@ A single invocation performs, in order:
    PATH, or environment (in that priority).
 3. Compile-and-link a tiny MPI program with each compiler to validate the
    wrapper (skippable).
-4. Clone or update the MOAB source tree from `master` (or a chosen branch).
+4. Clone or update the MOAB source tree from `main` (or a chosen branch).
 5. With `--build-system=autotools` only: run `autoreconf -fi` to bootstrap
    MOAB's autotools build (if `configure` is missing).
 6. Build the three TPLs into separate per-TPL prefixes:
@@ -357,11 +357,11 @@ About 100 KB compressed; trivial to email or drop into a shared filesystem.
 ```bash
 # User runs, no full MOAB clone needed
 git clone --depth 1 --filter=blob:none --no-checkout \
-    https://bitbucket.org/fathomteam/moab.git moab-installer
+    https://github.com/sigma-toolkit/MOAB.git moab-installer
 cd moab-installer
 git sparse-checkout init --cone
 git sparse-checkout set install
-git checkout master
+git checkout main
 ./install/install-moab.sh --machine=auto [...]
 ```
 
@@ -392,8 +392,8 @@ Substitute the canonical raw-file URL for your fork / branch as needed.
 
 On a user's machine that has nothing but the `install/` directory:
 
-1. **Clones MOAB**: `git clone --branch master --single-branch
-   https://bitbucket.org/fathomteam/moab.git $BUILD_DIR/moab-src`
+1. **Clones MOAB**: `git clone --branch main --single-branch
+   https://github.com/sigma-toolkit/MOAB.git $BUILD_DIR/moab-src`
    (override the URL with `--moab-repo=URL` or branch with `--moab-branch=NAME`).
 2. **Bootstraps autotools** (only with `--build-system=autotools`): runs
    `autoreconf -fi` if `configure` is missing.
@@ -457,11 +457,11 @@ module load PrgEnv-gnu cray-hdf5-parallel cray-netcdf-hdf5parallel cray-parallel
     --prefix=/lustre/orion/$USER/install/MOAB
 ```
 
-### Re-running to update MOAB to latest master
+### Re-running to update MOAB to latest main
 
 ```bash
 # Same command as before — script does the right thing:
-#   * git fetch + reset --hard origin/master
+#   * shallow fetch of main + detached checkout
 #   * skip TPLs (already installed)
 #   * reconfigure MOAB if HEAD changed (fingerprint differs)
 #   * incremental make + make install
@@ -942,8 +942,8 @@ $HOME/install/MOAB/                              PREFIX_PATH
 
 | Flag | Default | Description |
 |---|---|---|
-| `--moab-repo=URL` | `https://bitbucket.org/fathomteam/moab.git` | Git remote for MOAB |
-| `--moab-branch=NAME` | `master` | Branch to track |
+| `--moab-repo=URL` | `https://github.com/sigma-toolkit/MOAB.git` | Git remote for MOAB |
+| `--moab-branch=NAME` | `main` | Branch to track |
 | `--no-source-update` | off | Skip `git fetch + reset --hard` on the script-managed clone (use whatever is on disk) |
 
 ### Build system & flags
@@ -1159,10 +1159,11 @@ the same way, but you'll have an explicit warning.
 If `--src-dir` is **not** set, the script owns the MOAB checkout at
 `$BUILD_DIR/moab-src`:
 
-- **First run**: `git clone --branch master --single-branch
-  https://bitbucket.org/fathomteam/moab.git $BUILD_DIR/moab-src`
-- **Subsequent runs**: `git fetch origin master && git checkout master &&
-  git reset --hard origin/master` (forced fast-forward to upstream)
+- **First run**: `git clone --depth 1 --branch main --single-branch
+  https://github.com/sigma-toolkit/MOAB.git $BUILD_DIR/moab-src`
+- **Subsequent runs**: re-point `origin` at `--moab-repo` (so pre-GitHub
+  Bitbucket clones migrate automatically), `git fetch --depth 1 origin main`,
+  then `git checkout --detach FETCH_HEAD` (forced fast-forward to upstream)
 - After clone/update, if `configure` is missing, runs `autoreconf -fi`
   to generate it.
 
@@ -1439,7 +1440,7 @@ $ ./install-moab.sh --dry-run --hdf5-root=/opt/hdf5 --netcdf-root=/opt/netcdf --
 
 ========== MOAB orchestration ==========
 
-[install-moab] MOAB source dir : /home/me/moab-build/moab-src (script-managed: https://bitbucket.org/fathomteam/moab.git @ master)
+[install-moab] MOAB source dir : /home/me/moab-build/moab-src (script-managed: https://github.com/sigma-toolkit/MOAB.git @ main)
 [install-moab] Build dir       : /home/me/moab-build
 [install-moab] MOAB install    : /home/me/install/MOAB
 [install-moab] TPL install     : /home/me/install/MOAB/tpls
@@ -1552,10 +1553,10 @@ or to stdout/stderr (CMake). On configure failure, the last 60 lines of
     --prefix=$HOME/install/MOAB --jobs=16
 ```
 
-### Update MOAB to latest master
+### Update MOAB to latest main
 
 Same command. The script:
-1. `git fetch + reset --hard origin/master`
+1. Shallow fetch of `main` + detached checkout
 2. Skips TPLs (markers exist)
 3. Reconfigures MOAB (HEAD changed → fingerprint differs)
 4. `make` rebuilds only changed files
@@ -1568,7 +1569,7 @@ Same command. The script:
 ./install-moab.sh --moab-branch=release-v5.6.0 ...
 
 # Option 2: check out manually and use --src-dir
-git clone https://bitbucket.org/fathomteam/moab.git /scratch/me/moab-src
+git clone https://github.com/sigma-toolkit/MOAB.git /scratch/me/moab-src
 cd /scratch/me/moab-src && git checkout 91b54bd8e
 ./install-moab.sh --src-dir=/scratch/me/moab-src ...
 ```
