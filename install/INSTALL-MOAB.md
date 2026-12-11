@@ -450,7 +450,7 @@ module load PrgEnv-gnu cray-hdf5-parallel cray-netcdf-hdf5parallel cray-parallel
 
 ```bash
 # Same command as before — script does the right thing:
-#   * git fetch + reset --hard origin/main
+#   * shallow fetch of main + detached checkout
 #   * skip TPLs (already installed)
 #   * reconfigure MOAB if HEAD changed (fingerprint differs)
 #   * incremental make + make install
@@ -1146,10 +1146,11 @@ the same way, but you'll have an explicit warning.
 If `--src-dir` is **not** set, the script owns the MOAB checkout at
 `$BUILD_DIR/moab-src`:
 
-- **First run**: `git clone --branch main --single-branch
+- **First run**: `git clone --depth 1 --branch main --single-branch
   https://github.com/sigma-toolkit/MOAB.git $BUILD_DIR/moab-src`
-- **Subsequent runs**: `git fetch origin main && git checkout main &&
-  git reset --hard origin/main` (forced fast-forward to upstream)
+- **Subsequent runs**: re-point `origin` at `--moab-repo` (so pre-GitHub
+  Bitbucket clones migrate automatically), `git fetch --depth 1 origin main`,
+  then `git checkout --detach FETCH_HEAD` (forced fast-forward to upstream)
 - After clone/update, if `configure` is missing, runs `autoreconf -fi`
   to generate it.
 
@@ -1542,7 +1543,7 @@ or to stdout/stderr (CMake). On configure failure, the last 60 lines of
 ### Update MOAB to latest main
 
 Same command. The script:
-1. `git fetch + reset --hard origin/main`
+1. Shallow fetch of `main` + detached checkout
 2. Skips TPLs (markers exist)
 3. Reconfigures MOAB (HEAD changed → fingerprint differs)
 4. `make` rebuilds only changed files

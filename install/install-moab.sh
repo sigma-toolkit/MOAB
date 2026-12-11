@@ -2809,7 +2809,8 @@ validate_all_mpi_wrappers() {
 #
 # Default behavior (script-managed source):
 #   * If $MOAB_SRC_DIR/.git is absent -> shallow clone $MOAB_REPO_URL@$MOAB_BRANCH
-#   * If present -> git fetch + git reset --hard origin/$MOAB_BRANCH (forced FF)
+#   * If present -> re-point origin at $MOAB_REPO_URL, shallow-fetch
+#     $MOAB_BRANCH, and detach onto it (forced FF)
 #   * For autotools, run autoreconf -fi if $MOAB_SRC_DIR/configure is missing
 #
 # User-managed source (--src-dir explicitly set):
@@ -2830,7 +2831,18 @@ prepare_moab_source() {
     else
         command -v git >/dev/null 2>&1 || die "git is required for source management (or pass --src-dir to use an existing checkout)" 2
         if [[ -d "$MOAB_SRC_DIR/.git" ]]; then
-            log "Updating MOAB clone to latest origin/$MOAB_BRANCH (shallow fetch --depth 1)"
+            log "Updating MOAB clone to latest $MOAB_REPO_URL @ $MOAB_BRANCH (shallow fetch --depth 1)"
+            # Re-point origin at the requested repo: clones made before the
+            # Bitbucket -> GitHub move (or with another --moab-repo) would
+            # otherwise keep fetching from their old remote.
+            local _cur_url
+            _cur_url="$(git -C "$MOAB_SRC_DIR" remote get-url origin 2>/dev/null || true)"
+            if [[ "$_cur_url" != "$MOAB_REPO_URL" ]]; then
+                log "  origin was ${_cur_url:-<unset>}; re-pointing to $MOAB_REPO_URL"
+                git -C "$MOAB_SRC_DIR" remote set-url origin "$MOAB_REPO_URL" 2>/dev/null \
+                    || git -C "$MOAB_SRC_DIR" remote add origin "$MOAB_REPO_URL" \
+                    || die "could not set origin to $MOAB_REPO_URL in $MOAB_SRC_DIR" 3
+            fi
             # Shallow fetch + detach onto FETCH_HEAD rather than fetching
             # tags / resetting a local branch ref: this is a build-only
             # source tree (not a dev checkout), so there's no local branch
