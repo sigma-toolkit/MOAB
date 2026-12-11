@@ -270,15 +270,14 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
-| `--bootstrap-branch=NAME` | `INSTALL_MOAB_BRANCH` | `main` | Branch / tag to fetch |
-| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://raw.githubusercontent.com/sigma-toolkit/MOAB` | Raw-URL base; override for a fork |
+| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://raw.githubusercontent.com/sigma-toolkit/MOAB` | Raw-URL base; override for a fork (scripts always come from its `main` branch) |
 | `--bootstrap-dir=PATH` | `INSTALL_MOAB_DIR` | `$PWD/install` | Where to download `install/` |
 | `--bootstrap-refresh` | `INSTALL_MOAB_REFRESH=yes` | off | Force re-download even if cache present |
 
 > ⚠️ **Use flags, not env vars, with the curl|bash pattern.**
-> `INSTALL_MOAB_BRANCH=foo curl ... | bash -s -- ...` does **NOT** work —
+> `INSTALL_MOAB_REPO_RAW_URL=... curl ... | bash -s -- ...` does **NOT** work —
 > the env var applies to `curl`, not to the piped `bash`. Use
-> `--bootstrap-branch=foo` after `bash -s --` instead.
+> `--bootstrap-repo=...` after `bash -s --` instead.
 
 > ⚠️ **Raw URLs are CDN-cached.** A fresh `git push` may take a
 > few minutes to propagate; until then the curl|bash one-liner can fetch
@@ -286,12 +285,11 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 > cache-bust query string (`?cb=<unix-ts>`) to its internal fetches so
 > *those* are always fresh — but the bootstrap **fetched by the
 > one-liner** can still be stale until the CDN refreshes. If you just
-> pushed and are testing your own branch, append `?cb=$RANDOM` to the
-> curl URL too:
+> pushed to `main`, append `?cb=$RANDOM` to the curl URL too:
 >
 > ```bash
 > curl -fsSL "https://.../install/install-bootstrap.sh?cb=$RANDOM" \
->     | bash -s -- --bootstrap-branch=mybranch --machine=auto
+>     | bash -s -- --machine=auto
 > ```
 
 #### Common examples
@@ -302,16 +300,10 @@ curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/main/install/ins
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
-# Pin to a release tag (the install/ scripts first shipped in 5.7.0)
-curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/5.7.0/install/install-bootstrap.sh \
-    | bash -s -- --bootstrap-branch=5.7.0 \
-                 --machine=auto
-
-# Use a fork (note: --bootstrap-repo AND --bootstrap-branch must agree
-# with the URL the bootstrap was fetched from)
-curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/myfeature/install/install-bootstrap.sh \
+# Use a fork (its main branch; --bootstrap-repo must match the URL the
+# bootstrap was fetched from)
+curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/main/install/install-bootstrap.sh \
     | bash -s -- --bootstrap-repo=https://raw.githubusercontent.com/myuser/MOAB \
-                 --bootstrap-branch=myfeature \
                  --machine=auto
 
 # Cache install/ in $HOME (so multiple build dirs share one copy)

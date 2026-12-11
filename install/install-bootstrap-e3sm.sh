@@ -34,12 +34,11 @@
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
 # survive the pipe naturally) OR env vars. Flags take precedence over env.
 #
-#     --bootstrap-branch=NAME     Branch / tag to fetch       (default: main)
 #     --bootstrap-repo=URL        Raw-URL base for the repo   (default: GitHub sigma-toolkit/MOAB)
+#                                 Scripts are always fetched from its 'main' branch.
 #     --bootstrap-dir=PATH        Where to download install/  (default: $PWD/install)
 #     --bootstrap-refresh         Force re-download even if cache present
 #
-#     INSTALL_MOAB_BRANCH         (same; env-var fallback)
 #     INSTALL_MOAB_REPO_RAW_URL   (same)
 #     INSTALL_MOAB_DIR            (same)
 #     INSTALL_MOAB_REFRESH=yes    (same)
@@ -75,15 +74,13 @@ if [[ -f "$_common_local" ]]; then
     # shellcheck disable=SC1091
     source "$_common_local"
 else
-    _boot_branch="${INSTALL_MOAB_BRANCH:-main}"
     _boot_repo="${INSTALL_MOAB_REPO_RAW_URL:-https://raw.githubusercontent.com/sigma-toolkit/MOAB}"
     for _a in "$@"; do
         case "$_a" in
-            --bootstrap-branch=*) _boot_branch="${_a#*=}" ;;
             --bootstrap-repo=*)   _boot_repo="${_a#*=}" ;;
         esac
     done
-    _common_url="$_boot_repo/$_boot_branch/install/scripts/bootstrap-common.sh"
+    _common_url="$_boot_repo/main/install/scripts/bootstrap-common.sh"
     _common_tmp="$(mktemp -t bootstrap-common.XXXXXX.sh)"
     trap 'rm -f "$_common_tmp"' EXIT
     if command -v curl >/dev/null 2>&1; then
@@ -101,11 +98,10 @@ else
     # Sourced content is in memory now; remove the temp file here because
     # bootstrap_run exec's install-moab.sh and an EXIT trap would never fire.
     rm -f "$_common_tmp"; trap - EXIT
-    # Make bootstrap_run fetch from the same repo/branch this stub used, so a
-    # stale bootstrap-common.sh default can't send it somewhere else.
-    INSTALL_MOAB_BRANCH="$_boot_branch"
+    # Make bootstrap_run fetch from the same repo this stub used, so a stale
+    # bootstrap-common.sh default can't send it somewhere else.
     INSTALL_MOAB_REPO_RAW_URL="$_boot_repo"
-    unset _boot_branch _boot_repo _a _common_url _common_tmp
+    unset _boot_repo _a _common_url _common_tmp
 fi
 unset _common_local
 
