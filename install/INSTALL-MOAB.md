@@ -252,12 +252,12 @@ list and the E3SM defaults/validation above.
 
 ```bash
 # General / standalone (the full one-liner, copy-pasteable):
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/main/install/install-bootstrap.sh \
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
 # E3SM users:
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap-e3sm.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/main/install/install-bootstrap-e3sm.sh \
     | bash -s -- --e3sm-root=$E3SM_ROOT --machine=pm-cpu
 ```
 
@@ -270,8 +270,8 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
-| `--bootstrap-branch=NAME` | `INSTALL_MOAB_BRANCH` | `master` | Branch / tag to fetch |
-| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://bitbucket.org/fathomteam/moab/raw` | Raw-URL base; override for a fork |
+| `--bootstrap-branch=NAME` | `INSTALL_MOAB_BRANCH` | `main` | Branch / tag to fetch |
+| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://raw.githubusercontent.com/sigma-toolkit/MOAB` | Raw-URL base; override for a fork |
 | `--bootstrap-dir=PATH` | `INSTALL_MOAB_DIR` | `$PWD/install` | Where to download `install/` |
 | `--bootstrap-refresh` | `INSTALL_MOAB_REFRESH=yes` | off | Force re-download even if cache present |
 
@@ -280,7 +280,7 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 > the env var applies to `curl`, not to the piped `bash`. Use
 > `--bootstrap-branch=foo` after `bash -s --` instead.
 
-> ⚠️ **Bitbucket raw URLs are CDN-cached.** A fresh `git push` may take a
+> ⚠️ **Raw URLs are CDN-cached.** A fresh `git push` may take a
 > few minutes to propagate; until then the curl|bash one-liner can fetch
 > a stale `install-bootstrap.sh`. The bootstrap itself appends a
 > cache-bust query string (`?cb=<unix-ts>`) to its internal fetches so
@@ -297,20 +297,20 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 #### Common examples
 
 ```bash
-# Default: install from master (the canonical bitbucket repo)
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+# Default: install from main (the canonical GitHub repo)
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/main/install/install-bootstrap.sh \
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
 # Pin to a release tag (the install/ scripts first shipped in 5.7.0)
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/5.7.0/install/install-bootstrap.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/5.7.0/install/install-bootstrap.sh \
     | bash -s -- --bootstrap-branch=5.7.0 \
                  --machine=auto
 
 # Use a fork (note: --bootstrap-repo AND --bootstrap-branch must agree
 # with the URL the bootstrap was fetched from)
-curl -fsSL https://bitbucket.org/myuser/moab/raw/myfeature/install/install-bootstrap.sh \
-    | bash -s -- --bootstrap-repo=https://bitbucket.org/myuser/moab/raw \
+curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/myfeature/install/install-bootstrap.sh \
+    | bash -s -- --bootstrap-repo=https://raw.githubusercontent.com/myuser/MOAB \
                  --bootstrap-branch=myfeature \
                  --machine=auto
 
@@ -322,7 +322,7 @@ curl -fsSL .../install-bootstrap.sh \
 # Save the bootstrap and inspect before running (recommended for
 # first-time use on sensitive systems)
 curl -fsSLo install-bootstrap.sh \
-    https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh
+    https://raw.githubusercontent.com/sigma-toolkit/MOAB/main/install/install-bootstrap.sh
 less install-bootstrap.sh
 bash install-bootstrap.sh --machine=auto --dry-run
 ```
@@ -375,7 +375,7 @@ For environments that don't have git available on the install host (rare on
 HPC, common in containers), fetch the files directly:
 
 ```bash
-BASE=https://bitbucket.org/fathomteam/moab/raw/master/install
+BASE=https://raw.githubusercontent.com/sigma-toolkit/MOAB/main/install
 mkdir -p install/scripts
 for f in install-moab.sh INSTALL-MOAB.md CONTRIBUTING-MACHINES.md; do
     curl -fsSLo install/$f $BASE/$f
