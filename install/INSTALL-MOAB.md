@@ -622,6 +622,26 @@ shim that delegates here:
 
 ---
 
+### Perlmutter: all four E3SM compilers with `--machine=auto`
+
+On Perlmutter, `--machine=auto` detects the CPU partition (`pm-cpu`). When
+`--compiler` is a GPU compiler (`gnugpu`, `intelgpu`, `nvidiagpu`) and the
+detected CIME machine ends in `-cpu`, the script switches to the `-gpu` sibling
+(`pm-gpu`; likewise `muller-*`, `alvarez-*`) if E3SM's `config_machines.xml`
+has it. `compiler=` / `mpilib=` attributes in that file are regexes anchored to
+the whole value (as in CIME), so `gnu.*` matches `gnu` and `gnugpu`, while
+`gnu` matches only `gnu`. Use a separate `--prefix` and `--build-dir` per variant:
+
+```
+for c in gnu intel gnugpu intelgpu; do
+  install/install-moab.sh --profile=e3sm --machine=auto --compiler=$c --yes \
+      --prefix=$PWD/install/$c --build-dir=$PWD/build/$c
+done
+```
+
+Do not edit `install-moab.sh` while it is running: bash reads scripts
+incrementally and the running build will fail.
+
 ## Output verbosity
 
 By default the script is **quiet** — it shows only phase milestones, success
