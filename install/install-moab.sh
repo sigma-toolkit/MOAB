@@ -139,6 +139,10 @@ ASSUME_YES="${ASSUME_YES:-no}"       # Bypass the e3sm-profile env confirmation 
 # automatically. Falls back to the bundled scripts/e3sm_env.py when python3
 # is too old, git/network is unavailable, or the fetch fails.
 SKIP_QUERY_MACHINE_ENV="${SKIP_QUERY_MACHINE_ENV:-no}"
+# Opt-in: the third-party query_machine_env tool tracks upstream CIME and has
+# broken against it; the default is the bundled e3sm_env.py on a fetched/local
+# config_machines.xml (no user-side tool install).
+USE_QUERY_MACHINE_ENV="${USE_QUERY_MACHINE_ENV:-no}"
 QUERY_MACHINE_ENV_REPO="${QUERY_MACHINE_ENV_REPO:-https://github.com/vijaysm/e3sm-machine-env}"
 QUERY_MACHINE_ENV_BRANCH="${QUERY_MACHINE_ENV_BRANCH:-main}"
 
@@ -900,6 +904,14 @@ Common options:
                         the bundled scripts/e3sm_env.py, which has no fetch
                         capability. When given, must contain
                         cime_config/machines/config_machines.xml.
+  --use-query-machine-env
+                        Under --profile=e3sm, opt in to the lazily-fetched
+                        vijaysm/e3sm-machine-env query_machine_env tool
+                        (falls back to the default path if it fails). The
+                        default is the bundled scripts/e3sm_env.py reading
+                        E3SM's config_machines.xml, fetched from GitHub
+                        (raw.githubusercontent.com) unless --e3sm-root or
+                        --e3sm-xml supplies a local copy.
   --skip-query-machine-env
                         Under --profile=e3sm, skip the lazily-fetched
                         vijaysm/e3sm-machine-env query_machine_env tool and
@@ -1080,6 +1092,7 @@ while [[ $# -gt 0 ]]; do
         --reconfigure)     RECONFIGURE=yes ;;
         --skip-mpi-validation) SKIP_MPI_VALIDATION=yes ;;
         --skip-query-machine-env) SKIP_QUERY_MACHINE_ENV=yes ;;
+        --use-query-machine-env)  USE_QUERY_MACHINE_ENV=yes ;;
         --serial-build)    SERIAL_BUILD=yes ;;
         --no-tail)         TAIL_LOGS=no ;;
         --verbose|-v)      VERBOSE=yes ;;
@@ -1521,6 +1534,9 @@ _derive_hdf5_root_from_netcdf() {
 # entry script and returns 0. Returns 1 (nothing on stdout) if the tool isn't
 # usable here -- caller falls back to scripts/e3sm_env.py.
 resolve_query_machine_env_tool() {
+    if [[ "$USE_QUERY_MACHINE_ENV" != "yes" ]]; then
+        return 1   # default: bundled e3sm_env.py on config_machines.xml
+    fi
     if [[ "$SKIP_QUERY_MACHINE_ENV" == "yes" ]]; then
         warn "query_machine_env: skipped (--skip-query-machine-env); using bundled e3sm_env.py"
         return 1
@@ -1589,14 +1605,17 @@ apply_e3sm_profile() {
         die "machine '$MACHINE_NAME' has no E3SM config_machines.xml mapping (MACHINE_META_E3SM_NAME is empty); use --profile=standalone or extend the entry" 2
     fi
 
-    # Prefer the lazily-fetched query_machine_env tool; fall back to the
-    # bundled scripts/e3sm_env.py when it's unavailable or unusable.
+    # Default: bundled scripts/e3sm_env.py on config_machines.xml (from
+    # --e3sm-root, --e3sm-xml, the cache, or fetched from E3SM's GitHub).
+    # --use-query-machine-env opts in to the lazily-fetched query_machine_env
+    # tool, which falls back to the bundled helper if it fails.
+    _ensure_cime_xml
     local helper helper_kind
     if helper="$(resolve_query_machine_env_tool)" && [[ -n "$helper" ]]; then
         helper_kind="query_machine_env"
     else
-        if [[ -z "$E3SM_ROOT" ]]; then
-            die "--profile=e3sm with no --e3sm-root=PATH/\$E3SM_ROOT requires the query_machine_env tier (it self-bootstraps E3SM's config); that tier is unavailable here (see warnings above -- needs git, python3 >= 3.9, and network, and must not be disabled via --skip-query-machine-env). Either pass --e3sm-root=PATH pointing at an E3SM checkout, or make the query_machine_env tier usable." 2
+        if [[ -z "$E3SM_ROOT" && ! -f "$(_cime_xml_path)" ]]; then
+            die "--profile=e3sm needs E3SM's config_machines.xml and could not obtain one (offline, or MOAB_NO_E3SM_XML_FETCH=yes / --skip-query-machine-env set). Pass --e3sm-xml=PATH|URL or --e3sm-root=PATH." 2
         fi
         helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
         [[ -f "$helper" ]] || die "e3sm_env.py not found at $helper" 2
@@ -1612,6 +1631,10 @@ apply_e3sm_profile() {
     local -a helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY")
     [[ -n "$E3SM_ROOT" ]] && helper_args+=(--e3sm-root="$E3SM_ROOT")
     [[ "$helper_kind" == "query_machine_env" ]] && helper_args+=(--format=sh)
+    # Bundled helper with no checkout: parse the (fetched/cached) XML directly.
+    if [[ "$helper_kind" == "e3sm_env.py" && -z "$E3SM_ROOT" ]]; then
+        helper_args+=(--e3sm-xml="$(_cime_xml_path)")
+    fi
 
     local tmp_env
     tmp_env="$(mktemp -t e3sm_env.XXXXXX.sh)"
@@ -1621,10 +1644,13 @@ apply_e3sm_profile() {
         # The lazily-fetched tool tracks upstream CIME and can break when the
         # two drift apart; the bundled helper only needs an E3SM checkout.
         local bundled; bundled="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
-        if [[ "$helper_kind" == "query_machine_env" && -n "$E3SM_ROOT" && -f "$bundled" ]]; then
-            warn "falling back to the bundled scripts/e3sm_env.py (uses --e3sm-root=$E3SM_ROOT)"
+        local bundled_src=""
+        if [[ -n "$E3SM_ROOT" ]]; then bundled_src="--e3sm-root=$E3SM_ROOT"
+        elif [[ -f "$(_cime_xml_path)" ]]; then bundled_src="--e3sm-xml=$(_cime_xml_path)"; fi
+        if [[ "$helper_kind" == "query_machine_env" && -n "$bundled_src" && -f "$bundled" ]]; then
+            warn "falling back to the bundled scripts/e3sm_env.py (uses ${bundled_src})"
             helper="$bundled"; helper_kind="e3sm_env.py"
-            helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY" --e3sm-root="$E3SM_ROOT")
+            helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY" "$bundled_src")
             python3 "$helper" "${helper_args[@]}" \
                 > "$tmp_env" 2> >(while IFS= read -r line; do warn "$helper_kind: $line"; done) \
                 || die "failed to derive E3SM environment for $MACHINE_META_E3SM_NAME / $COMPILER_FAMILY (both query_machine_env and e3sm_env.py failed)" 2

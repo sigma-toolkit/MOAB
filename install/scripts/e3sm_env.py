@@ -215,11 +215,11 @@ def emit_via_cime(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
 # ---------- Tier 2: direct XML fallback -------------------------------------------
 
 
-def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
+def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh", xml_file=None):
     """Pure-stdlib fallback: walk config_machines.xml with ElementTree."""
     import xml.etree.ElementTree as ET
 
-    xml_path = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
+    xml_path = xml_file if xml_file else e3sm_root / "cime_config" / "machines" / "config_machines.xml"
     tree = ET.parse(xml_path)
     root = tree.getroot()
     mach_node = root.find(f"./machine[@MACH='{machine}']")
@@ -315,8 +315,11 @@ def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--e3sm-root", required=True, type=Path,
+    ap.add_argument("--e3sm-root", type=Path, default=None,
                     help="Path to E3SM checkout (must contain cime_config/machines/config_machines.xml)")
+    ap.add_argument("--e3sm-xml", type=Path, default=None,
+                    help="Path to a standalone config_machines.xml; used instead of --e3sm-root "
+                         "(direct XML parse only, no CIME API)")
     ap.add_argument("--machine", required=True,
                     help="Machine name as it appears in config_machines.xml (e.g. bebop, pm-cpu)")
     ap.add_argument("--compiler", required=True,
@@ -329,11 +332,23 @@ def main():
                     help="Skip the CIME API tier; use direct XML parse only (for testing the fallback)")
     args = ap.parse_args()
 
-    e3sm_root = args.e3sm_root.resolve()
-    cm_xml = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
-    if not cm_xml.is_file():
-        sys.stderr.write(f"ERROR: not an E3SM checkout: {cm_xml} does not exist\n")
+    if args.e3sm_root is None and args.e3sm_xml is None:
+        sys.stderr.write("ERROR: one of --e3sm-root or --e3sm-xml is required\n")
         return 2
+    xml_file = None
+    if args.e3sm_root is not None:
+        e3sm_root = args.e3sm_root.resolve()
+        cm_xml = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
+        if not cm_xml.is_file():
+            sys.stderr.write(f"ERROR: not an E3SM checkout: {cm_xml} does not exist\n")
+            return 2
+    else:
+        e3sm_root = None
+        xml_file = args.e3sm_xml.resolve()
+        if not xml_file.is_file():
+            sys.stderr.write(f"ERROR: --e3sm-xml {xml_file} does not exist\n")
+            return 2
+        args.no_cime = True   # CIME API needs a checkout
 
     if not args.no_cime:
         try:
@@ -351,7 +366,7 @@ def main():
 
     try:
         emit_via_xml(e3sm_root, args.machine, args.compiler, args.mpilib,
-                     shell_lang=args.shell_lang)
+                     shell_lang=args.shell_lang, xml_file=xml_file)
         return 0
     except SystemExit:
         raise

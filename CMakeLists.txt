@@ -574,6 +574,71 @@ if ( ENABLE_HDF5 )
       set( HDF5_LIBRARIES ${HDF5_LIBRARIES} ${CURL_LIBRARIES} )
     endif ( CURL_FOUND )
 
+    # A static libhdf5.a does not carry its own dependencies, and FindHDF5 does
+    # not add them (a CMake-built HDF5 omits zlib/szip from its extra libs).
+    # Add only what a link test shows is needed: if the bare libraries do not
+    # link, append candidates (zlib, libm, libdl, szip, libaec) until they do,
+    # then drop any candidate that turns out to be unnecessary.
+    include(CheckCSourceCompiles)
+    set(_h5_probe_src "#include <hdf5.h>\nint main(void){ H5open(); return 0; }\n")
+    set(_h5_mpi_libs "")
+    set(CMAKE_REQUIRED_INCLUDES ${HDF5_INCLUDE_DIRS})
+    if ( MPI_FOUND )
+      list(APPEND CMAKE_REQUIRED_INCLUDES ${MPI_C_INCLUDE_DIRS})
+      set(_h5_mpi_libs ${MPI_C_LIBRARIES})
+    endif ( MPI_FOUND )
+    set(_h5_base_libs ${HDF5_LIBRARIES})
+    set(_h5_extra_found "")
+
+    set(CMAKE_REQUIRED_LIBRARIES ${_h5_base_libs} ${_h5_mpi_libs})
+    unset(MOAB_HDF5_LINKS CACHE)
+    check_c_source_compiles("${_h5_probe_src}" MOAB_HDF5_LINKS)
+    if ( NOT MOAB_HDF5_LINKS )
+      find_package(ZLIB QUIET)
+      set(_h5_candidates m ${CMAKE_DL_LIBS} sz aec)
+      if ( ZLIB_FOUND )
+        set(_h5_candidates ${ZLIB_LIBRARIES} ${_h5_candidates})
+      endif ( ZLIB_FOUND )
+      # Grow the set until the probe links.
+      foreach(_cand ${_h5_candidates})
+        list(APPEND _h5_extra_found ${_cand})
+        set(CMAKE_REQUIRED_LIBRARIES ${_h5_base_libs} ${_h5_extra_found} ${_h5_mpi_libs})
+        unset(MOAB_HDF5_LINKS CACHE)
+        check_c_source_compiles("${_h5_probe_src}" MOAB_HDF5_LINKS)
+        if ( MOAB_HDF5_LINKS )
+          break()
+        endif ( MOAB_HDF5_LINKS )
+      endforeach()
+      if ( MOAB_HDF5_LINKS )
+        # Prune: keep a candidate only if removing it breaks the link.
+        set(_h5_needed "")
+        foreach(_cand ${_h5_extra_found})
+          set(_h5_trial ${_h5_extra_found})
+          list(REMOVE_ITEM _h5_trial ${_cand})
+          set(CMAKE_REQUIRED_LIBRARIES ${_h5_base_libs} ${_h5_trial} ${_h5_mpi_libs})
+          unset(MOAB_HDF5_LINKS CACHE)
+          check_c_source_compiles("${_h5_probe_src}" MOAB_HDF5_LINKS)
+          if ( MOAB_HDF5_LINKS )
+            set(_h5_extra_found ${_h5_trial})
+          else ( MOAB_HDF5_LINKS )
+            list(APPEND _h5_needed ${_cand})
+          endif ( MOAB_HDF5_LINKS )
+        endforeach()
+        set(_h5_extra_found ${_h5_needed})
+      else ( MOAB_HDF5_LINKS )
+        message(WARNING "HDF5 test program does not link with ${_h5_base_libs} "
+          "plus candidate libraries; add what it needs via "
+          "-DCMAKE_C_STANDARD_LIBRARIES=... if the build fails to link.")
+        set(_h5_extra_found "")
+      endif ( MOAB_HDF5_LINKS )
+    endif ( NOT MOAB_HDF5_LINKS )
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    unset(CMAKE_REQUIRED_INCLUDES)
+    if ( _h5_extra_found )
+      message(STATUS "HDF5 needs extra link libraries: ${_h5_extra_found}")
+      set(HDF5_LIBRARIES ${HDF5_LIBRARIES} ${_h5_extra_found})
+    endif ( _h5_extra_found )
+
     include_directories( src/io/mhdf/include )
 
     # Print some HDF5 configuration details
