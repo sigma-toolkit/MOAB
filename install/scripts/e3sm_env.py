@@ -93,14 +93,26 @@ def translate_value(raw):
     return (out, True)
 
 
+def _attr_matches(pattern, value):
+    """CIME treats compiler=/mpilib= attributes as regexes anchored to the full
+    value (e.g. compiler="gnu.*" matches gnu and gnugpu; compiler="gnu" matches
+    only gnu). Fall back to plain equality if the pattern is not a valid regex."""
+    if pattern == value:
+        return True
+    try:
+        return re.fullmatch(pattern, value) is not None
+    except re.error:
+        return False
+
+
 def block_matches(attrs, compiler, mpilib):
     """A compiler/mpilib-attributed block applies if its attrs match the request.
     Blocks with BUILD_THREADED are skipped (we don't build MOAB threaded here)."""
     if "BUILD_THREADED" in attrs:
         return False
-    if "compiler" in attrs and attrs["compiler"] != compiler:
+    if "compiler" in attrs and not _attr_matches(attrs["compiler"], compiler):
         return False
-    if "mpilib" in attrs and attrs["mpilib"] != mpilib:
+    if "mpilib" in attrs and not _attr_matches(attrs["mpilib"], mpilib):
         return False
     # debug_compiler, build_threaded etc. handled implicitly by the attr filter
     return True

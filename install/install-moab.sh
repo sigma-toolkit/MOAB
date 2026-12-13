@@ -1359,6 +1359,21 @@ apply_machine_defaults() {
             MACHINE_NAME="$resolved"
             reset_machine_meta
             "machine_${MACHINE_NAME}_meta"
+            # Host detection cannot tell CPU from GPU partitions that share
+            # login nodes (pm-cpu / pm-gpu, muller-*, alvarez-*). If the user
+            # asked for a *gpu compiler (gnugpu, intelgpu, nvidiagpu, ...) and
+            # the detected CIME machine is a "-cpu" one, switch to its "-gpu"
+            # sibling when E3SM's config_machines.xml has it.
+            if [[ "$PROFILE" == "e3sm" && "$COMPILER_FAMILY" == *gpu \
+                  && "$MACHINE_META_E3SM_NAME" == *-cpu ]]; then
+                local gpu_sibling="${MACHINE_META_E3SM_NAME%-cpu}-gpu"
+                _ensure_cime_xml
+                if _e3sm_machine_exists "$gpu_sibling"; then
+                    log "--machine=auto resolved to $MACHINE_META_E3SM_NAME but --compiler=$COMPILER_FAMILY is a GPU compiler; using $gpu_sibling"
+                    MACHINE_NAME="$gpu_sibling"
+                    synthesize_cime_machine_meta "$MACHINE_NAME"
+                fi
+            fi
         fi
     else
         MACHINE_NAME="$requested"
