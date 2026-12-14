@@ -1,14 +1,17 @@
 [build-system]
 requires = [
     "scikit-build-core",
-    "cython",
-    "numpy",
+    "cython>=3",
+    # Compile against the NumPy 2 C API, so the wheels import under NumPy 2.
+    "numpy>=2.0",
 ]
 build-backend = "scikit_build_core.build"
 
 # Project Metadata
+# The distribution is published on PyPI as "pymoab", which is also the import
+# name. PyPI would not register "moab" (see sigma-toolkit/moab-python#2).
 [project]
-name = "MOAB"
+name = "pymoab"
 dynamic = ["version"]
 authors = [
     { name = "Vijay Mahadevan", email = "vijay.m@gmail.com" },
@@ -29,18 +32,21 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: End Users/Desktop",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: LGPLv3 License",
+    "License :: OSI Approved :: GNU Lesser General Public License v3 or later (LGPLv3+)",
     "Natural Language :: English",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
     "Topic :: Scientific/Engineering",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: C++",
 ]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 dependencies = ["numpy"]
 
 # Optional Dependencies
@@ -67,3 +73,40 @@ wheel.exclude = ["CMakeLists.txt", "Makefile.am", "*.pyx", "*.pxd"]
 provider = "scikit_build_core.metadata.regex"
 input = "CMakeLists.txt"
 regex = 'project\s*\(\s*MOAB\s+VERSION\s+(?P<value>[0-9.]+)'
+
+# Binary wheels for PyPI, built by .github/workflows/wheels.yml with
+# cibuildwheel. These are serial (no MPI) builds with HDF5 for .h5m I/O.
+# Fortran, BLAS/LAPACK and the C++ test suite are left out to keep the wheels
+# small; everything else uses MOAB's CMake defaults. A plain
+# `pip install .` from a checkout is not affected by this table.
+[tool.cibuildwheel]
+build = "cp310-* cp311-* cp312-* cp313-* cp314-* cp315-*"
+# Free-threaded CPython (cp3XXt) and musllinux are not built yet; i686 is
+# not built because the Linux jobs request native archs only.
+skip = "*t-* *-musllinux_*"
+build-verbosity = 1
+test-requires = ["pytest"]
+test-sources = ["test/pymoab"]
+# The tests read cyl_grps.h5m and cyl_grps.vtk from the working directory.
+test-command = "cd test/pymoab && python -m pytest -ra"
+
+[tool.cibuildwheel.environment]
+SKBUILD_CMAKE_ARGS = "-DCMAKE_BUILD_TYPE=Release;-DBUILD_SHARED_LIBS=ON;-DENABLE_HDF5=ON;-DENABLE_FORTRAN=OFF;-DENABLE_BLASLAPACK=OFF;-DENABLE_TESTING=OFF"
+CMAKE_BUILD_PARALLEL_LEVEL = "4"
+
+[tool.cibuildwheel.linux]
+archs = ["native"]
+# manylinux_2_28 is AlmaLinux 8; serial HDF5 comes from EPEL and is bundled
+# into the wheel by auditwheel.
+before-all = "dnf install -y epel-release && dnf install -y hdf5-devel"
+
+[tool.cibuildwheel.macos]
+archs = ["native"]
+# Homebrew HDF5 is bundled into the wheel by delocate. Homebrew bottles target
+# the runner's macOS release, so the workflow sets MACOSX_DEPLOYMENT_TARGET
+# to match the runner; delocate fails the build if a bundled library needs a
+# newer macOS than the wheel claims.
+before-all = "brew install hdf5"
+# Add to the shared environment above instead of replacing it.
+inherit.environment = "append"
+environment = { HDF5_ROOT = "$(brew --prefix hdf5)" }
