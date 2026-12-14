@@ -2173,7 +2173,7 @@ tpl_root_headers() {
         pnetcdf)      printf '%s\n' include/pnetcdf.h ;;
         metis)        printf '%s\n' include/metis.h ;;
         parmetis)     printf '%s\n' include/parmetis.h ;;
-        zoltan)       printf '%s\n' include/zoltan.h ;;
+        zoltan)       printf '%s\n' include/zoltan.h include/trilinos/zoltan.h ;;
         tempestremap) printf '%s\n' include/TempestRemapAPI.h ;;
     esac
 }
@@ -2571,6 +2571,19 @@ resolve_all_tpls() {
     fi
     return 0
 }
+# Use the Zoltan inside Trilinos whenever Trilinos_ROOT (or TRILINOS_ROOT) is
+# set, so MOAB and Albany/MALI link one Zoltan. Explicit choices still win.
+adopt_trilinos_zoltan() {
+    local tri="${Trilinos_ROOT:-${TRILINOS_ROOT:-}}"
+    [[ -n "$tri" ]] || return 0
+    [[ "$SERIAL_BUILD" == "yes" ]] && return 0
+    [[ -z "${TPLREQ_zoltan:-}" ]] || return 0
+    [[ -z "${ZOLTAN_PATH:-}${ZOLTAN_DIR:-}${ZOLTAN_ROOT:-}" ]] || return 0
+    export ZOLTAN_ROOT="$tri"
+    ok "Zoltan: using the Zoltan inside Trilinos_ROOT=$tri (pass --download-zoltan to build one instead)"
+}
+adopt_trilinos_zoltan
+
 # e3sm generic/unmatched-machine fallback: fill unset TPL roots from this
 # host (PATH tools / well-known prefixes) before resolution. Standalone
 # builds are deliberately not probed -- they trust the user's env as-is.
