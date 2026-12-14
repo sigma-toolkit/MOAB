@@ -1760,7 +1760,10 @@ apply_e3sm_profile() {
                 EXTRA_TEMPESTREMAP_ARGS="$autodetect_extras"
                 log "Auto-set --extra-tempestremap from BLAS_ROOT/LAPACK_ROOT"
             fi
-            if [[ -z "$EXTRA_MOAB_ARGS" ]]; then
+            # --with-blas/--with-lapack are autotools configure options; CMake
+            # aborts on them ("Unknown argument --with-lapack=..."), so only
+            # pass them to MOAB when it is built with autotools.
+            if [[ -z "$EXTRA_MOAB_ARGS" && "$BUILD_SYSTEM" == "autotools" ]]; then
                 EXTRA_MOAB_ARGS="$autodetect_extras"
                 log "Auto-set --extra (MOAB) from BLAS_ROOT/LAPACK_ROOT"
             fi
