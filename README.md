@@ -298,7 +298,7 @@ spack install moab@master +mpi +hdf5 +netcdf +pnetcdf +zoltan +eigen +metis +par
 ### **Python based configuration workflow**
 
 - Please ensure you have Python3 installed locally.
-- To install a released PyMOAB without building anything, run `python3 -m pip install pymoab`. The wheels on PyPI are serial (no MPI) builds with HDF5 support, for Linux (x86_64, aarch64) and macOS (arm64, x86_64). Builds with MPI, NetCDF, Zoltan, TempestRemap or other optional libraries still need a source build, as below.
+- To install a released PyMOAB without building anything, run `python3 -m pip install pymoab`. The wheels on PyPI are serial (no MPI) builds with HDF5 support, for Linux (x86_64, aarch64) and macOS (arm64). Builds with MPI, NetCDF, Zoltan, TempestRemap or other optional libraries still need a source build, as below.
 - Run `python3 -m pip install .` in the top source directory to install MOAB in your Python environment.
 - If you would like to override the compiler used by default, use the following methods to override:
   - Add environment variable `SKBUILD_CMAKE_ARGS="-DCMAKE_C_COMPILER=mpicc;-DCMAKE_CXX_COMPILER=mpicxx;-DCMAKE_Fortran_COMPILER=mpif90"`, separated by semicolon, before running pip.
