@@ -1989,15 +1989,26 @@ ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_temp
                 Tag srcParentTag;
                 MB_CHK_ERR( m_interface->tag_get_handle( "SourceParent", srcParentTag ) );
                 MB_CHK_ERR( m_interface->get_entities_by_dimension( m_overlap_set, 2, intxCells ) );
-                for( Range::iterator it = intxCells.begin(); it != intxCells.end(); ++it )
+                // Collect the covering cells that are the source parent of some intersection cell.
+                // Range::operator[] and single-handle Range::insert both walk the subranges, so doing
+                // them once per intersection cell is quadratic when the covering handles are fragmented
+                // (typical in parallel, where the covering set is gathered from many ranks). Read the
+                // parent tags in one call, index a vector copy of the covering handles, and insert the
+                // sorted, unique handles at once; the resulting Range is the same.
+                std::vector< int > srcParents( intxCells.size(), -1 );
+                if( !intxCells.empty() )
+                    MB_CHK_ERR( m_interface->tag_get_data( srcParentTag, intxCells, srcParents.data() ) );
+                const std::vector< EntityHandle > covVec( covEnts.begin(), covEnts.end() );
+                std::vector< EntityHandle > usedCov;
+                usedCov.reserve( srcParents.size() );
+                for( size_t k = 0; k < srcParents.size(); ++k )
                 {
-                    EntityHandle intxCell = *it;
-                    int srcParent         = -1;
-                    MB_CHK_ERR( m_interface->tag_get_data( srcParentTag, &intxCell, 1, &srcParent ) );
-
-                    assert( srcParent >= 0 );
-                    intxCov.insert( covEnts[loc_gid_to_lid_covsrc[srcParent]] );
+                    assert( srcParents[k] >= 0 );
+                    usedCov.push_back( covVec[loc_gid_to_lid_covsrc[srcParents[k]]] );
                 }
+                std::sort( usedCov.begin(), usedCov.end() );
+                usedCov.erase( std::unique( usedCov.begin(), usedCov.end() ), usedCov.end() );
+                intxCov.insert_list( usedCov.begin(), usedCov.end() );
 
                 Range notNeededCovCells = moab::subtract( covEnts, intxCov );
 
