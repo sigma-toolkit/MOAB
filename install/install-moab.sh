@@ -2579,6 +2579,17 @@ adopt_trilinos_zoltan() {
     [[ "$SERIAL_BUILD" == "yes" ]] && return 0
     [[ -z "${TPLREQ_zoltan:-}" ]] || return 0
     [[ -z "${ZOLTAN_PATH:-}${ZOLTAN_DIR:-}${ZOLTAN_ROOT:-}" ]] || return 0
+    # Only when this Trilinos actually ships Zoltan (header and library);
+    # otherwise download, configure, build and install Zoltan instead.
+    local lib=no d
+    for d in lib lib64; do
+        compgen -G "$tri/$d/lib*zoltan.*" >/dev/null && lib=yes
+    done
+    if ! tpl_root_looks_valid zoltan "$tri" || [[ "$lib" != yes ]]; then
+        warn "Trilinos_ROOT=$tri has no Zoltan (zoltan.h plus libzoltan or libtrilinos_zoltan); downloading and building Zoltan instead"
+        TPLREQ_zoltan=download
+        return 0
+    fi
     export ZOLTAN_ROOT="$tri"
     ok "Zoltan: using the Zoltan inside Trilinos_ROOT=$tri (pass --download-zoltan to build one instead)"
 }
