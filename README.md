@@ -377,17 +377,22 @@ MOAB follows a fully transparent, open-source development workflow (refer to our
 
 ## Citing MOAB
 
-If you use MOAB for your research, please use the following bibtex entries for the software and the original report to cite us.
+If you use MOAB for your research, please use the following bibtex entries for the software AND the original report to cite us.
 
 ```bibtex
-@techreport{moab_2004,
-  author = {Tautges, T. J. and Meyers, R. and Merkley, K. and Stimpson, C. and Ernst, C.},
-  type = {{SAND2004-1592}},
-  title = {{MOAB:} A Mesh-Oriented Database},
-  institution = {Sandia National Laboratories},
-  month = apr,
-  year = {2004},
-  note = {Report}
+@software{mahadevan_2026_25222159,
+  author       = {Mahadevan, Vijay and
+                  Grindeanu, Iulian and
+                  Shriwise, Patrick and
+                  Wilson, Paul and
+                  Jacob, Robert},
+  title        = {Mesh Oriented datABase (MOAB) v5.7.0},
+  month        = dec,
+  year         = 2026,
+  publisher    = {Zenodo},
+  version      = {5.7.0},
+  doi          = {10.5281/zenodo.25222159},
+  url          = {https://doi.org/10.5281/zenodo.25222159},
 }
 
 @software{moab521_2020,
@@ -403,6 +408,16 @@ If you use MOAB for your research, please use the following bibtex entries for t
   version      = {5.2.1},
   doi          = {10.5281/zenodo.2584862},
   url          = {https://doi.org/10.5281/zenodo.2584862}
+}
+
+@techreport{moab_2004,
+  author = {Tautges, T. J. and Meyers, R. and Merkley, K. and Stimpson, C. and Ernst, C.},
+  type = {{SAND2004-1592}},
+  title = {{MOAB:} A Mesh-Oriented Database},
+  institution = {Sandia National Laboratories},
+  month = apr,
+  year = {2004},
+  note = {Report}
 }
 ```
 
