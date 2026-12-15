@@ -20,8 +20,15 @@ constructs such as lists, tuples, etc.
 from importlib.metadata import version, PackageNotFoundError
 from .paths import *
 
-try:
-    __version__ = version('MOAB')
-except PackageNotFoundError:
+# The distribution is "pymoab" on PyPI; wheels built before the rename were
+# named "MOAB".
+for _dist in ("pymoab", "MOAB"):
+    try:
+        __version__ = version(_dist)
+        break
+    except PackageNotFoundError:
+        pass
+else:
     __version__ = "unknown"
+del _dist
 
