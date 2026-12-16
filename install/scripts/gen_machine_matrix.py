@@ -30,9 +30,14 @@ import argparse
 import hashlib
 import os
 import re
-import subprocess
+import subprocess  # nosec B404 -- only runs git on the given checkout
 import sys
-import xml.etree.ElementTree as ET
+# Input is E3SM's own config_machines.xml from a checkout the user names.
+# ElementTree never resolves external entities, and expat >= 2.4.1 (see
+# pyexpat.EXPAT_VERSION) rejects entity-expansion bombs; see "XML
+# vulnerabilities" in the Python xml module docs. defusedxml would add a
+# dependency without closing a hole for this trusted, local input.
+import xml.etree.ElementTree as ET  # nosec B405
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INSTALL_DIR = os.path.dirname(HERE)
@@ -58,7 +63,7 @@ def split_list(text):
 
 
 def parse_machines(xml_path):
-    root = ET.parse(xml_path).getroot()
+    root = ET.parse(xml_path).getroot()  # nosec B314 -- see the import note
     machines = []
     for m in root.iter("machine"):
         name = m.get("MACH")
@@ -92,7 +97,8 @@ def parse_machines(xml_path):
 def git_info(root):
     def g(*a):
         try:
-            return subprocess.check_output(["git", "-C", root] + list(a),
+            # Fixed argv (no shell): git with the checkout path as -C.
+            return subprocess.check_output(["git", "-C", root] + list(a),  # nosec B603 B607
                                            stderr=subprocess.DEVNULL, text=True).strip()
         except Exception:
             return ""

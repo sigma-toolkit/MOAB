@@ -10,7 +10,8 @@
 #
 # --e3sm-root=PATH/$E3SM_ROOT is optional -- install-moab.sh only needs E3SM's
 # config_machines.xml: from --e3sm-xml=PATH|URL, else $E3SM_ROOT's copy, else
-# fetched from GitHub (--e3sm-ref=REF, default master) and cached. It is parsed
+# fetched from E3SM's master branch on GitHub and cached (for another
+# revision pass --e3sm-xml=URL, or set E3SM_CONFIG_MACHINES_URL). It is parsed
 # directly by the bundled e3sm_env.py (python3, stdlib only). See
 # INSTALL-MOAB.md's "E3SM env resolution" section.
 #

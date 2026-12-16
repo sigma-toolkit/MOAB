@@ -599,6 +599,22 @@ if ( ENABLE_HDF5 )
       if ( ZLIB_FOUND )
         set(_h5_candidates ${ZLIB_LIBRARIES} ${_h5_candidates})
       endif ( ZLIB_FOUND )
+      # Keep only candidates that link on their own here (e.g. MSVC has no
+      # separate libm), so one unavailable library cannot make every later
+      # probe fail and hide a dependency that is available.
+      set(_h5_avail "")
+      set(_h5_idx 0)
+      foreach(_cand ${_h5_candidates})
+        set(CMAKE_REQUIRED_LIBRARIES ${_cand})
+        unset(MOAB_HDF5_CAND_LINKS_${_h5_idx} CACHE)
+        check_c_source_compiles("int main(void){ return 0; }\n" MOAB_HDF5_CAND_LINKS_${_h5_idx})
+        if ( MOAB_HDF5_CAND_LINKS_${_h5_idx} )
+          list(APPEND _h5_avail ${_cand})
+        endif ( MOAB_HDF5_CAND_LINKS_${_h5_idx} )
+        unset(MOAB_HDF5_CAND_LINKS_${_h5_idx} CACHE)
+        math(EXPR _h5_idx "${_h5_idx} + 1")
+      endforeach()
+      set(_h5_candidates ${_h5_avail})
       # Grow the set until the probe links.
       foreach(_cand ${_h5_candidates})
         list(APPEND _h5_extra_found ${_cand})

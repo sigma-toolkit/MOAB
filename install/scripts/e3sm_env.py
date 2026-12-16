@@ -96,13 +96,21 @@ def translate_value(raw):
 def _attr_matches(pattern, value):
     """CIME treats compiler=/mpilib= attributes as regexes anchored to the full
     value (e.g. compiler="gnu.*" matches gnu and gnugpu; compiler="gnu" matches
-    only gnu). Fall back to plain equality if the pattern is not a valid regex."""
+    only gnu), and a leading '!' negates the match (compiler="!nvidia" applies
+    to every compiler but nvidia); see EnvMachSpecific._match in CIME's
+    CIME/XML/env_mach_specific.py. Fall back to plain equality if the pattern
+    is not a valid regex."""
+    negate = pattern.startswith("!")
+    if negate:
+        pattern = pattern[1:]
     if pattern == value:
-        return True
-    try:
-        return re.fullmatch(pattern, value) is not None
-    except re.error:
-        return False
+        hit = True
+    else:
+        try:
+            hit = re.fullmatch(pattern, value) is not None
+        except re.error:
+            hit = False
+    return hit != negate
 
 
 def block_matches(attrs, compiler, mpilib):

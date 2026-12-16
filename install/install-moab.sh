@@ -539,8 +539,9 @@ _ensure_cime_xml() {
 # Identify this host in config_machines.xml and print the MACH name:
 #   1. $MACH (if set and present in the XML)
 #   2. hostname (full or short) == MACH, case-insensitive
-#   3. hostname matching a machine's <NODENAME_REGEX> ($ENV{} expanded;
-#      also tried against "$NERSC_HOST:$hostname" for NERSC-style entries)
+#   3. a machine's <NODENAME_REGEX>, with CIME's rules: "$ENV{VAR}:value"
+#      matches when $VAR == value; otherwise a regex matched at the start
+#      of the full or short hostname
 #   4. OS fallback: the unique <OS>$this_os</OS> entry (Darwin -> mac),
 #      or linux-generic on Linux
 # If no XML is available, step 4's hardcoded equivalents apply
@@ -568,22 +569,27 @@ machines = [m for m in root.iter("machine") if m.get("MACH")]
 for m in machines:
     if m.get("MACH").lower() in (host.lower(), short.lower()):
         print(m.get("MACH")); sys.exit(0)
-def expand(pat):
-    return re.sub(r"\$ENV\{([^}]*)\}", lambda m: os.environ.get(m.group(1), ""), pat)
+# Same rules as CIME's Machines._probe_machine_name_one_guess_v2 (CIME/XML/
+# machines.py): "$ENV{VAR}:value" matches when $VAR equals value (unset VAR:
+# no match); anything else is a regex matched (re.match) against the host.
+env_ref = re.compile(r"\$ENV\{([^}]*)\}")
 subjects = [host, short]
-nsc = os.environ.get("NERSC_HOST", "")
-if nsc:
-    subjects.append(f"{nsc}:{host}")
-    subjects.append(f"{nsc}:{short}")
 for m in machines:
     pat = (m.findtext("NODENAME_REGEX") or "").strip()
     if not pat:
         continue
-    pat = expand(pat)
-    if "$" in pat:
+    if pat.startswith("$ENV"):
+        unresolved = [v for v in env_ref.findall(pat) if v not in os.environ]
+        if unresolved:
+            continue
+        val = env_ref.sub(lambda e: os.environ[e.group(1)], pat)
+        if val.count(":") == 1:
+            got, want = val.split(":")
+            if got == want:
+                print(m.get("MACH")); sys.exit(0)
         continue
     try:
-        if any(re.search(pat, s) for s in subjects):
+        if any(re.match(pat, s) for s in subjects):
             print(m.get("MACH")); sys.exit(0)
     except re.error:
         continue
@@ -929,9 +935,10 @@ Common options:
                         <NODENAME_REGEX>, then the generic <OS> entry:
                         mac on Darwin, linux-generic on Linux). A matched
                         entry with no <modules> block (mac, linux-generic)
-                        has no CIME env to load: the script prints a
-                        suggested explicit configuration and falls back to
-                        probing this host for reusable local TPLs (PATH
+                        has no CIME modules to load: the script prints a
+                        suggested explicit configuration, applies the
+                        entry's <environment_variables> (if any), and
+                        probes this host for the remaining TPLs (PATH
                         config tools, Homebrew, /opt, /usr/local) plus
                         on-demand builds. Pass --list-machines to see all
                         entries. Shortcut: --machine=NAME:COMPILER (e.g.
@@ -1317,6 +1324,23 @@ fi
 # has no environment for the e3sm tier to load: instead of dying, the
 # script prints a suggested explicit configuration and sets
 # E3SM_LOCAL_FALLBACK=yes (local-TPL probing + on-demand builds).
+# --machine=auto only: host detection cannot tell CPU from GPU partitions
+# that share login nodes (pm-cpu / pm-gpu, muller-*, alvarez-*). If the user
+# asked for a *gpu compiler (gnugpu, intelgpu, nvidiagpu, ...) and the
+# detected CIME machine (curated or found in config_machines.xml) is a "-cpu"
+# one, switch to its "-gpu" sibling when E3SM's config_machines.xml has it.
+_auto_route_gpu_sibling() {
+    [[ "$PROFILE" == "e3sm" && "${COMPILER_FAMILY:-}" == *gpu \
+       && "${MACHINE_META_E3SM_NAME:-}" == *-cpu ]] || return 0
+    local gpu_sibling="${MACHINE_META_E3SM_NAME%-cpu}-gpu"
+    _ensure_cime_xml
+    if _e3sm_machine_exists "$gpu_sibling"; then
+        log "--machine=auto resolved to $MACHINE_META_E3SM_NAME but --compiler=$COMPILER_FAMILY is a GPU compiler; using $gpu_sibling"
+        MACHINE_NAME="$gpu_sibling"
+        synthesize_cime_machine_meta "$MACHINE_NAME"
+    fi
+}
+
 apply_machine_defaults() {
     local requested="${MACHINE_NAME:-auto}"
     local resolved=""
@@ -1350,6 +1374,7 @@ apply_machine_defaults() {
             else
                 synthesize_generic_machine_meta "$MACHINE_NAME"
             fi
+            _auto_route_gpu_sibling
             if [[ "$PROFILE" == "e3sm" ]] && _e3sm_machine_is_generic "$MACHINE_NAME"; then
                 E3SM_LOCAL_FALLBACK=yes
                 _suggest_e3sm_fallback_config "$MACHINE_NAME" "--machine=auto matched no curated machine"
@@ -1359,21 +1384,7 @@ apply_machine_defaults() {
             MACHINE_NAME="$resolved"
             reset_machine_meta
             "machine_${MACHINE_NAME}_meta"
-            # Host detection cannot tell CPU from GPU partitions that share
-            # login nodes (pm-cpu / pm-gpu, muller-*, alvarez-*). If the user
-            # asked for a *gpu compiler (gnugpu, intelgpu, nvidiagpu, ...) and
-            # the detected CIME machine is a "-cpu" one, switch to its "-gpu"
-            # sibling when E3SM's config_machines.xml has it.
-            if [[ "$PROFILE" == "e3sm" && "$COMPILER_FAMILY" == *gpu \
-                  && "$MACHINE_META_E3SM_NAME" == *-cpu ]]; then
-                local gpu_sibling="${MACHINE_META_E3SM_NAME%-cpu}-gpu"
-                _ensure_cime_xml
-                if _e3sm_machine_exists "$gpu_sibling"; then
-                    log "--machine=auto resolved to $MACHINE_META_E3SM_NAME but --compiler=$COMPILER_FAMILY is a GPU compiler; using $gpu_sibling"
-                    MACHINE_NAME="$gpu_sibling"
-                    synthesize_cime_machine_meta "$MACHINE_NAME"
-                fi
-            fi
+            _auto_route_gpu_sibling
         fi
     else
         MACHINE_NAME="$requested"
@@ -1607,7 +1618,32 @@ apply_e3sm_profile() {
     # apply_machine_defaults; probe_local_tpls + resolve_all_tpls take it
     # from here (standalone-equivalent: reuse local TPLs, build the rest).
     if [[ "$E3SM_LOCAL_FALLBACK" == "yes" ]]; then
-        log "e3sm profile: skipping CIME env load (generic/unmatched machine); local TPL probing + on-demand builds will be used"
+        # A module-less entry can still export <environment_variables>
+        # (compilers, TPL roots; e.g. ghci, eddi). Apply those from the
+        # bundled resolver when the entry is in the XML we have; local
+        # probing then only fills the roots that are still unset.
+        local fb_helper fb_env
+        fb_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
+        if [[ -n "${MACHINE_META_E3SM_NAME:-}" && -f "$(_cime_xml_path)" && -f "$fb_helper" ]] \
+           && command -v python3 >/dev/null 2>&1 \
+           && _e3sm_machine_exists "$MACHINE_META_E3SM_NAME"; then
+            fb_env="$(mktemp -t e3sm_env.XXXXXX.sh)"
+            if python3 "$fb_helper" --machine="$MACHINE_META_E3SM_NAME" \
+                    --compiler="${COMPILER_FAMILY:-$MACHINE_META_DEFAULT_COMPILER}" \
+                    --e3sm-xml="$(_cime_xml_path)" > "$fb_env" 2>/dev/null; then
+                if grep -q '^export ' "$fb_env"; then
+                    log "e3sm profile: applying <environment_variables> of module-less entry $MACHINE_META_E3SM_NAME ($fb_env)"
+                    set +e
+                    # shellcheck disable=SC1090
+                    source "$fb_env" 2>/dev/null
+                    set -e
+                    adapt_e3sm_env_to_install_moab_vars
+                fi
+            else
+                warn "e3sm profile: could not read <environment_variables> for $MACHINE_META_E3SM_NAME from $(_cime_xml_path); continuing without them"
+            fi
+        fi
+        log "e3sm profile: no CIME modules to load (generic/unmatched machine); local TPL probing + on-demand builds fill the remaining TPL roots"
         return 0
     fi
 
@@ -2344,22 +2380,25 @@ probe_local_tpls() {
         # 3. Parallel/serial pre-checks (same facts resolve_all_tpls'
         #    validators die on -- skip the probe instead of dying).
         if [[ "$t" == "hdf5" ]]; then
-            local st=2; _hdf5_parallel_status "$root" || st=$?
+            local st=0; _hdf5_parallel_status "$root" || st=$?
             if [[ "$SERIAL_BUILD" == "yes" && $st -eq 0 ]] || [[ "$SERIAL_BUILD" != "yes" && $st -eq 1 ]]; then
                 warn "local TPL probe: not reusing HDF5 at $root ($src): $([[ "$SERIAL_BUILD" == "yes" ]] && echo parallel || echo serial) build does not match this build; pass --hdf5-root=PATH to force it"
                 continue
             fi
         fi
-        if [[ "$t" == "netcdf" && "$SERIAL_BUILD" != "yes" ]]; then
-            local ncc="" par_ok=no
-            if [[ -x "$root/bin/nc-config" ]]; then ncc="$root/bin/nc-config"; fi
-            if [[ -n "$ncc" ]] && "$ncc" --all 2>/dev/null | grep -qE -- '--has-parallel[[:space:]]*->[[:space:]]*yes'; then
-                par_ok=yes
-            elif [[ -f "$root/include/netcdf_par.h" ]]; then
-                par_ok=yes
+        if [[ "$t" == "netcdf" ]]; then
+            # Same checks resolve_all_tpls applies (NetCDF-4 support, and
+            # parallel I/O matching --serial-build), run in a subshell so a
+            # failing candidate is skipped instead of ending the install.
+            if ! ( validate_netcdf4_dependency "$root" "${HDF5_ROOT:-}" ) >/dev/null 2>&1; then
+                warn "local TPL probe: not reusing NetCDF-C at $root ($src): it fails the NetCDF-4 / $([[ "$SERIAL_BUILD" == "yes" ]] && echo serial || echo parallel)-I/O checks for this build; pass --netcdf-root=PATH to force it"
+                continue
             fi
-            if [[ "$par_ok" != "yes" ]]; then
-                warn "local TPL probe: not reusing NetCDF-C at $root ($src): no parallel I/O detected (nc-config --has-parallel / netcdf_par.h); pass --netcdf-root=PATH to force it"
+            # The validator proceeds on trust when it finds no build facts at
+            # all; a probe should not, so keep requiring some parallel evidence.
+            if [[ "$SERIAL_BUILD" != "yes" && ! -x "$root/bin/nc-config" \
+                  && ! -f "$root/include/netcdf_meta.h" && ! -f "$root/include/netcdf_par.h" ]]; then
+                warn "local TPL probe: not reusing NetCDF-C at $root ($src): no nc-config, netcdf_meta.h or netcdf_par.h to confirm parallel I/O; pass --netcdf-root=PATH to force it"
                 continue
             fi
         fi
