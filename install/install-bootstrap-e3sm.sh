@@ -8,12 +8,12 @@
 # CONTRIBUTING-MACHINES.md, and defaults to --profile=e3sm (a plain
 # --profile=standalone later in argv still wins).
 #
-# --e3sm-root=PATH/$E3SM_ROOT is optional -- install-moab.sh's preferred
-# query_machine_env tier self-bootstraps E3SM's config from GitHub when it's
-# omitted (requires git, python3 >= 3.9, network). It's required only if
-# that tier is unavailable and install-moab.sh falls back to the bundled
-# e3sm_env.py, which has no fetch capability. See INSTALL-MOAB.md's
-# "E3SM env resolution" section.
+# --e3sm-root=PATH/$E3SM_ROOT is optional -- install-moab.sh only needs E3SM's
+# config_machines.xml: from --e3sm-xml=PATH|URL, else $E3SM_ROOT's copy, else
+# fetched from E3SM's master branch on GitHub and cached (for another
+# revision pass --e3sm-xml=URL, or set E3SM_CONFIG_MACHINES_URL). It is parsed
+# directly by the bundled e3sm_env.py (python3, stdlib only). See
+# INSTALL-MOAB.md's "E3SM env resolution" section.
 #
 # General MOAB users without an E3SM checkout: use install-bootstrap.sh
 # instead, which skips these E3SM-only extras.
@@ -35,12 +35,11 @@
 # Configuration: CLI flags (preferred for the curl|bash pattern -- args
 # survive the pipe naturally) OR env vars. Flags take precedence over env.
 #
-#     --bootstrap-branch=NAME     Branch / tag to fetch       (default: main)
 #     --bootstrap-repo=URL        Raw-URL base for the repo   (default: GitHub sigma-toolkit/MOAB)
+#                                 Scripts are always fetched from its 'main' branch.
 #     --bootstrap-dir=PATH        Where to download install/  (default: $PWD/install)
 #     --bootstrap-refresh         Force re-download even if cache present
 #
-#     INSTALL_MOAB_BRANCH         (same; env-var fallback)
 #     INSTALL_MOAB_REPO_RAW_URL   (same)
 #     INSTALL_MOAB_DIR            (same)
 #     INSTALL_MOAB_REFRESH=yes    (same)
@@ -76,11 +75,9 @@ if [[ -f "$_common_local" ]]; then
     # shellcheck disable=SC1091
     source "$_common_local"
 else
-    _boot_branch="${INSTALL_MOAB_BRANCH:-main}"
     _boot_repo="${INSTALL_MOAB_REPO_RAW_URL:-https://raw.githubusercontent.com/sigma-toolkit/MOAB}"
     for _a in "$@"; do
         case "$_a" in
-            --bootstrap-branch=*) _boot_branch="${_a#*=}" ;;
             --bootstrap-repo=*)   _boot_repo="${_a#*=}" ;;
         esac
     done
@@ -94,15 +91,21 @@ else
         echo "[$BOOT_LABEL] ERROR: neither 'curl' nor 'wget' is on PATH; install one and retry" >&2
         exit 1
     fi
-    # Try the name as a branch first (refs/heads/ stays unambiguous for names
-    # containing slashes), then as given: a tag, commit or full ref.
+    # Install scripts always come from main; fetch through refs/heads/ first,
+    # then the bare name, matching bootstrap_run's own probe.
     _common_path="install/scripts/bootstrap-common.sh"
-    _get "$_boot_repo/refs/heads/$_boot_branch/$_common_path" \
-        || _get "$_boot_repo/$_boot_branch/$_common_path" \
-        || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_path for '$_boot_branch' from $_boot_repo" >&2; exit 1; }
+    _get "$_boot_repo/refs/heads/main/$_common_path" \
+        || _get "$_boot_repo/main/$_common_path" \
+        || { echo "[$BOOT_LABEL] ERROR: failed to fetch $_common_path from main of $_boot_repo" >&2; exit 1; }
     # shellcheck disable=SC1090
     source "$_common_tmp"
-    unset _boot_branch _boot_repo _a _common_path _common_tmp
+    # Sourced content is in memory now; remove the temp file here because
+    # bootstrap_run exec's install-moab.sh and an EXIT trap would never fire.
+    rm -f "$_common_tmp"; trap - EXIT
+    # Make bootstrap_run fetch from the same repo this stub used, so a stale
+    # bootstrap-common.sh default can't send it somewhere else.
+    INSTALL_MOAB_REPO_RAW_URL="$_boot_repo"
+    unset _boot_repo _a _common_path _common_tmp
     unset -f _get
 fi
 unset _common_local

@@ -93,14 +93,34 @@ def translate_value(raw):
     return (out, True)
 
 
+def _attr_matches(pattern, value):
+    """CIME treats compiler=/mpilib= attributes as regexes anchored to the full
+    value (e.g. compiler="gnu.*" matches gnu and gnugpu; compiler="gnu" matches
+    only gnu), and a leading '!' negates the match (compiler="!nvidia" applies
+    to every compiler but nvidia); see EnvMachSpecific._match in CIME's
+    CIME/XML/env_mach_specific.py. Fall back to plain equality if the pattern
+    is not a valid regex."""
+    negate = pattern.startswith("!")
+    if negate:
+        pattern = pattern[1:]
+    if pattern == value:
+        hit = True
+    else:
+        try:
+            hit = re.fullmatch(pattern, value) is not None
+        except re.error:
+            hit = False
+    return hit != negate
+
+
 def block_matches(attrs, compiler, mpilib):
     """A compiler/mpilib-attributed block applies if its attrs match the request.
     Blocks with BUILD_THREADED are skipped (we don't build MOAB threaded here)."""
     if "BUILD_THREADED" in attrs:
         return False
-    if "compiler" in attrs and attrs["compiler"] != compiler:
+    if "compiler" in attrs and not _attr_matches(attrs["compiler"], compiler):
         return False
-    if "mpilib" in attrs and attrs["mpilib"] != mpilib:
+    if "mpilib" in attrs and not _attr_matches(attrs["mpilib"], mpilib):
         return False
     # debug_compiler, build_threaded etc. handled implicitly by the attr filter
     return True
@@ -215,11 +235,11 @@ def emit_via_cime(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
 # ---------- Tier 2: direct XML fallback -------------------------------------------
 
 
-def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
+def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh", xml_file=None):
     """Pure-stdlib fallback: walk config_machines.xml with ElementTree."""
     import xml.etree.ElementTree as ET
 
-    xml_path = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
+    xml_path = xml_file if xml_file else e3sm_root / "cime_config" / "machines" / "config_machines.xml"
     tree = ET.parse(xml_path)
     root = tree.getroot()
     mach_node = root.find(f"./machine[@MACH='{machine}']")
@@ -315,8 +335,11 @@ def emit_via_xml(e3sm_root, machine, compiler, mpilib, shell_lang="sh"):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("--e3sm-root", required=True, type=Path,
+    ap.add_argument("--e3sm-root", type=Path, default=None,
                     help="Path to E3SM checkout (must contain cime_config/machines/config_machines.xml)")
+    ap.add_argument("--e3sm-xml", type=Path, default=None,
+                    help="Path to a standalone config_machines.xml; used instead of --e3sm-root "
+                         "(direct XML parse only, no CIME API)")
     ap.add_argument("--machine", required=True,
                     help="Machine name as it appears in config_machines.xml (e.g. bebop, pm-cpu)")
     ap.add_argument("--compiler", required=True,
@@ -329,11 +352,23 @@ def main():
                     help="Skip the CIME API tier; use direct XML parse only (for testing the fallback)")
     args = ap.parse_args()
 
-    e3sm_root = args.e3sm_root.resolve()
-    cm_xml = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
-    if not cm_xml.is_file():
-        sys.stderr.write(f"ERROR: not an E3SM checkout: {cm_xml} does not exist\n")
+    if args.e3sm_root is None and args.e3sm_xml is None:
+        sys.stderr.write("ERROR: one of --e3sm-root or --e3sm-xml is required\n")
         return 2
+    xml_file = None
+    if args.e3sm_root is not None:
+        e3sm_root = args.e3sm_root.resolve()
+        cm_xml = e3sm_root / "cime_config" / "machines" / "config_machines.xml"
+        if not cm_xml.is_file():
+            sys.stderr.write(f"ERROR: not an E3SM checkout: {cm_xml} does not exist\n")
+            return 2
+    else:
+        e3sm_root = None
+        xml_file = args.e3sm_xml.resolve()
+        if not xml_file.is_file():
+            sys.stderr.write(f"ERROR: --e3sm-xml {xml_file} does not exist\n")
+            return 2
+        args.no_cime = True   # CIME API needs a checkout
 
     if not args.no_cime:
         try:
@@ -351,7 +386,7 @@ def main():
 
     try:
         emit_via_xml(e3sm_root, args.machine, args.compiler, args.mpilib,
-                     shell_lang=args.shell_lang)
+                     shell_lang=args.shell_lang, xml_file=xml_file)
         return 0
     except SystemExit:
         raise

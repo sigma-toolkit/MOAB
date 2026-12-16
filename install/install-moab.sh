@@ -123,6 +123,13 @@ COMPILER_FAMILY="${COMPILER_FAMILY:-}"
 # E3SM users opt in explicitly via --profile=e3sm.
 PROFILE="${PROFILE:-standalone}"     # standalone | e3sm
 E3SM_ROOT="${E3SM_ROOT:-}"           # --profile=e3sm: optional if the query_machine_env tier self-bootstraps
+E3SM_XML="${E3SM_XML:-}"             # --e3sm-xml=PATH|URL: config_machines.xml directly (file, or URL to fetch+cache)
+# Set when --machine=auto (or an explicit generic entry) resolved to a CIME
+# machine that carries no <modules> block (mac, linux-generic, ...): there is
+# no CIME env to load, so the e3sm tier is skipped and the build falls back
+# to probing this host for reusable local TPLs + building the rest on demand.
+E3SM_LOCAL_FALLBACK="${E3SM_LOCAL_FALLBACK:-no}"
+CIME_XML_FILE=""                     # resolved config_machines.xml (see _ensure_cime_xml)
 ASSUME_YES="${ASSUME_YES:-no}"       # Bypass the e3sm-profile env confirmation prompt
 
 # --profile=e3sm env resolution: prefer vijaysm/e3sm-machine-env's
@@ -132,6 +139,10 @@ ASSUME_YES="${ASSUME_YES:-no}"       # Bypass the e3sm-profile env confirmation 
 # automatically. Falls back to the bundled scripts/e3sm_env.py when python3
 # is too old, git/network is unavailable, or the fetch fails.
 SKIP_QUERY_MACHINE_ENV="${SKIP_QUERY_MACHINE_ENV:-no}"
+# Opt-in: the third-party query_machine_env tool tracks upstream CIME and has
+# broken against it; the default is the bundled e3sm_env.py on a fetched/local
+# config_machines.xml (no user-side tool install).
+USE_QUERY_MACHINE_ENV="${USE_QUERY_MACHINE_ENV:-no}"
 QUERY_MACHINE_ENV_REPO="${QUERY_MACHINE_ENV_REPO:-https://github.com/vijaysm/e3sm-machine-env}"
 QUERY_MACHINE_ENV_BRANCH="${QUERY_MACHINE_ENV_BRANCH:-main}"
 
@@ -438,8 +449,166 @@ is_known_machine() {
 # The curated DB is the convenience path (auto-detect, hand-tuned notes,
 # validated dates); CIME-discovered entries are best-effort.
 
+# Effective TPL prefix before the TPL_PREFIX recompute below (which runs
+# after machine resolution): if --prefix changed but --tpl-prefix didn't,
+# TPL_PREFIX still holds the $HOME/install/MOAB default -- mirror it here.
+_effective_tpl_prefix() {
+    if [[ "$TPL_PREFIX" == "$HOME/install/MOAB/tpls" && "$PREFIX_PATH" != "$HOME/install/MOAB" ]]; then
+        printf '%s/tpls' "$PREFIX_PATH"
+    else
+        printf '%s' "$TPL_PREFIX"
+    fi
+}
+
+# Where a fetched config_machines.xml is cached.
+_cime_xml_cache_path() {
+    printf '%s/.e3sm-cache/config_machines.xml' "$(_effective_tpl_prefix)"
+}
+
+# The config_machines.xml to consult, in order: an already-resolved file
+# (_ensure_cime_xml), --e3sm-xml/$E3SM_XML as a file, $E3SM_ROOT's copy,
+# the fetched cache. Falls back to the $E3SM_ROOT path (which may not
+# exist) so error messages name the expected location.
 _cime_xml_path() {
-    printf '%s' "${E3SM_ROOT:-}/cime_config/machines/config_machines.xml"
+    if [[ -n "${CIME_XML_FILE:-}" ]]; then
+        printf '%s' "$CIME_XML_FILE"
+    elif [[ -n "${E3SM_XML:-}" && -f "$E3SM_XML" ]]; then
+        printf '%s' "$E3SM_XML"
+    elif [[ -n "${E3SM_ROOT:-}" && -f "${E3SM_ROOT}/cime_config/machines/config_machines.xml" ]]; then
+        printf '%s' "${E3SM_ROOT}/cime_config/machines/config_machines.xml"
+    elif [[ -f "$(_cime_xml_cache_path)" ]]; then
+        printf '%s' "$(_cime_xml_cache_path)"
+    else
+        printf '%s' "${E3SM_ROOT:-}/cime_config/machines/config_machines.xml"
+    fi
+}
+
+# Fetch a config_machines.xml URL into the cache. Returns 0 on success
+# (and sets CIME_XML_FILE), 1 otherwise -- callers treat failure as
+# "no XML available" and fall back to generic/OS detection, never fatal.
+_fetch_cime_xml() {
+    local url="$1" dest lc; dest="$(_cime_xml_cache_path)"
+    mkdir -p "$(dirname "$dest")" 2>/dev/null || return 1
+    lc="$(mktemp -t cime_xml.XXXXXX 2>/dev/null || printf '%s/.tmp.$$' "$dest")"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 10 --max-time 60 -o "$lc" "$url" 2>/dev/null || { rm -f "$lc"; return 1; }
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -T 30 -O "$lc" "$url" 2>/dev/null || { rm -f "$lc"; return 1; }
+    else
+        rm -f "$lc"; return 1
+    fi
+    if ! grep -q '<machine MACH=' "$lc" 2>/dev/null; then rm -f "$lc"; return 1; fi
+    mv "$lc" "$dest" 2>/dev/null || return 1
+    CIME_XML_FILE="$dest"
+    return 0
+}
+
+# Resolve CIME_XML_FILE from, in order: $E3SM_ROOT's copy, --e3sm-xml as a
+# file or URL, the fetched cache, or a fresh fetch of E3SM's
+# config_machines.xml from GitHub. Only the matching/generic fallbacks in
+# apply_machine_defaults call this -- a curated machine never needs the
+# XML at this stage. Fetching is skipped when MOAB_NO_E3SM_XML_FETCH=yes
+# or --skip-query-machine-env is given (offline), and any failure is
+# non-fatal. Must run in the main shell (not $(...)) so CIME_XML_FILE sticks.
+E3SM_CONFIG_MACHINES_URL="${E3SM_CONFIG_MACHINES_URL:-https://raw.githubusercontent.com/E3SM-Project/E3SM/master/cime_config/machines/config_machines.xml}"
+_ensure_cime_xml() {
+    [[ -n "${CIME_XML_FILE:-}" && -f "$CIME_XML_FILE" ]] && return 0
+    if [[ -n "${E3SM_ROOT:-}" && -f "${E3SM_ROOT}/cime_config/machines/config_machines.xml" ]]; then
+        CIME_XML_FILE="${E3SM_ROOT}/cime_config/machines/config_machines.xml"; return 0
+    fi
+    if [[ -n "${E3SM_XML:-}" ]]; then
+        case "$E3SM_XML" in
+            *://*) _fetch_cime_xml "$E3SM_XML" && return 0 ;;
+            *) [[ -f "$E3SM_XML" ]] && { CIME_XML_FILE="$E3SM_XML"; return 0; } ;;
+        esac
+    fi
+    if [[ -f "$(_cime_xml_cache_path)" ]]; then
+        CIME_XML_FILE="$(_cime_xml_cache_path)"; return 0
+    fi
+    if [[ "$PROFILE" == "e3sm" && "${MOAB_NO_E3SM_XML_FETCH:-no}" != "yes" \
+       && "${SKIP_QUERY_MACHINE_ENV:-no}" != "yes" ]]; then
+        log "No local config_machines.xml found; fetching E3SM's from GitHub -> $(_cime_xml_cache_path)"
+        _fetch_cime_xml "$E3SM_CONFIG_MACHINES_URL" && return 0
+        warn "could not fetch config_machines.xml (offline?); continuing without it (generic/OS machine detection + local TPL probing)"
+    fi
+    # Always 0: callers run this in the main flow under `set -e` and check
+    # availability via `[[ -f "$(_cime_xml_path)" ]]` instead.
+    return 0
+}
+
+# Identify this host in config_machines.xml and print the MACH name:
+#   1. $MACH (if set and present in the XML)
+#   2. hostname (full or short) == MACH, case-insensitive
+#   3. a machine's <NODENAME_REGEX>, with CIME's rules: "$ENV{VAR}:value"
+#      matches when $VAR == value; otherwise a regex matched at the start
+#      of the full or short hostname
+#   4. OS fallback: the unique <OS>$this_os</OS> entry (Darwin -> mac),
+#      or linux-generic on Linux
+# If no XML is available, step 4's hardcoded equivalents apply
+# (Darwin -> mac, Linux -> linux-generic; both are real CIME entries --
+# see install/E3SM-MACHINES.md). Prints nothing if nothing matches.
+_detect_machine_from_cime_xml() {
+    local xml host short osname
+    xml="$(_cime_xml_path)"
+    host="$(_hn)"; short="${host%%.*}"
+    osname="$(uname -s 2>/dev/null || true)"
+    if [[ -n "${MACH:-}" && -f "$xml" ]] && _e3sm_machine_exists "$MACH"; then
+        printf '%s' "$MACH"; return 0
+    fi
+    if [[ -f "$xml" ]] && command -v python3 >/dev/null 2>&1; then
+        local found
+        found="$(python3 - "$xml" "$host" "$short" "$osname" 2>/dev/null <<'PYEOF'
+import os, re, sys
+import xml.etree.ElementTree as ET
+xml_path, host, short, osname = sys.argv[1:5]
+try:
+    root = ET.parse(xml_path).getroot()
+except Exception:
+    sys.exit(0)
+machines = [m for m in root.iter("machine") if m.get("MACH")]
+for m in machines:
+    if m.get("MACH").lower() in (host.lower(), short.lower()):
+        print(m.get("MACH")); sys.exit(0)
+# Same rules as CIME's Machines._probe_machine_name_one_guess_v2 (CIME/XML/
+# machines.py): "$ENV{VAR}:value" matches when $VAR equals value (unset VAR:
+# no match); anything else is a regex matched (re.match) against the host.
+env_ref = re.compile(r"\$ENV\{([^}]*)\}")
+subjects = [host, short]
+for m in machines:
+    pat = (m.findtext("NODENAME_REGEX") or "").strip()
+    if not pat:
+        continue
+    if pat.startswith("$ENV"):
+        unresolved = [v for v in env_ref.findall(pat) if v not in os.environ]
+        if unresolved:
+            continue
+        val = env_ref.sub(lambda e: os.environ[e.group(1)], pat)
+        if val.count(":") == 1:
+            got, want = val.split(":")
+            if got == want:
+                print(m.get("MACH")); sys.exit(0)
+        continue
+    try:
+        if any(re.match(pat, s) for s in subjects):
+            print(m.get("MACH")); sys.exit(0)
+    except re.error:
+        continue
+if osname == "Linux":
+    for m in machines:
+        if m.get("MACH") == "linux-generic":
+            print(m.get("MACH")); sys.exit(0)
+os_matches = [m.get("MACH") for m in machines
+              if (m.findtext("OS") or "").strip() == osname]
+if len(os_matches) == 1:
+    print(os_matches[0])
+PYEOF
+)"
+        if [[ -n "$found" ]]; then printf '%s' "$found"; return 0; fi
+    fi
+    case "$osname" in
+        Darwin) printf 'mac' ;;
+        Linux)  printf 'linux-generic' ;;
+    esac
 }
 
 # Returns 0 if $1 is defined as <machine MACH="$1"> in config_machines.xml.
@@ -489,6 +658,74 @@ synthesize_cime_machine_meta() {
     MACHINE_META_STANDALONE_HINT=""
     MACHINE_META_LAST_VALIDATED="auto-discovered"
     MACHINE_META_NOTES="Synthesized from config_machines.xml. Not in install-moab.sh's curated list -- if you'll use this machine regularly, consider adding a hand-tuned entry per install/CONTRIBUTING-MACHINES.md."
+}
+
+# Synthesize meta for a generic/OS-matched machine (mac, linux-generic)
+# when no config_machines.xml is available to read it from. Both entries
+# declare a single 'gnu' compiler in E3SM.
+synthesize_generic_machine_meta() {
+    local name="$1"
+    reset_machine_meta
+    MACHINE_META_E3SM_NAME="$name"
+    MACHINE_META_DEFAULT_COMPILER="gnu"
+    MACHINE_META_SUPPORTED_COMPILERS="gnu"
+    MACHINE_META_LAST_VALIDATED="auto-discovered"
+    MACHINE_META_NOTES="Generic CIME entry '$name' (no <modules> block in config_machines.xml): the e3sm profile has no modules/env to load here, so install-moab.sh falls back to reusing this host's local TPLs (PATH tools, Homebrew, /opt, /usr/local) and building the rest on demand."
+}
+
+# True if $1's config_machines.xml entry carries no <modules> block at
+# all (mac, linux-generic, WSL2-style entries): the e3sm env tier would
+# load nothing, so the local-TPL fallback applies. Without a readable
+# XML, the known module-less generic names count as generic.
+_e3sm_machine_is_generic() {
+    local name="$1" xml
+    case "$name" in
+        mac|linux-generic|WSL2) return 0 ;;
+    esac
+    xml="$(_cime_xml_path)"
+    [[ -f "$xml" ]] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 - "$xml" "$name" >/dev/null 2>&1 <<'PYEOF'
+import sys
+import xml.etree.ElementTree as ET
+try:
+    root = ET.parse(sys.argv[1]).getroot()
+except Exception:
+    sys.exit(1)
+for m in root.iter("machine"):
+    if m.get("MACH") == sys.argv[2]:
+        sys.exit(0 if not m.findall("./module_system/modules") else 1)
+sys.exit(1)
+PYEOF
+}
+
+# Print (always-visible warnings) why the plain e3sm-env path is being
+# skipped and what explicit command to run instead. $1 = matched machine
+# name (may be empty), $2 = one-line reason.
+_suggest_e3sm_fallback_config() {
+    local matched="$1" reason="$2" host osname suggested xmlsrc=""
+    host="$(_hn)"; osname="$(uname -s 2>/dev/null || true)"
+    suggested="${matched:-}"
+    if [[ -z "$suggested" ]]; then
+        case "$osname" in
+            Darwin) suggested="mac" ;;
+            Linux)  suggested="linux-generic" ;;
+            *)      suggested="NAME" ;;
+        esac
+    fi
+    if [[ -f "$(_cime_xml_path)" ]]; then xmlsrc="$(_cime_xml_path)"; else xmlsrc="(no local/fetched config_machines.xml)"; fi
+    warn "--profile=e3sm: $reason"
+    warn "  host: $host ($(uname -s 2>/dev/null || echo '?')/$(uname -m 2>/dev/null || echo '?')); E3SM config_machines.xml: $xmlsrc"
+    if [[ -n "$matched" ]]; then
+        warn "  matched E3SM entry '$matched' (compiler: ${COMPILER_FAMILY:-$MACHINE_META_DEFAULT_COMPILER}), which has no <modules> block -- there is no CIME environment to load on this host"
+    else
+        warn "  no curated or config_machines.xml entry matched this host"
+    fi
+    warn "  falling back to a standalone-equivalent build: probing this host for reusable local TPLs (nc-config/h5cc/mpicc on PATH, Homebrew, /opt, /usr/local) and building the rest on demand"
+    warn "  suggested explicit configuration:"
+    warn "    install-moab.sh --profile=e3sm --machine=$suggested:${COMPILER_FAMILY:-gnu} --yes [options]   # $suggested: no CIME modules; local-TPL fallback as below"
+    warn "    install-moab.sh --profile=standalone [options]                                  # trust your loaded environment, no E3SM machinery"
+    warn "  pin any TPL the probe should not reuse with --<tpl>-root=PATH (e.g. --hdf5-root=${HDF5_ROOT:-PATH}); see --list-machines for all entries"
 }
 
 #-----------------------------------------------------------------------------
@@ -673,6 +910,14 @@ Common options:
                         the bundled scripts/e3sm_env.py, which has no fetch
                         capability. When given, must contain
                         cime_config/machines/config_machines.xml.
+  --use-query-machine-env
+                        Under --profile=e3sm, opt in to the lazily-fetched
+                        vijaysm/e3sm-machine-env query_machine_env tool
+                        (falls back to the default path if it fails). The
+                        default is the bundled scripts/e3sm_env.py reading
+                        E3SM's config_machines.xml, fetched from GitHub
+                        (raw.githubusercontent.com) unless --e3sm-root or
+                        --e3sm-xml supplies a local copy.
   --skip-query-machine-env
                         Under --profile=e3sm, skip the lazily-fetched
                         vijaysm/e3sm-machine-env query_machine_env tool and
@@ -685,9 +930,27 @@ Common options:
                         to ASSUME_YES=yes.
   --machine=NAME        Use the named machine entry from the database. NAME=auto
                         (default) auto-detects via hostname/NERSC_HOST/
-                        LMOD_SYSTEM_NAME. Pass --list-machines to see all entries.
-                        Shortcut: --machine=NAME:COMPILER (e.g. perlmutter:intel)
-                        is equivalent to --machine=NAME --compiler=COMPILER.
+                        LMOD_SYSTEM_NAME; failing a curated match it looks
+                        the host up in E3SM's config_machines.xml (MACH,
+                        <NODENAME_REGEX>, then the generic <OS> entry:
+                        mac on Darwin, linux-generic on Linux). A matched
+                        entry with no <modules> block (mac, linux-generic)
+                        has no CIME modules to load: the script prints a
+                        suggested explicit configuration, applies the
+                        entry's <environment_variables> (if any), and
+                        probes this host for the remaining TPLs (PATH
+                        config tools, Homebrew, /opt, /usr/local) plus
+                        on-demand builds. Pass --list-machines to see all
+                        entries. Shortcut: --machine=NAME:COMPILER (e.g.
+                        perlmutter:intel) is equivalent to --machine=NAME
+                        --compiler=COMPILER.
+  --e3sm-xml=PATH|URL   config_machines.xml directly (with --profile=e3sm):
+                        a local file, or a URL to fetch once and cache
+                        under \$TPL_PREFIX/.e3sm-cache. Used when no
+                        --e3sm-root checkout is available; otherwise the
+                        XML is taken from \$E3SM_ROOT, then the cache, then
+                        fetched from the E3SM GitHub repo (e3sm profile
+                        only; set MOAB_NO_E3SM_XML_FETCH=yes to disable).
   --compiler=NAME       Compiler family on the chosen machine (gnu, intel, cray,
                         nvidia, aocc, ...). Defaults to the machine entry's
                         default_compiler. Used by --profile=e3sm; informational otherwise.
@@ -761,7 +1024,7 @@ EOF
 # parser below only handles the `=` form, so this rewrite makes both
 # work without duplicating cases. Boolean flags (--dry-run, --shared,
 # --list-machines, etc.) are not in the list and pass through unchanged.
-_VALUE_FLAGS_RE='^(--prefix|--tpl-prefix|--build-dir|--src-dir|--moab-repo|--moab-branch|--jobs|--build-system|--mpi-root|--hdf5-root|--netcdf-root|--pnetcdf-root|--eigen-root|--eigen3-root|--zoltan-root|--tempestremap-root|--metis-root|--parmetis-root|--tpl-archives-dir|--cc|--cxx|--fc|--f77|--extra|--extra-zoltan|--extra-tempestremap|--extra-hdf5|--extra-netcdf|--extra-pnetcdf|--extra-metis|--extra-parmetis|--blaslapack-root|--cppflags|--cxxflags|--machine|--compiler|--profile|--e3sm-root)$'
+_VALUE_FLAGS_RE='^(--prefix|--tpl-prefix|--build-dir|--src-dir|--moab-repo|--moab-branch|--jobs|--build-system|--mpi-root|--hdf5-root|--netcdf-root|--pnetcdf-root|--eigen-root|--eigen3-root|--zoltan-root|--tempestremap-root|--metis-root|--parmetis-root|--tpl-archives-dir|--cc|--cxx|--fc|--f77|--extra|--extra-zoltan|--extra-tempestremap|--extra-hdf5|--extra-netcdf|--extra-pnetcdf|--extra-metis|--extra-parmetis|--blaslapack-root|--cppflags|--cxxflags|--machine|--compiler|--profile|--e3sm-root|--e3sm-xml)$'
 _NORMALIZED_ARGS=()
 while [[ $# -gt 0 ]]; do
     if [[ "$1" =~ $_VALUE_FLAGS_RE ]]; then
@@ -836,6 +1099,7 @@ while [[ $# -gt 0 ]]; do
         --reconfigure)     RECONFIGURE=yes ;;
         --skip-mpi-validation) SKIP_MPI_VALIDATION=yes ;;
         --skip-query-machine-env) SKIP_QUERY_MACHINE_ENV=yes ;;
+        --use-query-machine-env)  USE_QUERY_MACHINE_ENV=yes ;;
         --serial-build)    SERIAL_BUILD=yes ;;
         --no-tail)         TAIL_LOGS=no ;;
         --verbose|-v)      VERBOSE=yes ;;
@@ -867,6 +1131,7 @@ while [[ $# -gt 0 ]]; do
         --self-check)            _SELF_CHECK=yes ;;
         --profile=*)             PROFILE="${1#*=}" ;;
         --e3sm-root=*)           E3SM_ROOT="${1#*=}" ;;
+        --e3sm-xml=*)            E3SM_XML="${1#*=}" ;;
         --yes|-y|--no-confirm)   ASSUME_YES=yes ;;
         -h|--help)         usage; exit 0 ;;
         *) die "unknown option: $1 (use --help)" 1 ;;
@@ -910,6 +1175,18 @@ list_machines() {
     done
     printf '\n'
     [[ -n "$detected" ]] && printf '  * = auto-detected on this host (--machine=auto resolves to this)\n\n'
+    if [[ -z "$detected" ]]; then
+        # No curated match: --machine=auto falls through to config_machines.xml
+        # (local copy only here -- listing machines never fetches).
+        local auto_cime; auto_cime="$(_detect_machine_from_cime_xml)"
+        if [[ -n "$auto_cime" ]]; then
+            printf '  --machine=auto on this host matches no curated entry; it resolves via config_machines.xml to %s\n' "$auto_cime"
+            if _e3sm_machine_is_generic "$auto_cime"; then
+                printf '    (%s has no <modules> block: --profile=e3sm falls back to local TPL probing + on-demand builds)\n' "$auto_cime"
+            fi
+            printf '\n'
+        fi
+    fi
 
     # When --e3sm-root is set, also show every CIME-known machine. Skip the
     # ones already covered by curated entries (matched by E3SM_NAME).
@@ -1032,12 +1309,38 @@ fi
 #-----------------------------------------------------------------------------
 # Resolution order:
 #   --machine=NAME       -> exact lookup, error if unknown
-#   --machine=auto       -> detect_machine (matches first registered match() that returns 0)
+#   --machine=auto       -> detect_machine (matches first registered match() that returns 0);
+#                           failing that, matched against E3SM's
+#                           config_machines.xml (MACH, <NODENAME_REGEX>, then
+#                           the generic <OS> entry -- mac on Darwin,
+#                           linux-generic on Linux)
 #   <unset>              -> same as auto
 # After resolution, the chosen machine's meta() is invoked, populating
 # MACHINE_META_* globals. --compiler=NAME, if not passed, defaults to
 # MACHINE_META_DEFAULT_COMPILER. The compiler family drives E3SM CIME env
 # resolution under --profile=e3sm and is informational otherwise.
+#
+# A resolved CIME entry with no <modules> block (mac, linux-generic, ...)
+# has no environment for the e3sm tier to load: instead of dying, the
+# script prints a suggested explicit configuration and sets
+# E3SM_LOCAL_FALLBACK=yes (local-TPL probing + on-demand builds).
+# --machine=auto only: host detection cannot tell CPU from GPU partitions
+# that share login nodes (pm-cpu / pm-gpu, muller-*, alvarez-*). If the user
+# asked for a *gpu compiler (gnugpu, intelgpu, nvidiagpu, ...) and the
+# detected CIME machine (curated or found in config_machines.xml) is a "-cpu"
+# one, switch to its "-gpu" sibling when E3SM's config_machines.xml has it.
+_auto_route_gpu_sibling() {
+    [[ "$PROFILE" == "e3sm" && "${COMPILER_FAMILY:-}" == *gpu \
+       && "${MACHINE_META_E3SM_NAME:-}" == *-cpu ]] || return 0
+    local gpu_sibling="${MACHINE_META_E3SM_NAME%-cpu}-gpu"
+    _ensure_cime_xml
+    if _e3sm_machine_exists "$gpu_sibling"; then
+        log "--machine=auto resolved to $MACHINE_META_E3SM_NAME but --compiler=$COMPILER_FAMILY is a GPU compiler; using $gpu_sibling"
+        MACHINE_NAME="$gpu_sibling"
+        synthesize_cime_machine_meta "$MACHINE_NAME"
+    fi
+}
+
 apply_machine_defaults() {
     local requested="${MACHINE_NAME:-auto}"
     local resolved=""
@@ -1045,42 +1348,94 @@ apply_machine_defaults() {
     if [[ "$requested" == "auto" || -z "$requested" ]]; then
         resolved="$(detect_machine)"
         if [[ -z "$resolved" ]]; then
-            # No registered match -- the orchestration banner will say so.
-            MACHINE_NAME=""
-            return 0
+            # No curated match. Look the host up in config_machines.xml
+            # ($E3SM_ROOT's copy, --e3sm-xml, the fetch cache, or a fresh
+            # fetch for the e3sm profile); the generic OS entry
+            # (mac/linux-generic) always matches when nothing else does.
+            [[ "$PROFILE" == "e3sm" ]] && _ensure_cime_xml
+            resolved="$(_detect_machine_from_cime_xml)"
+            if [[ -z "$resolved" ]]; then
+                # Nothing matched at all (exotic OS/host). Standalone
+                # carries on machine-less as before; e3sm falls back to
+                # local-TPL probing with a suggested configuration
+                # instead of dying.
+                MACHINE_NAME=""
+                if [[ "$PROFILE" == "e3sm" ]]; then
+                    E3SM_LOCAL_FALLBACK=yes
+                    _suggest_e3sm_fallback_config "" "--machine=auto matched no curated machine and no config_machines.xml entry"
+                fi
+                return 0
+            fi
+            MACHINE_NAME="$resolved"
+            if _e3sm_machine_exists "$MACHINE_NAME"; then
+                log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry,"
+                log "  but auto-detected in $(_cime_xml_path) -- using as-is."
+                synthesize_cime_machine_meta "$MACHINE_NAME"
+            else
+                synthesize_generic_machine_meta "$MACHINE_NAME"
+            fi
+            _auto_route_gpu_sibling
+            if [[ "$PROFILE" == "e3sm" ]] && _e3sm_machine_is_generic "$MACHINE_NAME"; then
+                E3SM_LOCAL_FALLBACK=yes
+                _suggest_e3sm_fallback_config "$MACHINE_NAME" "--machine=auto matched no curated machine"
+            fi
+            # Fall through to compiler defaulting/validation below.
+        else
+            MACHINE_NAME="$resolved"
+            reset_machine_meta
+            "machine_${MACHINE_NAME}_meta"
+            _auto_route_gpu_sibling
         fi
-        MACHINE_NAME="$resolved"
     else
         MACHINE_NAME="$requested"
-    fi
 
-    # Resolve metadata. Three paths:
-    #   1. Curated entry in MACHINE_REGISTRY -- use the hand-tuned meta()
-    #   2. Not curated, but exists in CIME XML and --profile=e3sm with
-    #      --e3sm-root set -- synthesize a minimal entry on the fly
-    #   3. Neither -- error with a hint about --list-machines and CIME
-    if is_known_machine "$MACHINE_NAME"; then
-        reset_machine_meta
-        "machine_${MACHINE_NAME}_meta"
-    elif [[ "$PROFILE" == "e3sm" && -n "${E3SM_ROOT:-}" ]] && _e3sm_machine_exists "$MACHINE_NAME"; then
-        log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry,"
-        log "  but found in $(_cime_xml_path) -- using as-is."
-        synthesize_cime_machine_meta "$MACHINE_NAME"
-    elif [[ "$PROFILE" == "e3sm" && -z "${E3SM_ROOT:-}" ]]; then
-        log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry."
-        log "  No --e3sm-root given to check locally -- passing it through to"
-        log "  query_machine_env, which self-bootstraps E3SM's"
-        log "  config_machines.xml and will validate it (or fail clearly if"
-        log "  the name is wrong)."
-        synthesize_cime_machine_meta "$MACHINE_NAME"
-    else
-        local hint="try --list-machines"
-        if [[ -n "${E3SM_ROOT:-}" ]]; then
-            hint="$hint --e3sm-root=$E3SM_ROOT  (shows all CIME-known machines)"
+        # Resolve metadata. Three paths:
+        #   1. Curated entry in MACHINE_REGISTRY -- use the hand-tuned meta()
+        #   2. Not curated, but exists in the resolved CIME XML
+        #      ($E3SM_ROOT / --e3sm-xml / fetched cache) -- synthesize
+        #   3. Neither -- error with a hint about --list-machines and CIME
+        #      (path 2's validation is what makes an explicit typo fail
+        #      cleanly; without any XML at all, an e3sm name is passed
+        #      through to query_machine_env, which validates it itself)
+        if is_known_machine "$MACHINE_NAME"; then
+            reset_machine_meta
+            "machine_${MACHINE_NAME}_meta"
+        elif [[ "$PROFILE" == "e3sm" ]]; then
+            _ensure_cime_xml
+            if _e3sm_machine_exists "$MACHINE_NAME"; then
+                log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry,"
+                log "  but found in $(_cime_xml_path) -- using as-is."
+                synthesize_cime_machine_meta "$MACHINE_NAME"
+            elif [[ -f "$(_cime_xml_path)" ]]; then
+                local hint="try --list-machines"
+                if [[ -n "${E3SM_ROOT:-}" ]]; then
+                    hint="$hint --e3sm-root=$E3SM_ROOT  (shows all CIME-known machines)"
+                else
+                    hint="$hint, or pass --e3sm-xml=PATH|URL / --e3sm-root=PATH to allow any machine from E3SM's config_machines.xml"
+                fi
+                die "unknown machine: $MACHINE_NAME ($hint)" 1
+            else
+                log "Machine '$MACHINE_NAME' not in install-moab.sh's curated registry."
+                log "  No config_machines.xml available to check locally -- passing"
+                log "  it through to query_machine_env, which self-bootstraps E3SM's"
+                log "  config_machines.xml and will validate it (or fail clearly if"
+                log "  the name is wrong)."
+                synthesize_cime_machine_meta "$MACHINE_NAME"
+            fi
         else
-            hint="$hint, or pass --e3sm-root=PATH to allow any machine from E3SM's config_machines.xml"
+            local hint="try --list-machines"
+            if [[ -n "${E3SM_ROOT:-}" ]]; then
+                hint="$hint --e3sm-root=$E3SM_ROOT  (shows all CIME-known machines)"
+            else
+                hint="$hint, or pass --e3sm-root=PATH to allow any machine from E3SM's config_machines.xml"
+            fi
+            die "unknown machine: $MACHINE_NAME ($hint)" 1
         fi
-        die "unknown machine: $MACHINE_NAME ($hint)" 1
+
+        if [[ "$PROFILE" == "e3sm" ]] && _e3sm_machine_is_generic "$MACHINE_NAME"; then
+            E3SM_LOCAL_FALLBACK=yes
+            _suggest_e3sm_fallback_config "$MACHINE_NAME" "--machine=$MACHINE_NAME is a generic CIME entry"
+        fi
     fi
 
     if [[ -z "$COMPILER_FAMILY" ]]; then
@@ -1205,6 +1560,9 @@ _derive_hdf5_root_from_netcdf() {
 # entry script and returns 0. Returns 1 (nothing on stdout) if the tool isn't
 # usable here -- caller falls back to scripts/e3sm_env.py.
 resolve_query_machine_env_tool() {
+    if [[ "$USE_QUERY_MACHINE_ENV" != "yes" ]]; then
+        return 1   # default: bundled e3sm_env.py on config_machines.xml
+    fi
     if [[ "$SKIP_QUERY_MACHINE_ENV" == "yes" ]]; then
         warn "query_machine_env: skipped (--skip-query-machine-env); using bundled e3sm_env.py"
         return 1
@@ -1254,22 +1612,61 @@ apply_e3sm_profile() {
         die "--e3sm-root=$E3SM_ROOT is not an E3SM checkout (no cime_config/machines/config_machines.xml found)" 2
     fi
 
+    # Generic/unmatched machine (--machine=auto on a non-curated host, or
+    # an explicit module-less CIME entry like mac/linux-generic): there is
+    # no CIME environment to load. The suggestion was already printed in
+    # apply_machine_defaults; probe_local_tpls + resolve_all_tpls take it
+    # from here (standalone-equivalent: reuse local TPLs, build the rest).
+    if [[ "$E3SM_LOCAL_FALLBACK" == "yes" ]]; then
+        # A module-less entry can still export <environment_variables>
+        # (compilers, TPL roots; e.g. ghci, eddi). Apply those from the
+        # bundled resolver when the entry is in the XML we have; local
+        # probing then only fills the roots that are still unset.
+        local fb_helper fb_env
+        fb_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
+        if [[ -n "${MACHINE_META_E3SM_NAME:-}" && -f "$(_cime_xml_path)" && -f "$fb_helper" ]] \
+           && command -v python3 >/dev/null 2>&1 \
+           && _e3sm_machine_exists "$MACHINE_META_E3SM_NAME"; then
+            fb_env="$(mktemp -t e3sm_env.XXXXXX.sh)"
+            if python3 "$fb_helper" --machine="$MACHINE_META_E3SM_NAME" \
+                    --compiler="${COMPILER_FAMILY:-$MACHINE_META_DEFAULT_COMPILER}" \
+                    --e3sm-xml="$(_cime_xml_path)" > "$fb_env" 2>/dev/null; then
+                if grep -q '^export ' "$fb_env"; then
+                    log "e3sm profile: applying <environment_variables> of module-less entry $MACHINE_META_E3SM_NAME ($fb_env)"
+                    set +e
+                    # shellcheck disable=SC1090
+                    source "$fb_env" 2>/dev/null
+                    set -e
+                    adapt_e3sm_env_to_install_moab_vars
+                fi
+            else
+                warn "e3sm profile: could not read <environment_variables> for $MACHINE_META_E3SM_NAME from $(_cime_xml_path); continuing without them"
+            fi
+        fi
+        log "e3sm profile: no CIME modules to load (generic/unmatched machine); local TPL probing + on-demand builds fill the remaining TPL roots"
+        return 0
+    fi
+
     # Need a machine entry with a non-empty E3SM_NAME mapping
     if [[ -z "${MACHINE_NAME:-}" ]]; then
-        die "--profile=e3sm requires a known machine; pass --machine=NAME (see --list-machines) or run on a registered host" 2
+        _suggest_e3sm_fallback_config "" "--profile=e3sm needs a machine this script can identify"
+        die "--profile=e3sm requires a known machine; see --list-machines, pass --e3sm-root=PATH/--e3sm-xml=PATH|URL, or use --profile=standalone (suggested configuration above)" 2
     fi
     if [[ -z "${MACHINE_META_E3SM_NAME:-}" ]]; then
         die "machine '$MACHINE_NAME' has no E3SM config_machines.xml mapping (MACHINE_META_E3SM_NAME is empty); use --profile=standalone or extend the entry" 2
     fi
 
-    # Prefer the lazily-fetched query_machine_env tool; fall back to the
-    # bundled scripts/e3sm_env.py when it's unavailable or unusable.
+    # Default: bundled scripts/e3sm_env.py on config_machines.xml (from
+    # --e3sm-root, --e3sm-xml, the cache, or fetched from E3SM's GitHub).
+    # --use-query-machine-env opts in to the lazily-fetched query_machine_env
+    # tool, which falls back to the bundled helper if it fails.
+    _ensure_cime_xml
     local helper helper_kind
     if helper="$(resolve_query_machine_env_tool)" && [[ -n "$helper" ]]; then
         helper_kind="query_machine_env"
     else
-        if [[ -z "$E3SM_ROOT" ]]; then
-            die "--profile=e3sm with no --e3sm-root=PATH/\$E3SM_ROOT requires the query_machine_env tier (it self-bootstraps E3SM's config); that tier is unavailable here (see warnings above -- needs git, python3 >= 3.9, and network, and must not be disabled via --skip-query-machine-env). Either pass --e3sm-root=PATH pointing at an E3SM checkout, or make the query_machine_env tier usable." 2
+        if [[ -z "$E3SM_ROOT" && ! -f "$(_cime_xml_path)" ]]; then
+            die "--profile=e3sm needs E3SM's config_machines.xml and could not obtain one (offline, or MOAB_NO_E3SM_XML_FETCH=yes / --skip-query-machine-env set). Pass --e3sm-xml=PATH|URL or --e3sm-root=PATH." 2
         fi
         helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
         [[ -f "$helper" ]] || die "e3sm_env.py not found at $helper" 2
@@ -1285,6 +1682,10 @@ apply_e3sm_profile() {
     local -a helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY")
     [[ -n "$E3SM_ROOT" ]] && helper_args+=(--e3sm-root="$E3SM_ROOT")
     [[ "$helper_kind" == "query_machine_env" ]] && helper_args+=(--format=sh)
+    # Bundled helper with no checkout: parse the (fetched/cached) XML directly.
+    if [[ "$helper_kind" == "e3sm_env.py" && -z "$E3SM_ROOT" ]]; then
+        helper_args+=(--e3sm-xml="$(_cime_xml_path)")
+    fi
 
     local tmp_env
     tmp_env="$(mktemp -t e3sm_env.XXXXXX.sh)"
@@ -1294,10 +1695,13 @@ apply_e3sm_profile() {
         # The lazily-fetched tool tracks upstream CIME and can break when the
         # two drift apart; the bundled helper only needs an E3SM checkout.
         local bundled; bundled="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/e3sm_env.py"
-        if [[ "$helper_kind" == "query_machine_env" && -n "$E3SM_ROOT" && -f "$bundled" ]]; then
-            warn "falling back to the bundled scripts/e3sm_env.py (uses --e3sm-root=$E3SM_ROOT)"
+        local bundled_src=""
+        if [[ -n "$E3SM_ROOT" ]]; then bundled_src="--e3sm-root=$E3SM_ROOT"
+        elif [[ -f "$(_cime_xml_path)" ]]; then bundled_src="--e3sm-xml=$(_cime_xml_path)"; fi
+        if [[ "$helper_kind" == "query_machine_env" && -n "$bundled_src" && -f "$bundled" ]]; then
+            warn "falling back to the bundled scripts/e3sm_env.py (uses ${bundled_src})"
             helper="$bundled"; helper_kind="e3sm_env.py"
-            helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY" --e3sm-root="$E3SM_ROOT")
+            helper_args=(--machine="$MACHINE_META_E3SM_NAME" --compiler="$COMPILER_FAMILY" "$bundled_src")
             python3 "$helper" "${helper_args[@]}" \
                 > "$tmp_env" 2> >(while IFS= read -r line; do warn "$helper_kind: $line"; done) \
                 || die "failed to derive E3SM environment for $MACHINE_META_E3SM_NAME / $COMPILER_FAMILY (both query_machine_env and e3sm_env.py failed)" 2
@@ -1392,7 +1796,10 @@ apply_e3sm_profile() {
                 EXTRA_TEMPESTREMAP_ARGS="$autodetect_extras"
                 log "Auto-set --extra-tempestremap from BLAS_ROOT/LAPACK_ROOT"
             fi
-            if [[ -z "$EXTRA_MOAB_ARGS" ]]; then
+            # --with-blas/--with-lapack are autotools configure options; CMake
+            # aborts on them ("Unknown argument --with-lapack=..."), so only
+            # pass them to MOAB when it is built with autotools.
+            if [[ -z "$EXTRA_MOAB_ARGS" && "$BUILD_SYSTEM" == "autotools" ]]; then
                 EXTRA_MOAB_ARGS="$autodetect_extras"
                 log "Auto-set --extra (MOAB) from BLAS_ROOT/LAPACK_ROOT"
             fi
@@ -1802,7 +2209,7 @@ tpl_root_headers() {
         pnetcdf)      printf '%s\n' include/pnetcdf.h ;;
         metis)        printf '%s\n' include/metis.h ;;
         parmetis)     printf '%s\n' include/parmetis.h ;;
-        zoltan)       printf '%s\n' include/zoltan.h ;;
+        zoltan)       printf '%s\n' include/zoltan.h include/trilinos/zoltan.h ;;
         tempestremap) printf '%s\n' include/TempestRemapAPI.h ;;
     esac
 }
@@ -1875,6 +2282,152 @@ default_tpl_label() {
     else
         printf 'default (%s profile)' "$PROFILE"
     fi
+}
+
+#-----------------------------------------------------------------------------
+# Local TPL probing (e3sm generic/unmatched-machine fallback only)
+#-----------------------------------------------------------------------------
+# When the e3sm profile has no CIME environment to give us (generic
+# mac/linux-generic entry, or an unmatched auto host), look for reusable
+# TPL installs already on this host instead of building everything:
+#   1. config tools on PATH (nc-config, h5cc/h5dump, pnetcdf-config,
+#      pkg-config for Eigen3; mpicc for MPI_ROOT)
+#   2. well-known prefixes (/opt/<tpl>, /usr/local, Homebrew's
+#      /opt/homebrew/opt/<pkg> and /usr/local/opt/<pkg>)
+# A candidate must look like a real install (tpl_root_looks_valid) and,
+# for HDF5/NetCDF-C, pass the same parallel-vs-serial pre-checks the
+# validators in resolve_all_tpls enforce -- a probe that fails them is
+# skipped with a warning, never fatal, and the TPL falls back to its
+# default (build on demand or off). Explicit flags and user env vars
+# always win: probing only fills TPLs with no request and no env root,
+# by exporting the canonical <TPL>_ROOT before resolve_all_tpls runs.
+probe_local_tpls() {
+    local t cand root src toolname tool pkg
+    local found_any=no
+    for t in $ALL_TPLS; do
+        local reqv="TPLREQ_$t"
+        [[ -n "${!reqv:-}" ]] && continue
+        local n skip=no
+        for n in $(tpl_env_names "$t"); do
+            [[ -n "${!n:-}" ]] && { skip=yes; break; }
+        done
+        [[ "$skip" == "yes" ]] && continue
+
+        root=""; src=""
+        # 1. PATH config tools.
+        case "$t" in
+            netcdf)
+                if tool="$(command -v nc-config 2>/dev/null)" && [[ -x "$tool" ]]; then
+                    cand="$("$tool" --prefix 2>/dev/null || true)"
+                    if [[ -n "$cand" ]] && tpl_root_looks_valid "$t" "$cand"; then
+                        root="$cand"; src="nc-config on PATH"
+                    fi
+                fi
+                ;;
+            hdf5)
+                for toolname in h5cc h5dump; do
+                    tool="$(command -v "$toolname" 2>/dev/null)" || continue
+                    cand="$(dirname "$(dirname "$tool")")"
+                    if tpl_root_looks_valid "$t" "$cand"; then
+                        root="$cand"; src="$toolname on PATH"; break
+                    fi
+                done
+                ;;
+            pnetcdf)
+                if tool="$(command -v pnetcdf-config 2>/dev/null)" && [[ -x "$tool" ]]; then
+                    cand="$("$tool" --prefix 2>/dev/null || true)"
+                    if [[ -n "$cand" ]] && tpl_root_looks_valid "$t" "$cand"; then
+                        root="$cand"; src="pnetcdf-config on PATH"
+                    fi
+                fi
+                ;;
+            eigen3)
+                if command -v pkg-config >/dev/null 2>&1; then
+                    local incs tok
+                    incs="$(pkg-config --cflags eigen3 2>/dev/null || true)"
+                    for tok in $incs; do
+                        case "$tok" in
+                            -I*/include/eigen3)
+                                cand="${tok#-I}"; cand="${cand%/include/eigen3}"
+                                if tpl_root_looks_valid "$t" "$cand"; then
+                                    root="$cand"; src="pkg-config eigen3"; break
+                                fi
+                                ;;
+                        esac
+                    done
+                fi
+                ;;
+        esac
+
+        # 2. Well-known prefixes (Homebrew opt dirs included).
+        if [[ -z "$root" ]]; then
+            case "$t" in
+                netcdf)       pkg="netcdf-c" ;;
+                pnetcdf)      pkg="parallel-netcdf" ;;
+                eigen3)       pkg="eigen" ;;
+                *)            pkg="$t" ;;
+            esac
+            local cands="/opt/$t /usr/local /opt/homebrew/opt/$pkg /usr/local/opt/$pkg /opt/$pkg"
+            [[ "$t" == "eigen3" ]] && cands="/opt/eigen3 /opt/homebrew/opt/eigen /usr/local/opt/eigen /usr/local"
+            for cand in $cands; do
+                if tpl_root_looks_valid "$t" "$cand"; then
+                    root="$cand"; src="well-known prefix"; break
+                fi
+            done
+        fi
+        [[ -z "$root" ]] && continue
+
+        # 3. Parallel/serial pre-checks (same facts resolve_all_tpls'
+        #    validators die on -- skip the probe instead of dying).
+        if [[ "$t" == "hdf5" ]]; then
+            local st=0; _hdf5_parallel_status "$root" || st=$?
+            if [[ "$SERIAL_BUILD" == "yes" && $st -eq 0 ]] || [[ "$SERIAL_BUILD" != "yes" && $st -eq 1 ]]; then
+                warn "local TPL probe: not reusing HDF5 at $root ($src): $([[ "$SERIAL_BUILD" == "yes" ]] && echo parallel || echo serial) build does not match this build; pass --hdf5-root=PATH to force it"
+                continue
+            fi
+        fi
+        if [[ "$t" == "netcdf" ]]; then
+            # Same checks resolve_all_tpls applies (NetCDF-4 support, and
+            # parallel I/O matching --serial-build), run in a subshell so a
+            # failing candidate is skipped instead of ending the install.
+            if ! ( validate_netcdf4_dependency "$root" "${HDF5_ROOT:-}" ) >/dev/null 2>&1; then
+                warn "local TPL probe: not reusing NetCDF-C at $root ($src): it fails the NetCDF-4 / $([[ "$SERIAL_BUILD" == "yes" ]] && echo serial || echo parallel)-I/O checks for this build; pass --netcdf-root=PATH to force it"
+                continue
+            fi
+            # The validator proceeds on trust when it finds no build facts at
+            # all; a probe should not, so keep requiring some parallel evidence.
+            if [[ "$SERIAL_BUILD" != "yes" && ! -x "$root/bin/nc-config" \
+                  && ! -f "$root/include/netcdf_meta.h" && ! -f "$root/include/netcdf_par.h" ]]; then
+                warn "local TPL probe: not reusing NetCDF-C at $root ($src): no nc-config, netcdf_meta.h or netcdf_par.h to confirm parallel I/O; pass --netcdf-root=PATH to force it"
+                continue
+            fi
+        fi
+
+        local canon; canon="$(tpl_env_canonical "$t")"
+        printf -v "$canon" '%s' "$root"
+        ok "local TPL probe: reusing $(tpl_display_name "$t") at $root ($src) -- $canon=$root"
+        found_any=yes
+    done
+
+    # MPI_ROOT from mpicc on PATH (the compiler resolver finds the
+    # wrappers anyway; MPI_ROOT additionally feeds MOAB's MPI_HOME).
+    if [[ "$SERIAL_BUILD" != "yes" && -z "${MPI_ROOT:-}" ]]; then
+        local mpic cand
+        mpic="$(command -v mpicc 2>/dev/null || true)"
+        if [[ -n "$mpic" ]]; then
+            cand="$(dirname "$(dirname "$mpic")")"
+            if [[ -f "$cand/include/mpi.h" ]]; then
+                MPI_ROOT="$cand"
+                ok "local TPL probe: reusing MPI at $MPI_ROOT (mpicc on PATH) -- MPI_ROOT=$MPI_ROOT"
+                found_any=yes
+            fi
+        fi
+    fi
+
+    [[ "$found_any" == "yes" ]] \
+        && ok "local TPL probe: reusable installs exported above; anything not probed is built on demand or left off per the e3sm defaults (pin with --<tpl>-root=PATH)" \
+        || warn "local TPL probe: no reusable local TPL installs found on this host; TPLs will be built on demand per the e3sm defaults (or pass --<tpl>-root=PATH / <TPL_ROOT> env vars)"
+    return 0
 }
 
 resolve_all_tpls() {
@@ -2057,6 +2610,36 @@ resolve_all_tpls() {
     fi
     return 0
 }
+# Use the Zoltan inside Trilinos whenever Trilinos_ROOT (or TRILINOS_ROOT) is
+# set, so MOAB and Albany/MALI link one Zoltan. Explicit choices still win.
+adopt_trilinos_zoltan() {
+    local tri="${Trilinos_ROOT:-${TRILINOS_ROOT:-}}"
+    [[ -n "$tri" ]] || return 0
+    [[ "$SERIAL_BUILD" == "yes" ]] && return 0
+    [[ -z "${TPLREQ_zoltan:-}" ]] || return 0
+    [[ -z "${ZOLTAN_PATH:-}${ZOLTAN_DIR:-}${ZOLTAN_ROOT:-}" ]] || return 0
+    # Only when this Trilinos actually ships Zoltan (header and library);
+    # otherwise download, configure, build and install Zoltan instead.
+    local lib=no d
+    for d in lib lib64; do
+        compgen -G "$tri/$d/lib*zoltan.*" >/dev/null && lib=yes
+    done
+    if ! tpl_root_looks_valid zoltan "$tri" || [[ "$lib" != yes ]]; then
+        warn "Trilinos_ROOT=$tri has no Zoltan (zoltan.h plus libzoltan or libtrilinos_zoltan); downloading and building Zoltan instead"
+        TPLREQ_zoltan=download
+        return 0
+    fi
+    export ZOLTAN_ROOT="$tri"
+    ok "Zoltan: using the Zoltan inside Trilinos_ROOT=$tri (pass --download-zoltan to build one instead)"
+}
+adopt_trilinos_zoltan
+
+# e3sm generic/unmatched-machine fallback: fill unset TPL roots from this
+# host (PATH tools / well-known prefixes) before resolution. Standalone
+# builds are deliberately not probed -- they trust the user's env as-is.
+if [[ "$PROFILE" == "e3sm" && "$E3SM_LOCAL_FALLBACK" == "yes" ]]; then
+    probe_local_tpls
+fi
 resolve_all_tpls
 
 # MPI_ROOT is OPTIONAL. On Cray PrgEnv (and similar) the wrappers are cc/CC/ftn
@@ -2333,7 +2916,8 @@ validate_all_mpi_wrappers() {
 #
 # Default behavior (script-managed source):
 #   * If $MOAB_SRC_DIR/.git is absent -> shallow clone $MOAB_REPO_URL@$MOAB_BRANCH
-#   * If present -> git fetch + git reset --hard origin/$MOAB_BRANCH (forced FF)
+#   * If present -> re-point origin at $MOAB_REPO_URL, shallow-fetch
+#     $MOAB_BRANCH, and detach onto it (forced FF)
 #   * For autotools, run autoreconf -fi if $MOAB_SRC_DIR/configure is missing
 #
 # User-managed source (--src-dir explicitly set):
@@ -2354,7 +2938,18 @@ prepare_moab_source() {
     else
         command -v git >/dev/null 2>&1 || die "git is required for source management (or pass --src-dir to use an existing checkout)" 2
         if [[ -d "$MOAB_SRC_DIR/.git" ]]; then
-            log "Updating MOAB clone to latest origin/$MOAB_BRANCH (shallow fetch --depth 1)"
+            log "Updating MOAB clone to latest $MOAB_REPO_URL @ $MOAB_BRANCH (shallow fetch --depth 1)"
+            # Re-point origin at the requested repo: clones made before the
+            # Bitbucket -> GitHub move (or with another --moab-repo) would
+            # otherwise keep fetching from their old remote.
+            local _cur_url
+            _cur_url="$(git -C "$MOAB_SRC_DIR" remote get-url origin 2>/dev/null || true)"
+            if [[ "$_cur_url" != "$MOAB_REPO_URL" ]]; then
+                log "  origin was ${_cur_url:-<unset>}; re-pointing to $MOAB_REPO_URL"
+                git -C "$MOAB_SRC_DIR" remote set-url origin "$MOAB_REPO_URL" 2>/dev/null \
+                    || git -C "$MOAB_SRC_DIR" remote add origin "$MOAB_REPO_URL" \
+                    || die "could not set origin to $MOAB_REPO_URL in $MOAB_SRC_DIR" 3
+            fi
             # Shallow fetch + detach onto FETCH_HEAD rather than fetching
             # tags / resetting a local branch ref: this is a build-only
             # source tree (not a dev checkout), so there's no local branch
@@ -3873,6 +4468,7 @@ if [[ "$PRINT_PLAN" == "yes" ]]; then
     _pl() { printf '%s\t%s\n' "$1" "$2"; }
     _pl plan_version 1
     _pl profile "$PROFILE"
+    _pl e3sm_local_fallback "${E3SM_LOCAL_FALLBACK:-no}"
     _pl machine "${MACHINE_NAME:-}"
     _pl compiler_family "${COMPILER_FAMILY:-}"
     _pl e3sm_name "${MACHINE_META_E3SM_NAME:-}"

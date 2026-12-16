@@ -259,15 +259,14 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 
 | Flag | Env var | Default | Purpose |
 |---|---|---|---|
-| `--bootstrap-branch=NAME` | `INSTALL_MOAB_BRANCH` | `main` | Branch / tag to fetch |
-| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://raw.githubusercontent.com/sigma-toolkit/MOAB` | Raw-URL base; override for a fork |
+| `--bootstrap-repo=URL` | `INSTALL_MOAB_REPO_RAW_URL` | `https://raw.githubusercontent.com/sigma-toolkit/MOAB` | Raw-URL base; override for a fork (scripts always come from its `main` branch) |
 | `--bootstrap-dir=PATH` | `INSTALL_MOAB_DIR` | `$PWD/install` | Where to download `install/` |
 | `--bootstrap-refresh` | `INSTALL_MOAB_REFRESH=yes` | off | Force re-download even if cache present |
 
 > ⚠️ **Use flags, not env vars, with the curl|bash pattern.**
-> `INSTALL_MOAB_BRANCH=foo curl ... | bash -s -- ...` does **NOT** work —
+> `INSTALL_MOAB_REPO_RAW_URL=... curl ... | bash -s -- ...` does **NOT** work —
 > the env var applies to `curl`, not to the piped `bash`. Use
-> `--bootstrap-branch=foo` after `bash -s --` instead.
+> `--bootstrap-repo=...` after `bash -s --` instead.
 
 > ⚠️ **GitHub raw URLs are CDN-cached.** A fresh `git push` may take a
 > few minutes to propagate; until then the curl|bash one-liner can fetch
@@ -275,12 +274,11 @@ or `install-moab.sh` (everything else). Re-runs reuse the cached
 > cache-bust query string (`?cb=<unix-ts>`) to its internal fetches so
 > *those* are always fresh — but the bootstrap **fetched by the
 > one-liner** can still be stale until the CDN refreshes. If you just
-> pushed and are testing your own branch, append `?cb=$RANDOM` to the
-> curl URL too:
+> pushed to `main`, append `?cb=$RANDOM` to the curl URL too:
 >
 > ```bash
 > curl -fsSL "https://.../install/install-bootstrap.sh?cb=$RANDOM" \
->     | bash -s -- --bootstrap-branch=mybranch --machine=auto
+>     | bash -s -- --machine=auto
 > ```
 
 #### Common examples
@@ -291,16 +289,10 @@ curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/
     | bash -s -- --machine=auto --hdf5-root=$HDF5_ROOT \
                  --netcdf-root=$NETCDF_C_PATH --pnetcdf-root=$PNETCDF_PATH
 
-# Pin to a release tag (the install/ scripts first shipped in 5.7.0)
-curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/tags/5.7.0/install/install-bootstrap.sh \
-    | bash -s -- --bootstrap-branch=5.7.0 \
-                 --machine=auto
-
-# Use a fork (note: --bootstrap-repo AND --bootstrap-branch must agree
-# with the URL the bootstrap was fetched from)
-curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/refs/heads/myfeature/install/install-bootstrap.sh \
+# Use a fork (its main branch; --bootstrap-repo must match the URL the
+# bootstrap was fetched from)
+curl -fsSL https://raw.githubusercontent.com/myuser/MOAB/refs/heads/main/install/install-bootstrap.sh \
     | bash -s -- --bootstrap-repo=https://raw.githubusercontent.com/myuser/MOAB \
-                 --bootstrap-branch=myfeature \
                  --machine=auto
 
 # Cache install/ in $HOME (so multiple build dirs share one copy)
@@ -450,7 +442,7 @@ module load PrgEnv-gnu cray-hdf5-parallel cray-netcdf-hdf5parallel cray-parallel
 
 ```bash
 # Same command as before — script does the right thing:
-#   * git fetch + reset --hard origin/main
+#   * shallow fetch of main + detached checkout
 #   * skip TPLs (already installed)
 #   * reconfigure MOAB if HEAD changed (fingerprint differs)
 #   * incremental make + make install
@@ -529,8 +521,8 @@ export E3SM_ROOT=$HOME/Code/E3SM
 The script will:
 1. Resolve `--machine=bebop` → `MACHINE_META_E3SM_NAME=bebop` (or whatever your entry maps to).
 2. Resolve the E3SM environment and `source` its output (this happens under `--dry-run` too — the resolver runs in its own process, so it doesn't pollute your parent shell). This loads modules and exports env vars. Two tiers, tried in order (see [E3SM env resolution](#e3sm-env-resolution) for details):
-   - **Preferred:** a lazily-fetched copy of [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env)'s `query_machine_env`, which calls CIME's own `EnvMachSpecific` resolver. Requires Python ≥ 3.9, `git`, and network access to GitHub on first use (refreshed on every run after that). If `--e3sm-root` isn't given, this tier self-bootstraps `config_machines.xml` + CIME from GitHub instead of reading a local checkout.
-   - **Fallback:** the bundled `install/scripts/e3sm_env.py` (hand-walks `config_machines.xml`), used when the preferred tool is unavailable or `--skip-query-machine-env` is passed. Has no fetch capability, so it requires `--e3sm-root`/`$E3SM_ROOT` pointing at a real checkout.
+   - **Default:** the bundled `install/scripts/e3sm_env.py`, reading E3SM's `config_machines.xml`. The XML comes from `--e3sm-root`, then `--e3sm-xml=PATH|URL`, then the cache under `$TPL_PREFIX/.e3sm-cache`, and otherwise is fetched once from `raw.githubusercontent.com/E3SM-Project/E3SM/master/cime_config/machines/config_machines.xml`. No tool is installed on the user's side. With `--e3sm-root` it uses CIME's API when importable; with only an XML it parses the XML directly.
+   - **Opt-in:** `--use-query-machine-env` uses a lazily-fetched copy of [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env)'s `query_machine_env` (Python ≥ 3.9, `git`, network). If it fails, the default path above is used.
 3. Run two adapter shims:
    - If `NETCDF_C_PATH` is unset but `NETCDF_PATH` is set (anlgce-ub22, crux), alias.
    - If `HDF5_ROOT` is unset but `CRAY_HDF5_PARALLEL_PREFIX` is set (Cray PrgEnv), alias.
@@ -573,24 +565,23 @@ rather than hanging on `read`.
 
 ### E3SM env resolution
 
-Step 2 of the `--profile=e3sm` walk-through above tries two tiers, in order:
+Step 2 of the `--profile=e3sm` walk-through above uses one of two resolvers:
 
-1. **`query_machine_env`** (preferred) — a lazily-fetched copy of
-   [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env).
-   Instead of hand-walking `config_machines.xml`, it calls CIME's own
-   `EnvMachSpecific` resolver — the same class `case.setup` uses — so its
-   output is byte-identical to what a real E3SM case would produce. On
-   first use it's shallow-cloned into `$TPL_PREFIX/.query-machine-env`
-   (override with `QUERY_MACHINE_ENV_DIR`); every subsequent run
-   fast-forwards that checkout to `origin/main` first, so upstream fixes
-   and new machine entries land automatically without MOAB vendoring a
-   copy. Requires **Python ≥ 3.9**, `git`, and (for the fetch/refresh)
-   network access to GitHub.
-2. **`scripts/e3sm_env.py`** (fallback, bundled with `install/`) — used
-   automatically when tier 1 isn't usable: Python too old, no `git`, no
-   network, or the clone/refresh failed. Also used unconditionally when
-   `--skip-query-machine-env` is passed (handy offline, or at sites that
-   don't allow runtime `git` fetches of third-party repos).
+1. **`scripts/e3sm_env.py`** (default, bundled with `install/`) — reads
+   E3SM's `config_machines.xml`, taken from `--e3sm-root`, then
+   `--e3sm-xml=PATH|URL`, then the cache in `$TPL_PREFIX/.e3sm-cache`, and
+   otherwise fetched once from
+   `raw.githubusercontent.com/E3SM-Project/E3SM/master/cime_config/machines/config_machines.xml`.
+   Nothing is installed on the user's side. With `--e3sm-root` it uses
+   CIME's API when importable; with only an XML it parses the XML directly.
+2. **`query_machine_env`** (opt-in via `--use-query-machine-env`) — a
+   lazily-fetched copy of
+   [vijaysm/e3sm-machine-env](https://github.com/vijaysm/e3sm-machine-env)
+   that calls CIME's `EnvMachSpecific` resolver. Cloned into
+   `$TPL_PREFIX/.query-machine-env` (override `QUERY_MACHINE_ENV_DIR`) and
+   fast-forwarded on every run. Requires Python ≥ 3.9, `git`, and network.
+   It tracks upstream CIME and has broken against it, hence opt-in; on
+   failure the default resolver is used.
 
 Both tiers are invoked identically from the orchestrator's point of view
 (same `--e3sm-root`/`--machine`/`--compiler` inputs, same sourced-snippet
@@ -600,7 +591,8 @@ tier actually ran, e.g. `Loading E3SM env: bebop / gnu (via query_machine_env: .
 
 | Flag / env var | Default | Purpose |
 |---|---|---|
-| `--skip-query-machine-env` / `SKIP_QUERY_MACHINE_ENV=yes` | off | Force the `scripts/e3sm_env.py` fallback; never fetch `query_machine_env`. |
+| `--use-query-machine-env` / `USE_QUERY_MACHINE_ENV=yes` | off | Opt in to the `query_machine_env` tool instead of the bundled `scripts/e3sm_env.py`. |
+| `--skip-query-machine-env` / `SKIP_QUERY_MACHINE_ENV=yes` | off | Also disables the automatic fetch of `config_machines.xml` (offline use). |
 | `QUERY_MACHINE_ENV_REPO` | `https://github.com/vijaysm/e3sm-machine-env` | Repo to clone (override for a fork). |
 | `QUERY_MACHINE_ENV_BRANCH` | `main` | Branch to clone/refresh. |
 | `QUERY_MACHINE_ENV_DIR` | `$TPL_PREFIX/.query-machine-env` | Where the lazily-fetched checkout lives. |
@@ -629,6 +621,26 @@ shim that delegates here:
 ```
 
 ---
+
+### Perlmutter: all four E3SM compilers with `--machine=auto`
+
+On Perlmutter, `--machine=auto` detects the CPU partition (`pm-cpu`). When
+`--compiler` is a GPU compiler (`gnugpu`, `intelgpu`, `nvidiagpu`) and the
+detected CIME machine ends in `-cpu`, the script switches to the `-gpu` sibling
+(`pm-gpu`; likewise `muller-*`, `alvarez-*`) if E3SM's `config_machines.xml`
+has it. `compiler=` / `mpilib=` attributes in that file are regexes anchored to
+the whole value (as in CIME), so `gnu.*` matches `gnu` and `gnugpu`, while
+`gnu` matches only `gnu`. Use a separate `--prefix` and `--build-dir` per variant:
+
+```
+for c in gnu intel gnugpu intelgpu; do
+  install/install-moab.sh --profile=e3sm --machine=auto --compiler=$c --yes \
+      --prefix=$PWD/install/$c --build-dir=$PWD/build/$c
+done
+```
+
+Do not edit `install-moab.sh` while it is running: bash reads scripts
+incrementally and the running build will fail.
 
 ## Output verbosity
 
@@ -803,9 +815,20 @@ gives the typical CUDA-enabled build.
 | Invocation | Behavior |
 |---|---|
 | (no flag) | same as `--machine=auto` |
-| `--machine=auto` | iterate registered `match()` predicates; use the first that returns 0 |
-| `--machine=NAME` | force a specific entry; error if `NAME` isn't registered |
+| `--machine=auto` | iterate registered `match()` predicates; use the first that returns 0. Failing that, look the host up in E3SM's `config_machines.xml` (`MACH` name, `<NODENAME_REGEX>`, then the generic `<OS>` entry — `mac` on Darwin, `linux-generic` on Linux) |
+| `--machine=NAME` | force a specific entry; error if `NAME` isn't registered (with `--profile=e3sm`, any name present in the resolved `config_machines.xml` is accepted) |
 | `--compiler=NAME` | override the entry's `default_compiler`; warn if not in `supported_compilers` |
+| `--e3sm-xml=PATH\|URL` | `config_machines.xml` directly (file, or URL fetched once and cached under `$TPL_PREFIX/.e3sm-cache`), for hosts without an E3SM checkout; `MOAB_NO_E3SM_XML_FETCH=yes` disables fetching |
+
+With `--profile=e3sm` and no `--e3sm-root`, the XML is taken from
+`--e3sm-xml`/`$E3SM_XML`, then the fetch cache, then fetched from the E3SM
+GitHub repo. A matched entry with no `<modules>` block (`mac`,
+`linux-generic`, …) has no CIME environment to load: rather than failing,
+the script prints a suggested explicit configuration (e.g.
+`--profile=e3sm --machine=mac:gnu`, or `--profile=standalone`), probes the
+host for reusable local TPL installs (`nc-config`/`h5cc`/`mpicc` on PATH,
+Homebrew, `/opt`, `/usr/local`), and builds whatever is missing on demand.
+Explicit flags and `<TPL>_ROOT` env vars always override probed roots.
 
 ### What a match looks like
 
@@ -1135,10 +1158,11 @@ the same way, but you'll have an explicit warning.
 If `--src-dir` is **not** set, the script owns the MOAB checkout at
 `$BUILD_DIR/moab-src`:
 
-- **First run**: `git clone --branch main --single-branch
+- **First run**: `git clone --depth 1 --branch main --single-branch
   https://github.com/sigma-toolkit/MOAB.git $BUILD_DIR/moab-src`
-- **Subsequent runs**: `git fetch origin main && git checkout main &&
-  git reset --hard origin/main` (forced fast-forward to upstream)
+- **Subsequent runs**: re-point `origin` at `--moab-repo` (so pre-GitHub
+  Bitbucket clones migrate automatically), `git fetch --depth 1 origin main`,
+  then `git checkout --detach FETCH_HEAD` (forced fast-forward to upstream)
 - After clone/update, if `configure` is missing, runs `autoreconf -fi`
   to generate it.
 
@@ -1531,7 +1555,7 @@ or to stdout/stderr (CMake). On configure failure, the last 60 lines of
 ### Update MOAB to latest main
 
 Same command. The script:
-1. `git fetch + reset --hard origin/main`
+1. Shallow fetch of `main` + detached checkout
 2. Skips TPLs (markers exist)
 3. Reconfigures MOAB (HEAD changed → fingerprint differs)
 4. `make` rebuilds only changed files
