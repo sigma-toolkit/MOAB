@@ -172,6 +172,13 @@ class TempestOnlineMap : public OfflineMap
     ///     (the Schur correction fills every column) and is rejected beyond the 32-bit index
     ///     limit; the default is the measured production value.
     ///
+    ///     basis selects the per-cell source reconstruction (moab::MimeticEdgeBasis). The
+    ///     default is the harmonic basis. MIMETIC_WACHSPRESS_BASIS uses Wachspress Whitney
+    ///     forms with great circle edge traces, whose raw map already meets the divergence
+    ///     constraint to round-off on fully covered cells, so the conforming projection
+    ///     changes it only by round-off (ConformingMapDiagnostics::max_projection_correction).
+    ///     It requires strictly convex source cells in their gnomonic charts.
+    ///
     ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
     ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
@@ -182,7 +189,8 @@ class TempestOnlineMap : public OfflineMap
                                                 const std::string& srcDofTagName = "GLOBAL_ID",
                                                 const std::string& tgtDofTagName = "GLOBAL_ID",
                                                 double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE,
-                                                bool coastline             = false );
+                                                bool coastline             = false,
+                                                moab::MimeticEdgeBasis basis = moab::MIMETIC_HARMONIC_BASIS );
 
     ///	<summary>
     ///		Apply the materialized mimetic H(div)-conforming map built by

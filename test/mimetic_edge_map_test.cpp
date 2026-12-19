@@ -195,10 +195,10 @@ struct TwoQuadMesh
 };
 
 /** Two quads sharing one edge (vertices 1 and 2), used to test incidence
- * orientation and edge multiplicity against a hand-verified shared edge. */
-ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
+ * orientation and edge multiplicity against a hand-verified shared edge. `xy` holds the
+ * six vertices' gnomonic coordinates. */
+ErrorCode make_two_quad_mesh_at( Interface* mb, const double xy[12], TwoQuadMesh& mesh )
 {
-    const double xy[12] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3, 0.4, -0.3, 0.4, 0.3 };
     MB_CHK_SET_ERR( mb->create_meshset( MESHSET_SET, mesh.set ), "Failed to create two-quad test meshset" );
     for( int i = 0; i < 6; ++i )
     {
@@ -224,6 +224,12 @@ ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
     for( Range::const_iterator it = mesh.edges.begin(); it != mesh.edges.end(); ++it, ++edge_gid )
         MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &edge_gid ), "Failed to set two-quad edge ID" );
     return MB_SUCCESS;
+}
+
+ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
+{
+    const double xy[12] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3, 0.4, -0.3, 0.4, 0.3 };
+    return make_two_quad_mesh_at( mb, xy, mesh );
 }
 
 double chart_polygon_area( const std::vector< Eigen::Vector2d >& chart_vertices )
@@ -350,6 +356,107 @@ void test_geodesic_edge_flux_matches_reintegration()
     double boundarySum = 0.0;
     for( int i = 0; i < 4; ++i ) boundarySum += rotationDirected[i];
     CHECK_REAL_EQUAL( 0.0, boundarySum, 1.0e-8 );
+}
+
+// The Wachspress basis reproduces every edge DOF of its own cell exactly, whatever the
+// DOFs are, and keeps the harmonic basis's divergence row.
+void test_wachspress_reintegrates_arbitrary_edge_fluxes()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+
+    SphericalP0Reconstruction harmonic, wachspress;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, harmonic ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, wachspress, MIMETIC_WACHSPRESS_BASIS ) );
+    CHECK_EQUAL( MIMETIC_HARMONIC_BASIS, harmonic.basis );
+    CHECK_EQUAL( MIMETIC_WACHSPRESS_BASIS, wachspress.basis );
+    CHECK_EQUAL( 1, static_cast< int >( wachspress.coefficients.rows() ) );
+    for( Eigen::Index k = 0; k < 4; ++k )
+        CHECK_REAL_EQUAL( harmonic.coefficients( 0, k ), wachspress.coefficients( 0, k ), 1.0e-14 );
+
+    const double arbitrary[4] = { 0.013, -0.027, 0.041, 0.006 };
+    for( int patch = 0; patch < 3; ++patch )
+    {
+        std::vector< double > directed;
+        if( patch < 2 )
+            local_edge_fluxes( xy, patch == 1, directed );
+        else
+            directed.assign( arbitrary, arbitrary + 4 );
+        const std::vector< double > values = unique_fluxes( topology, source.cell, directed );
+        std::vector< double > recovered;
+        CHECK_ERR( reintegrate_spherical_p0_fluxes( wachspress, values, recovered ) );
+        CHECK_EQUAL( directed.size(), recovered.size() );
+        for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 5.0e-13 );
+    }
+}
+
+// The flux through any piece of a shared edge is the same from both cells with the
+// Wachspress basis: it depends only on the shared edge's DOF, as the great circle angle
+// fraction of the piece. Each cell has its own gnomonic chart, so chart length fractions
+// would differ; the cells here are asymmetric so that they do.
+void test_wachspress_edge_trace_is_shared_between_cells()
+{
+    Core core;
+    const double xy[12] = { -0.45, -0.3, 0.05, -0.35, -0.02, 0.32, -0.38, 0.25, 0.5, -0.22, 0.42, 0.4 };
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh_at( &core, xy, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    SphericalP0Reconstruction a, b;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[0], topology, a, MIMETIC_WACHSPRESS_BASIS ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[1], topology, b, MIMETIC_WACHSPRESS_BASIS ) );
+
+    // Global column and orientation of the shared edge (vertices 1 and 2).
+    std::vector< EntityHandle > shared;
+    const EntityHandle ends[2] = { mesh.vertices[1], mesh.vertices[2] };
+    CHECK_ERR( core.get_adjacencies( ends, 2, 1, false, shared ) );
+    CHECK_EQUAL( 1, static_cast< int >( shared.size() ) );
+    int shared_gid = 0;
+    CHECK_ERR( core.tag_get_data( core.globalId_tag(), &shared[0], 1, &shared_gid ) );
+    int shared_column = -1;
+    for( size_t i = 0; i < topology.edges().size(); ++i )
+        if( topology.edges()[i].global_id == shared_gid ) shared_column = static_cast< int >( i );
+    CHECK( shared_column >= 0 );
+    const double sign = topology.edges()[shared_column].low_vertex == mesh.vertices[1] ? 1.0 : -1.0;
+
+    double coordinates[6];
+    CHECK_ERR( core.get_coords( ends, 2, coordinates ) );
+    const CartVect p1( coordinates ), p2( coordinates + 3 );
+    const double fractions[3] = { 0.17, 0.5, 0.83 };
+    for( int f = 0; f < 3; ++f )
+    {
+        const CartVect point = arc_point( p1, p2, fractions[f] );
+        EntityHandle interior;
+        CHECK_ERR( core.create_vertex( point.array(), interior ) );
+        Eigen::RowVectorXd from_a, from_b;
+        CHECK_ERR( spherical_p0_segment_functional( &core, a, mesh.vertices[1], interior, from_a ) );
+        CHECK_ERR( spherical_p0_segment_functional( &core, b, mesh.vertices[1], interior, from_b ) );
+        const double expected = sign * angle_robust( p1, point ) / angle_robust( p1, p2 );
+        for( Eigen::Index k = 0; k < from_a.size(); ++k )
+        {
+            const double value = k == shared_column ? expected : 0.0;
+            CHECK_REAL_EQUAL( value, from_a( k ), 1.0e-13 );
+            CHECK_REAL_EQUAL( value, from_b( k ), 1.0e-13 );
+        }
+    }
+}
+
+void test_wachspress_rejects_nonconvex_cell()
+{
+    Core core;
+    // A dart: the second vertex is a reflex corner.
+    const double xy[8] = { -0.3, -0.3, 0.0, -0.1, 0.3, -0.3, 0.0, 0.3 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+    SphericalP0Reconstruction reconstruction;
+    CHECK_EQUAL( MB_FAILURE, build_spherical_p0_reconstruction( &core, source.cell, topology, reconstruction,
+                                                                MIMETIC_WACHSPRESS_BASIS ) );
 }
 
 void test_overlap_area_in_source_chart_matches_full_cell_and_partitions()
@@ -2656,6 +2763,9 @@ int main()
     failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
     failures += RUN_TEST( test_spherical_p0_reintegration_requires_global_flux_vector );
     failures += RUN_TEST( test_geodesic_edge_flux_matches_reintegration );
+    failures += RUN_TEST( test_wachspress_reintegrates_arbitrary_edge_fluxes );
+    failures += RUN_TEST( test_wachspress_edge_trace_is_shared_between_cells );
+    failures += RUN_TEST( test_wachspress_rejects_nonconvex_cell );
     failures += RUN_TEST( test_overlap_area_in_source_chart_matches_full_cell_and_partitions );
     failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );
     failures += RUN_TEST( test_raw_unique_edge_identity_map );

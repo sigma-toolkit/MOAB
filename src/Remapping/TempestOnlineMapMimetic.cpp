@@ -28,7 +28,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                                      const std::string& srcDofTagName,
                                                                      const std::string& tgtDofTagName,
                                                                      double truncationTolerance,
-                                                                     bool coastline )
+                                                                     bool coastline,
+                                                                     moab::MimeticEdgeBasis basis )
 {
 #ifdef MOAB_HAVE_MPI
     // The no-flux edges are the source mesh's own boundary; a rank's covering mesh has
@@ -170,7 +171,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
         {
             moab::SphericalP0Reconstruction reconstruction;
             MB_CHK_SET_ERR( moab::build_spherical_p0_reconstruction( m_interface, sourceIt->second,
-                                                                      m_mimeticSourceTopology, reconstruction ),
+                                                                      m_mimeticSourceTopology, reconstruction, basis ),
                             "Failed to reconstruct mimetic source cell " << sourceGid );
             reconstructionIt = reconstructions.insert( std::make_pair( sourceGid, reconstruction ) ).first;
         }
@@ -198,7 +199,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::RawUniqueEdgeMap rawMap;
     MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology,
                                                         m_mimeticTargetTopology, worker.edge_decompositions(),
-                                                        rawMap, areaTolerance ),
+                                                        rawMap, areaTolerance, basis ),
                     "Failed to assemble mimetic raw unique-edge map" );
 
     // Incidence (A), metric (M), and divergence (D) operators.

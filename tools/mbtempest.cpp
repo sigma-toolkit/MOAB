@@ -156,6 +156,7 @@ class ToolContext
     double mimeticTruncation{ moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE };  ///< relative truncation of the
                                                                              ///< mimetic conforming map (0 = lossless)
     bool mimeticCoastline{ false };  ///< --method mimetic_coastline: source boundary is a no-flux coastline
+    std::string mimeticBasis{ "harmonic" };  ///< --mimetic_basis: harmonic | wachspress
     double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
     moab::IntxAreaUtils::AreaMethod areaMethod{ moab::IntxAreaUtils::DEFAULT_AREA_METHOD };
@@ -441,6 +442,12 @@ class ToolContext
                                "tol*max|column| are dropped and the rest re-projected onto the exact divergence "
                                "constraint (0 = lossless, dense; default=1e-5)",
                                &mimeticTruncation );
+
+        opts.addOpt< std::string >( "mimetic_basis",
+                                    "Per-cell source reconstruction for the mimetic edge map: harmonic (default) or "
+                                    "wachspress (Wachspress Whitney forms with great circle edge traces; needs "
+                                    "strictly convex source cells)",
+                                    &mimeticBasis );
 
         opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
 
@@ -852,6 +859,9 @@ class ToolContext
             {
                 throw std::runtime_error( "The 'mimetic' method must be specified for both source and target" );
             }
+            if( mimeticBasis != "harmonic" && mimeticBasis != "wachspress" )
+                throw std::runtime_error( "Invalid mimetic_basis '" + mimeticBasis +
+                                          "'. Must be one of: harmonic, wachspress" );
         }
 
         // Process DOF tag names
@@ -1828,10 +1838,15 @@ int main( int argc, char* argv[] )
                 MB_CHK_SET_ERR( weightMap->GenerateMimeticEdgeWeights( 5.0e-12, true, runCtx->doftag_names[0],
                                                                        runCtx->doftag_names[1],
                                                                        runCtx->mimeticTruncation,
-                                                                       runCtx->mimeticCoastline ),
+                                                                       runCtx->mimeticCoastline,
+                                                                       runCtx->mimeticBasis == "wachspress"
+                                                                           ? moab::MIMETIC_WACHSPRESS_BASIS
+                                                                           : moab::MIMETIC_HARMONIC_BASIS ),
                                 "Failed to generate mimetic edge-flux weights" );
                 const moab::MaterializedConformingMap& map     = weightMap->GetMimeticEdgeMap();
                 const moab::ConformingMapDiagnostics& d        = map.diagnostics;
+                std::cout << "[mimetic] basis " << runCtx->mimeticBasis << ", max projection correction "
+                          << d.max_projection_correction << "\n";
                 std::cout << "[mimetic] truncation tol " << d.relative_truncation_tolerance
                           << ", entries/column min/mean/max " << d.min_entries_per_column << "/"
                           << d.mean_entries_per_column << "/" << d.max_entries_per_column << ", nnz "
