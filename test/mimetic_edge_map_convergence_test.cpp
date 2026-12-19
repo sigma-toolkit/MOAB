@@ -847,10 +847,15 @@ void test_mimetic_convergence_study()
     // against the independent analytical divergence integral -- measured consecutive-level
     // rates on this machine are divL1Rate in [1.89, 2.08] and divL2Rate in [1.84, 1.97]
     // across all three transitions in this sweep. Assert comfortably below that observed
-    // range (catches a real regression; tolerates normal coarse-mesh noise). The edge-flux
-    // L2-relative metric is reported above but not asserted here: it stalls around 0.11-0.13
-    // rather than shrinking at this resolution range (whether that is expected behavior of
-    // the conforming projection or a separate limitation is still open).
+    // range (catches a real regression; tolerates normal coarse-mesh noise).
+    //
+    // The edge fluxes themselves converge at second order too. An earlier version of the
+    // conforming projection scaled the raw flux by 1/edge_multiplicity, which halved every
+    // interior edge flux that the divergence constraint did not force back. The edge-flux
+    // L2-relative error then stalled near 0.11-0.13 for this sweep. With that scaling removed
+    // (f3b2bd8e) the measured rates are edgeFluxL2Rate in [1.92, 2.00] and rotationFluxL2Rate
+    // in [1.36, 1.93] (the lowest at the coarsest 3->4 step). Assert well below both so a
+    // return of the stall fails this test.
     for( size_t level = 1; level < results.size(); ++level )
     {
         const LevelResult& coarse = results[level - 1];
@@ -858,8 +863,12 @@ void test_mimetic_convergence_study()
         const double logh         = std::log( coarse.h / fine.h );
         const double divL1Rate    = std::log( coarse.divL1Rel / fine.divL1Rel ) / logh;
         const double divL2Rate    = std::log( coarse.divL2Rel / fine.divL2Rel ) / logh;
+        const double edgeL2Rate   = std::log( coarse.edgeFluxL2Rel / fine.edgeFluxL2Rel ) / logh;
+        const double rotL2Rate    = std::log( coarse.rotationFluxL2Rel / fine.rotationFluxL2Rel ) / logh;
         CHECK( divL1Rate > 1.5 );
         CHECK( divL2Rate > 1.5 );
+        CHECK( edgeL2Rate > 1.5 );
+        CHECK( rotL2Rate > 1.0 );
     }
 }
 
