@@ -60,6 +60,7 @@ void test_mimetic_convergence_study_icosahedral_dual();
 void test_mimetic_truncation_sweep();
 void test_mimetic_partial_coverage();
 void test_mimetic_coastline();
+void test_mimetic_wachspress_basis_study();
 
 int main( int argc, char** argv )
 {
@@ -80,6 +81,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_mimetic_truncation_sweep );
     REGISTER_TEST( test_mimetic_partial_coverage );
     REGISTER_TEST( test_mimetic_coastline );
+    REGISTER_TEST( test_mimetic_wachspress_basis_study );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -208,7 +210,7 @@ struct LevelResult
     size_t unconstrainedCells;
     // Materialized-map diagnostics (see ConformingMapDiagnostics).
     size_t nnz;
-    double maxDrop, maxReproj, maxResidual, maxCompat;
+    double maxDrop, maxReproj, maxResidual, maxCompat, maxProjection;
 };
 
 ErrorCode run_convergence_level( const MeshGenerator& generator,
@@ -216,7 +218,8 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
                                  int targetN,
                                  double h,
                                  LevelResult& result,
-                                 double truncationTolerance = 0.0 )
+                                 double truncationTolerance = 0.0,
+                                 MimeticEdgeBasis basis     = MIMETIC_HARMONIC_BASIS )
 {
     result.sourceN = sourceN;
     result.targetN = targetN;
@@ -246,7 +249,7 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
 
     TempestOnlineMap onlinemap( remapper );
     MB_CHK_SET_ERR( onlinemap.GenerateMimeticEdgeWeights( 1.0e-8, /*closedSphereTarget=*/true, "GLOBAL_ID",
-                                                          "GLOBAL_ID", truncationTolerance ),
+                                                          "GLOBAL_ID", truncationTolerance, false, basis ),
                     "Failed to generate mimetic edge weights" );
     {
         const ConformingMapDiagnostics& d = onlinemap.GetMimeticEdgeMap().diagnostics;
@@ -255,6 +258,7 @@ ErrorCode run_convergence_level( const MeshGenerator& generator,
         result.maxReproj                  = d.max_reprojection_correction;
         result.maxResidual                = d.max_conservation_residual;
         result.maxCompat                  = d.max_compatibility_residual;
+        result.maxProjection              = d.max_projection_correction;
     }
 
     // Opt-in diagnostic dump of the materialized map, sorted for deterministic diffing --
@@ -966,4 +970,60 @@ void test_mimetic_convergence_study_icosahedral_dual()
 
     // NOTE: no rate-based regression assertions yet for this mesh family; add the same kind
     // of conservative floor the CS sweep has once its rates are established.
+}
+
+// Same CS sweep as test_mimetic_convergence_study, run with both reconstruction bases.
+// The Wachspress basis has a single valued flux trace on every source edge, so its raw map
+// already meets the target divergence constraint on the cells the source covers and the
+// conforming projection moves it only by round-off. The harmonic basis's trace jumps across
+// source edges, so its projection is a real correction. Both must converge.
+void test_mimetic_wachspress_basis_study()
+{
+    const std::vector< int > sourceResolutions = { 3, 4, 6, 8 };
+    const MimeticEdgeBasis bases[2]            = { MIMETIC_HARMONIC_BASIS, MIMETIC_WACHSPRESS_BASIS };
+    const char* names[2]                       = { "harmonic", "wachspress" };
+    std::vector< LevelResult > results[2];
+    for( int b = 0; b < 2; ++b )
+    {
+        results[b].resize( sourceResolutions.size() );
+        for( size_t level = 0; level < sourceResolutions.size(); ++level )
+        {
+            const int sourceN = sourceResolutions[level];
+            const double h    = M_PI / ( 2.0 * sourceN );
+            CHECK_ERR( run_convergence_level( generate_cs_mesh, sourceN, sourceN + 2, h, results[b][level], 0.0,
+                                              bases[b] ) );
+        }
+    }
+
+    std::cout << "\n[mimetic-basis] basis src tgt edgeFluxL2Rel rotationFluxL2Rel divL2Rel maxProjection "
+                 "maxResidual unconstrained\n";
+    for( int b = 0; b < 2; ++b )
+        for( size_t level = 0; level < results[b].size(); ++level )
+        {
+            const LevelResult& r = results[b][level];
+            std::cout << "[mimetic-basis] " << names[b] << " " << r.sourceN << " " << r.targetN << " "
+                      << r.edgeFluxL2Rel << " " << r.rotationFluxL2Rel << " " << r.divL2Rel << " "
+                      << r.maxProjection << " " << r.maxResidual << " " << r.unconstrainedCells << "\n";
+        }
+    for( int b = 0; b < 2; ++b )
+        for( size_t level = 1; level < results[b].size(); ++level )
+        {
+            const LevelResult& coarse = results[b][level - 1];
+            const LevelResult& fine   = results[b][level];
+            const double logh         = std::log( coarse.h / fine.h );
+            const double edgeRate     = std::log( coarse.edgeFluxL2Rel / fine.edgeFluxL2Rel ) / logh;
+            const double rotationRate = std::log( coarse.rotationFluxL2Rel / fine.rotationFluxL2Rel ) / logh;
+            const double divRate      = std::log( coarse.divL2Rel / fine.divL2Rel ) / logh;
+            std::cout << "[mimetic-basis] " << names[b] << " " << coarse.sourceN << "->" << fine.sourceN
+                      << " edgeFluxL2Rate=" << edgeRate << " rotationFluxL2Rate=" << rotationRate
+                      << " divL2Rate=" << divRate << "\n";
+            // Measured on this sweep: edge rates 1.89 to 2.00, rotation rates 1.36 to 1.93
+            // (lowest at 3->4), divergence rates 1.86 to 1.95, for both bases.
+            CHECK( edgeRate > 1.5 );
+            CHECK( rotationRate > 1.0 );
+            CHECK( divRate > 1.5 );
+        }
+    // Measured: 5e-16 to 1.7e-15 for the Wachspress basis, 0.035 to 0.045 for the harmonic one.
+    for( size_t level = 0; level < results[1].size(); ++level )
+        CHECK( results[1][level].maxProjection < 1.0e-12 );
 }

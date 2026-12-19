@@ -81,6 +81,23 @@ class EdgeDofTopology
 #ifdef MOAB_HAVE_EIGEN3
 struct EdgeIntersectionRecord;
 
+/** Per-cell basis that reconstructs a flux field from a source cell's edge fluxes.
+ *
+ * MIMETIC_HARMONIC_BASIS (the default) is a constant divergence term plus harmonic
+ * polynomial gradients fitted in the cell's gnomonic chart with the Hodge metric.
+ * MIMETIC_WACHSPRESS_BASIS is the lowest order generalized Whitney form built from
+ * Wachspress coordinates (Gillette, Rand and Bajaj, arXiv 1405.6978), rotated to flux
+ * form, plus a divergence free correction per edge that makes the flux along each edge
+ * proportional to great circle angle. The partial flux through any piece of a shared
+ * edge then depends only on that edge's DOF, identically from both cells, so the raw map
+ * already satisfies the target divergence constraint to round off on cells the source
+ * covers. It needs strictly convex cells in the gnomonic chart. */
+enum MimeticEdgeBasis
+{
+    MIMETIC_HARMONIC_BASIS   = 0,
+    MIMETIC_WACHSPRESS_BASIS = 1
+};
+
 /** Linear spherical level-2 reconstruction against globally oriented edge DOFs.
  *
  * Storage is local to the cell: `coefficients` has one column per edge of this
@@ -101,7 +118,9 @@ struct SphericalP0Reconstruction
     std::vector< int > source_edge_gids;  ///< this cell's edge global IDs, local column order
     std::vector< int > global_columns;    ///< global source-edge column of each local column
     int global_column_count;              ///< size of the global source-edge column space
-    Eigen::MatrixXd coefficients;         ///< (1 + harmonic modes) x (edges of this cell)
+    Eigen::MatrixXd coefficients;         ///< (1 + harmonic modes) x (edges of this cell); the
+                                          ///< Wachspress basis keeps only row 0 (divergence)
+    MimeticEdgeBasis basis = MIMETIC_HARMONIC_BASIS;
 };
 
 /** `coefficients(row, global_column)` of a reconstruction, i.e. 0.0 when the
@@ -124,7 +143,8 @@ struct RawUniqueEdgeMap
 ErrorCode build_spherical_p0_reconstruction( Interface* mb,
                                              EntityHandle source_cell,
                                              const EdgeDofTopology& source_topology,
-                                             SphericalP0Reconstruction& reconstruction );
+                                             SphericalP0Reconstruction& reconstruction,
+                                             MimeticEdgeBasis basis = MIMETIC_HARMONIC_BASIS );
 
 /** Re-integrate directed per-edge cell fluxes from the GLOBAL unique-edge DOF vector.
  * `unique_source_fluxes` must have size `global_column_count`; the cell's own columns
@@ -165,7 +185,8 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& target_topology,
                                         const std::vector< EdgeIntersectionRecord >& decompositions,
                                         RawUniqueEdgeMap& map,
-                                        double tolerance = 5.0e-13 );
+                                        double tolerance       = 5.0e-13,
+                                        MimeticEdgeBasis basis = MIMETIC_HARMONIC_BASIS );
 
 /** One target-cell/source-cell geometric overlap, with area measured in the
  * source cell's own gnomonic chart (the same chart/area convention used by
@@ -481,6 +502,10 @@ struct ConformingMapDiagnostics
     double mean_entries_per_column;
     double max_truncation_drop;          ///< max over columns of ||w - w~|| / ||w||
     double max_reprojection_correction;  ///< max over columns of ||w' - w~|| / ||w||
+    /** max over columns of ||w - g|| / ||g||: how far the conforming projection moved the
+     * raw column g (before truncation). Round-off for a raw map that already satisfies the
+     * divergence constraint. */
+    double max_projection_correction;
     double max_conservation_residual;    ///< max over columns and cells of |(A w')_c - b_c|
     /** max over columns of |sum_c b_c| BEFORE any mean-centering: the closed-sphere
      * compatibility residual. On a fully covered closed target mesh this is round-off;
@@ -496,8 +521,8 @@ struct ConformingMapDiagnostics
     ConformingMapDiagnostics()
         : relative_truncation_tolerance( 0.0 ), max_entries_per_column( 0 ), min_entries_per_column( 0 ),
           mean_entries_per_column( 0.0 ), max_truncation_drop( 0.0 ), max_reprojection_correction( 0.0 ),
-          max_conservation_residual( 0.0 ), max_compatibility_residual( 0.0 ), schur_factor_nonzeros( 0 ),
-          schur_components( 0 ),
+          max_projection_correction( 0.0 ), max_conservation_residual( 0.0 ), max_compatibility_residual( 0.0 ),
+          schur_factor_nonzeros( 0 ), schur_components( 0 ),
           schur_singular_components( 0 ), factorization_seconds( 0.0 ), correction_seconds( 0.0 )
     {
     }
