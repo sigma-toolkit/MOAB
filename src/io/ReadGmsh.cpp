@@ -80,7 +80,11 @@ ErrorCode ReadGmsh::load_file( const char* filename,
 
     if( subset_list )
     {
-        if( subset_list->tag_list_length > 1 && !strcmp( subset_list->tag_list[0].tag_name, MATERIAL_SET_TAG_NAME ) )
+        // Only a single subset tag is supported, and it must be the material set tag.
+        // (Before this check was inverted: any other tag, e.g. PARALLEL_PARTITION from
+        // ReadParallel's READ_PART mode, was silently treated as a material id list.)
+        if( subset_list->tag_list_length != 1 || !subset_list->tag_list[0].tag_name ||
+            strcmp( subset_list->tag_list[0].tag_name, MATERIAL_SET_TAG_NAME ) != 0 || subset_list->num_parts )
         {
             MB_SET_ERR( MB_UNSUPPORTED_OPERATION, "GMsh supports subset read only by material ID" );
         }
@@ -197,7 +201,7 @@ ErrorCode ReadGmsh::load_file( const char* filename,
     if( MB_SUCCESS != result ) return result;
     if( file_id_tag )
     {
-        result = mdbImpl->tag_set_data( *file_id_tag, &handles[0], num_nodes, &ids[0] );
+        result = set_file_ids( *file_id_tag, &handles[0], num_nodes, &ids[0] );
         if( MB_SUCCESS != result ) return result;
     }
     ids.clear();
@@ -246,8 +250,21 @@ ErrorCode ReadGmsh::load_file( const char* filename,
         // If a list of material sets was specified in the
         // argument list, skip any elements for which the
         // material set is not specified or is not in the
-        // passed list.
-        if( !blocks.empty() && ( tag_data.empty() || blocks.find( tag_data[0] ) != blocks.end() ) ) continue;
+        // passed list. The element's connectivity must still be
+        // consumed from the stream, or the parser loses its place.
+        if( !blocks.empty() && ( tag_data.empty() || blocks.find( tag_data[0] ) == blocks.end() ) )
+        {
+            if( (unsigned)int_data[1] >= GmshUtil::numGmshElemType ||
+                GmshUtil::gmshElemTypes[int_data[1]].mb_type == MBMAXTYPE )
+            {
+                MB_SET_ERR( MB_FILE_WRITE_ERROR,
+                            "Unsupported element type " << int_data[1] << " at line " << tokens.line_number() );
+            }
+            std::vector< long > skip_conn( GmshUtil::gmshElemTypes[int_data[1]].num_nodes );
+            if( !skip_conn.empty() && !tokens.get_long_ints( skip_conn.size(), &skip_conn[0] ) )
+                return MB_FILE_WRITE_ERROR;
+            continue;
+        }
 
         // If the next element is not the same type as the last one,
         // create a sequence for the block of elements we've read
@@ -319,6 +336,22 @@ ErrorCode ReadGmsh::load_file( const char* filename,
     return result;
 }
 
+//! Store file ids in the caller's file id tag, which may hold int or long values
+//! (ReadParallel creates an opaque tag of sizeof(long) bytes).
+ErrorCode ReadGmsh::set_file_ids( Tag tag, const EntityHandle* handles, size_t n, const int* ids )
+{
+    int bytes      = 0;
+    ErrorCode rval = mdbImpl->tag_get_bytes( tag, bytes );
+    if( MB_SUCCESS != rval ) return rval;
+    if( bytes == (int)sizeof( int ) ) return mdbImpl->tag_set_data( tag, handles, (int)n, ids );
+    if( bytes == (int)sizeof( long ) )
+    {
+        std::vector< long > lids( ids, ids + n );
+        return mdbImpl->tag_set_data( tag, handles, (int)n, &lids[0] );
+    }
+    MB_SET_ERR( MB_TYPE_OUT_OF_RANGE, "Unsupported file id tag size " << bytes );
+}
+
 //! Create an element sequence
 ErrorCode ReadGmsh::create_elements( const GmshElemType& type,
                                      const std::vector< int >& elem_ids,
@@ -376,7 +409,8 @@ ErrorCode ReadGmsh::create_elements( const GmshElemType& type,
     if( MB_SUCCESS != result ) return result;
     if( file_id_tag )
     {
-        result = mdbImpl->tag_set_data( *file_id_tag, elements, &elem_ids[0] );
+        std::vector< EntityHandle > ehandles( elements.begin(), elements.end() );
+        result = set_file_ids( *file_id_tag, &ehandles[0], num_elem, &elem_ids[0] );
         if( MB_SUCCESS != result ) return result;
     }
 
