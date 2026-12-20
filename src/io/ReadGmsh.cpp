@@ -1076,8 +1076,14 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
                 if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
                 int nn = gmsh_num_nodes( h[0] );
                 if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[0] );
-                MshBlock blk;
-                blk.type = h[0];
+                // Gmsh may write one header per element: append to the previous
+                // block when the type is the same, so that MOAB gets one sequence.
+                if( blocks.empty() || blocks.back().type != h[0] || blocks.back().dim != -1 )
+                {
+                    blocks.push_back( MshBlock() );
+                    blocks.back().type = h[0];
+                }
+                MshBlock& blk = blocks.back();
                 std::vector< int > rec( 1 + h[2] + nn );
                 for( int i = 0; i < h[1]; ++i )
                 {
@@ -1098,7 +1104,6 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
                         blk.conn.push_back( (uint64_t)rec[1 + nt + k] );
                 }
                 done += h[1];
-                blocks.push_back( std::move( blk ) );
             }
             if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
         }
