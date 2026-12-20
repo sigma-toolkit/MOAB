@@ -4,6 +4,7 @@
 #include "MBTagConventions.hpp"
 #include <cmath>
 #include <algorithm>
+#include <string>
 
 using namespace moab;
 
@@ -17,12 +18,24 @@ static const char example2[] = STRINGIFY( MESHDIR ) "/io/airfoil_exterior.msh";
 static const char example3[] = STRINGIFY( MESHDIR ) "/io/t1.msh";
 static const char example4[] = STRINGIFY( MESHDIR ) "/io/ghosts.msh";
 static const char example5[] = STRINGIFY( MESHDIR ) "/io/gmsh3.msh";
+// Written by Gmsh 5.0.0: a unit square (98 nodes, 32 lines, 162 triangles;
+// physical groups 10 "domain", 20 "south_east", 21 "north_west") in MSH 4.2
+// ASCII, 4.1 binary and 2.2 binary, and a unit cube (347 nodes, 180 boundary
+// triangles, 1182 tetrahedra) in 4 Metis partitions, MSH 4.1 binary.
+static const char square42[]  = STRINGIFY( MESHDIR ) "/io/gmsh5_square_v42.msh";
+static const char square41b[] = STRINGIFY( MESHDIR ) "/io/gmsh5_square_v41_bin.msh";
+static const char square22b[] = STRINGIFY( MESHDIR ) "/io/gmsh5_square_v22_bin.msh";
+static const char boxpart4[]  = STRINGIFY( MESHDIR ) "/io/gmsh5_box_part4_v41_bin.msh";
 #else
 static const char example[]  = "gmsh2.msh";
 static const char example2[] = "airfoil_exterior.msh";
 static const char example3[] = "t1.msh";
 static const char example4[] = "ghosts.msh";
 static const char example5[] = "gmsh3.msh";
+static const char square42[]  = "gmsh5_square_v42.msh";
+static const char square41b[] = "gmsh5_square_v41_bin.msh";
+static const char square22b[] = "gmsh5_square_v22_bin.msh";
+static const char boxpart4[]  = "gmsh5_box_part4_v41_bin.msh";
 #endif
 
 void test_read_nodes();
@@ -34,6 +47,9 @@ void test_read_airfoil();
 void test_read_t1();
 void test_read_fgh();  // file with ghosts id for partition
 void test_read_subset_material_legacy();
+void test_read_gmsh5_versions();
+void test_read_subset_material();
+void test_read_partitioned_msh4();
 
 void read_file( Interface& moab, const char* input_file );
 
@@ -51,6 +67,9 @@ int main()
     result += RUN_TEST( test_read_t1 );
     result += RUN_TEST( test_read_fgh );
     result += RUN_TEST( test_read_subset_material_legacy );
+    result += RUN_TEST( test_read_gmsh5_versions );
+    result += RUN_TEST( test_read_subset_material );
+    result += RUN_TEST( test_read_partitioned_msh4 );
     return result;
 }
 
@@ -299,4 +318,77 @@ void test_read_subset_material_legacy()
         rval = mb.get_number_entities_by_type( 0, MBTRI, n );CHECK_ERR( rval );
         CHECK_EQUAL( tris[i], n );
     }
+}
+static int count_type( Interface& mb, EntityType t )
+{
+    int n          = 0;
+    ErrorCode rval = mb.get_number_entities_by_type( 0, t, n );CHECK_ERR( rval );
+    return n;
+}
+
+void test_read_gmsh5_versions()
+{
+    const char* files[] = { square42, square41b, square22b };
+    for( int f = 0; f < 3; ++f )
+    {
+        Core moab;
+        Interface& mb = moab;
+        read_file( moab, files[f] );
+        CHECK_EQUAL( 98, count_type( mb, MBVERTEX ) );
+        CHECK_EQUAL( 32, count_type( mb, MBEDGE ) );
+        CHECK_EQUAL( 162, count_type( mb, MBTRI ) );
+        Tag mat, name;
+        ErrorCode rval = mb.tag_get_handle( MATERIAL_SET_TAG_NAME, 1, MB_TYPE_INTEGER, mat );CHECK_ERR( rval );
+        rval = mb.tag_get_handle( NAME_TAG_NAME, NAME_TAG_SIZE, MB_TYPE_OPAQUE, name );CHECK_ERR( rval );
+        const int ids[]           = { 10, 20, 21 };
+        const char* const names[] = { "domain", "south_east", "north_west" };
+        const int sizes[]         = { 162, 16, 16 };
+        for( int i = 0; i < 3; ++i )
+        {
+            Range sets;
+            const void* v[] = { &ids[i] };
+            rval            = mb.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat, v, 1, sets );CHECK_ERR( rval );
+            CHECK_EQUAL( 1, (int)sets.size() );
+            EntityHandle s = sets.front();
+            char buf[NAME_TAG_SIZE] = { 0 };
+            rval = mb.tag_get_data( name, &s, 1, buf );CHECK_ERR( rval );
+            CHECK_EQUAL( std::string( names[i] ), std::string( buf ) );
+            int n;
+            rval = mb.get_number_entities_by_handle( s, n );CHECK_ERR( rval );
+            CHECK_EQUAL( sizes[i], n );
+        }
+    }
+}
+
+void test_read_subset_material()
+{
+    const char* files[] = { square42, square41b, square22b };
+    for( int f = 0; f < 3; ++f )
+    {
+        Core moab;
+        Interface& mb  = moab;
+        int id         = 10;
+        ErrorCode rval = mb.load_file( files[f], 0, 0, MATERIAL_SET_TAG_NAME, &id, 1 );CHECK_ERR( rval );
+        CHECK_EQUAL( 162, count_type( mb, MBTRI ) );
+        CHECK_EQUAL( 0, count_type( mb, MBEDGE ) );
+    }
+}
+
+void test_read_partitioned_msh4()
+{
+    Core moab;
+    Interface& mb = moab;
+    read_file( moab, boxpart4 );
+    CHECK_EQUAL( 1182, count_type( mb, MBTET ) );
+    Tag ptag;
+    ErrorCode rval = mb.tag_get_handle( PARALLEL_PARTITION_TAG_NAME, ptag );CHECK_ERR( rval );
+    Range psets;
+    rval = mb.get_entities_by_type_and_tag( 0, MBENTITYSET, &ptag, 0, 1, psets );CHECK_ERR( rval );
+    CHECK_EQUAL( 4, (int)psets.size() );
+    // one partition only, by subset
+    Core moab2;
+    Interface& mb2 = moab2;
+    int part       = 2;
+    rval           = mb2.load_file( boxpart4, 0, 0, PARALLEL_PARTITION_TAG_NAME, &part, 1 );CHECK_ERR( rval );
+    CHECK_EQUAL( 290, count_type( mb2, MBTET ) );
 }
