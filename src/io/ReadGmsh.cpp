@@ -232,8 +232,9 @@ ErrorCode ReadGmsh::load_file( const char* filename,
             if( !tokens.get_integers( 5, &int_data[0] ) ) return MB_FILE_WRITE_ERROR;
             tag_data[0] = int_data[2];
             tag_data[1] = int_data[3];
-            if( (unsigned)tag_data[1] < GmshUtil::numGmshElemType &&
-                GmshUtil::gmshElemTypes[tag_data[1]].num_nodes != (unsigned)int_data[4] )
+            // int_data: number, type, physical, elementary, number of nodes
+            if( (unsigned)int_data[1] < GmshUtil::numGmshElemType &&
+                GmshUtil::gmshElemTypes[int_data[1]].num_nodes != (unsigned)int_data[4] )
             {
                 MB_SET_ERR( MB_FILE_WRITE_ERROR,
                             "Invalid node count for element type at line " << tokens.line_number() );
