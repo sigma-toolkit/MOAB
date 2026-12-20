@@ -33,6 +33,7 @@ void test_read_geom_set();
 void test_read_airfoil();
 void test_read_t1();
 void test_read_fgh();  // file with ghosts id for partition
+void test_read_subset_material_legacy();
 
 void read_file( Interface& moab, const char* input_file );
 
@@ -49,6 +50,7 @@ int main()
     result += RUN_TEST( test_read_airfoil );
     result += RUN_TEST( test_read_t1 );
     result += RUN_TEST( test_read_fgh );
+    result += RUN_TEST( test_read_subset_material_legacy );
     return result;
 }
 
@@ -276,4 +278,25 @@ void test_read_fgh()
     Range ents_first_set;
     rval = moab.get_entities_by_handle( psets[0], ents_first_set );CHECK_ERR( rval );
     CHECK_EQUAL( (int)ents_first_set.size(), 98 );
+}
+
+// Subset read by MATERIAL_SET: t1.msh holds 70 lines in physical group 99 and
+// 86 triangles in physical group 100. Only the elements of the requested group
+// must be read, and the parser must not lose its place on skipped elements.
+void test_read_subset_material_legacy()
+{
+    const int mats[]  = { 99, 100 };
+    const int edges[] = { 70, 0 };
+    const int tris[]  = { 0, 86 };
+    for( int i = 0; i < 2; ++i )
+    {
+        Core moab;
+        Interface& mb  = moab;
+        ErrorCode rval = mb.load_file( example3, 0, 0, MATERIAL_SET_TAG_NAME, &mats[i], 1 );CHECK_ERR( rval );
+        int n;
+        rval = mb.get_number_entities_by_type( 0, MBEDGE, n );CHECK_ERR( rval );
+        CHECK_EQUAL( edges[i], n );
+        rval = mb.get_number_entities_by_type( 0, MBTRI, n );CHECK_ERR( rval );
+        CHECK_EQUAL( tris[i], n );
+    }
 }
