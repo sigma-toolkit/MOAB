@@ -85,8 +85,9 @@ ErrorCode ReadGmsh::load_file( const char* filename,
                                const ReaderIface::SubsetList* subset_list,
                                const Tag* file_id_tag )
 {
-    // MSH 4.x (ASCII or binary) and MSH 2.x binary go through the block reader;
-    // MSH 1 and MSH 2.x ASCII keep the token based reader below.
+    // MSH 2.x and 4.x (ASCII or binary) go through the block reader; MSH 1
+    // keeps the token based reader below (MOAB_GMSH_LEGACY_READER forces it
+    // for MSH 2 ASCII as well, for comparison while this change is reviewed).
     {
         double version = 0;
         int file_type = 0, data_size = 8;
@@ -96,7 +97,7 @@ ErrorCode ReadGmsh::load_file( const char* filename,
             MB_SET_ERR( MB_NOT_IMPLEMENTED, filename << ": MSH 3 is not supported; convert it with "
                                                         "'gmsh FILE -format msh41 -save -o NEW.msh'" );
         }
-        if( MB_SUCCESS == rv && ( version >= 4.0 || ( file_type == 1 && version >= 2.0 ) ) )
+        if( MB_SUCCESS == rv && version >= 2.0 && !getenv( "MOAB_GMSH_LEGACY_READER" ) )
         {
             geomSets.clear();
             globalId = mdbImpl->globalId_tag();
@@ -1056,21 +1057,65 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
             }
             if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
         }
-        else if( sec == "Nodes" && !v4 )  // MSH 2 binary
+        else if( sec == "Nodes" && !v4 )  // MSH 2, ASCII or binary
         {
             long n;
             if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
-            int c = getc( fp );
-            if( c != '\n' ) ungetc( c, fp );
+            if( in.binary )
+            {
+                int c = getc( fp );
+                if( c != '\n' ) ungetc( c, fp );
+            }
             node_ids.resize( n );
             xyz.resize( 3 * n );
             for( long i = 0; i < n; ++i )
             {
-                int id;
-                if( !in.one_int( id ) || !in.doubles( &xyz[3 * i], 3 ) ) return MB_FILE_WRITE_ERROR;
-                node_ids[i] = id;
+                if( in.binary )
+                {
+                    int id;
+                    if( !in.one_int( id ) ) return MB_FILE_WRITE_ERROR;
+                    node_ids[i] = id;
+                }
+                else if( !in.one_size( node_ids[i] ) )
+                    return MB_FILE_WRITE_ERROR;
+                if( !in.doubles( &xyz[3 * i], 3 ) ) return MB_FILE_WRITE_ERROR;
             }
             if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Nodes" );
+        }
+        else if( sec == "Elements" && !v4 && !in.binary )  // MSH 2 ASCII
+        {
+            long n;
+            if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
+            MshBlock* blk = 0;
+            std::vector< int > tags;
+            for( long i = 0; i < n; ++i )
+            {
+                int h[3];  // number, type, number of tags
+                if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
+                const int nn = gmsh_num_nodes( h[1] );
+                if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[1] );
+                tags.resize( h[2] );
+                if( h[2] && !in.ints( &tags[0], h[2] ) ) return MB_FILE_WRITE_ERROR;
+                if( !blk || blk->type != h[1] )
+                {
+                    blocks.push_back( MshBlock() );
+                    blk       = &blocks.back();
+                    blk->type = h[1];
+                }
+                blk->ids.push_back( h[0] );
+                blk->phys.push_back( h[2] > 0 ? tags[0] : 0 );
+                blk->geom.push_back( h[2] > 1 ? tags[1] : 0 );
+                int p = 0;
+                if( version >= 2.2 - 1e-9 )
+                    p = h[2] > 3 ? tags[3] : 0;  // [phys, elem, npart, owner, -ghost...]
+                else
+                    p = h[2] > 2 ? tags[2] : 0;  // [phys, elem, partition]
+                blk->part.push_back( p );
+                const size_t off = blk->conn.size();
+                blk->conn.resize( off + nn );
+                if( !in.sizes( &blk->conn[off], nn ) ) return MB_FILE_WRITE_ERROR;
+            }
+            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
         }
         else if( sec == "Elements" && !v4 )  // MSH 2 binary
         {
