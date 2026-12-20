@@ -20,6 +20,12 @@
 #include "moab/ReaderIface.hpp"
 #include "moab/Range.hpp"
 
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
 namespace moab
 {
 
@@ -62,16 +68,47 @@ class ReadGmsh : public ReaderIface
                                const std::vector< int >& geom_ids,
                                const std::vector< int >& prtn_ids,
                                const std::vector< EntityHandle >& connectivity,
-                               const Tag* file_id_tag );
+                               const Tag* file_id_tag,
+                               int geom_dim     = -1,
+                               Range* created   = 0 );
 
     ErrorCode create_sets( EntityType element_type,
                            const Range& elements,
                            const std::vector< int >& set_ids,
-                           int set_type );
+                           int set_type,
+                           int geom_dim = -1 );
 
     ErrorCode create_geometric_topology();
 
     ErrorCode set_file_ids( Tag tag, const EntityHandle* handles, size_t n, const int* ids );
+
+    // Block based reader for MSH 4.x and MSH 2.x binary
+    struct MshEntity;
+    struct MshBlock;
+    ErrorCode sniff_header( const char* filename, double& version, int& file_type, int& data_size );
+    ErrorCode load_file_blocks( const char* filename,
+                                const FileOptions& opts,
+                                const SubsetList* subset_list,
+                                const Tag* file_id_tag,
+                                double version,
+                                int file_type,
+                                int data_size );
+    ErrorCode commit_blocks( const char* filename,
+                             const std::vector< uint64_t >& node_ids,
+                             const std::vector< double >& xyz,
+                             std::vector< MshBlock >& blocks,
+                             const std::map< std::pair< int, int >, std::string >& phys_names,
+                             const std::set< int >& want_mat,
+                             bool by_mat,
+                             const std::set< int >& want_part,
+                             bool by_part,
+                             int num_parts,
+                             int part_number,
+                             int part_base,
+                             bool skip_unsupported,
+                             const Tag* file_id_tag );
+    ErrorCode set_physical_names( const std::map< std::pair< int, int >, std::string >& phys_names );
+    static int gmsh_num_nodes( int gmsh_type );
 
     ReadUtilIface* readMeshIface;
 
