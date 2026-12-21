@@ -86,13 +86,8 @@ class ReadGmsh : public ReaderIface
     struct MshEntity;
     struct MshBlock;
     struct MshParse;
-    ErrorCode parse_subset( const SubsetList* subset_list,
-                            std::set< int >& want_mat,
-                            bool& by_mat,
-                            std::set< int >& want_part,
-                            bool& by_part,
-                            int& num_parts,
-                            int& part_number );
+    struct MshSubset;
+    ErrorCode parse_subset( const SubsetList* subset_list, const FileOptions& opts, MshSubset& sub );
     ErrorCode sniff_header( const char* filename, double& version, int& file_type, int& data_size );
     ErrorCode load_file_blocks( const char* filename,
                                 const FileOptions& opts,
@@ -101,20 +96,7 @@ class ReadGmsh : public ReaderIface
                                 double version,
                                 int file_type,
                                 int data_size );
-    ErrorCode commit_blocks( const char* filename,
-                             const std::vector< uint64_t >& node_ids,
-                             const std::vector< double >& xyz,
-                             std::vector< MshBlock >& blocks,
-                             const std::map< std::pair< int, int >, std::string >& phys_names,
-                             const std::set< int >& want_mat,
-                             bool by_mat,
-                             const std::set< int >& want_part,
-                             bool by_part,
-                             int num_parts,
-                             int part_number,
-                             int part_base,
-                             bool skip_unsupported,
-                             const Tag* file_id_tag );
+    ErrorCode commit_blocks( MshParse& parse, const MshSubset& sub, const Tag* file_id_tag );
     ErrorCode set_physical_names( const std::map< std::pair< int, int >, std::string >& phys_names );
     static int gmsh_num_nodes( int gmsh_type );
 

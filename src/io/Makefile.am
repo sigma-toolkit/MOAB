@@ -128,9 +128,6 @@ libmoabio_la_SOURCES = \
   ReadABAQUS.hpp \
   ReadGmsh.cpp \
   ReadGmsh.hpp \
-  ReadGmshBlocks.hpp \
-  ReadGmshCommit.cpp \
-  ReadGmshParse.cpp \
   ReadIDEAS.cpp \
   ReadIDEAS.hpp \
   ReadMCNP5.cpp \
