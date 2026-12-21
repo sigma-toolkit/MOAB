@@ -85,6 +85,14 @@ class ReadGmsh : public ReaderIface
     // Block based reader for MSH 4.x and MSH 2.x binary
     struct MshEntity;
     struct MshBlock;
+    struct MshParse;
+    ErrorCode parse_subset( const SubsetList* subset_list,
+                            std::set< int >& want_mat,
+                            bool& by_mat,
+                            std::set< int >& want_part,
+                            bool& by_part,
+                            int& num_parts,
+                            int& part_number );
     ErrorCode sniff_header( const char* filename, double& version, int& file_type, int& data_size );
     ErrorCode load_file_blocks( const char* filename,
                                 const FileOptions& opts,

@@ -42,9 +42,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
-#include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 
@@ -85,9 +86,9 @@ ErrorCode ReadGmsh::load_file( const char* filename,
                                const ReaderIface::SubsetList* subset_list,
                                const Tag* file_id_tag )
 {
-    // MSH 2.x and 4.x (ASCII or binary) go through the block reader; MSH 1
-    // keeps the token based reader below (MOAB_GMSH_LEGACY_READER forces it
-    // for MSH 2 ASCII as well, for comparison while this change is reviewed).
+    // MSH 2.x and 4.x (ASCII or binary) go through the block reader. MSH 1
+    // keeps the token based reader below. The read option GMSH_LEGACY_READER
+    // sends MSH 2 ASCII there as well, to compare the two readers.
     {
         double version = 0;
         int file_type = 0, data_size = 8;
@@ -97,7 +98,9 @@ ErrorCode ReadGmsh::load_file( const char* filename,
             MB_SET_ERR( MB_NOT_IMPLEMENTED, filename << ": MSH 3 is not supported; convert it with "
                                                         "'gmsh FILE -format msh41 -save -o NEW.msh'" );
         }
-        if( MB_SUCCESS == rv && version >= 2.0 && !getenv( "MOAB_GMSH_LEGACY_READER" ) )
+        const bool legacy = ( version < 4.0 && file_type == 0 &&
+                              MB_SUCCESS == opts.get_null_option( "GMSH_LEGACY_READER" ) );
+        if( MB_SUCCESS == rv && version >= 2.0 && !legacy )
         {
             geomSets.clear();
             globalId = mdbImpl->globalId_tag();
@@ -623,22 +626,46 @@ ErrorCode ReadGmsh::create_geometric_topology()
 namespace
 {
 
-// Minimal stream over a FILE* that reads ASCII tokens or raw binary values.
+// Minimal stream that reads ASCII tokens or raw binary values. It works on the
+// stream buffer of a std::ifstream directly: sbumpc/sungetc/sgetn are as cheap
+// as getc/ungetc/fread and need no locking.
 class GmshStream
 {
   public:
-    GmshStream( FILE* f ) : fp( f ), binary( false ), swap( false ), sizeBytes( 8 ) {}
-    FILE* fp;
+    explicit GmshStream( std::streambuf* b ) : sb( b ), binary( false ), swap( false ), sizeBytes( 8 ) {}
+    std::streambuf* sb;
     bool binary, swap;
     int sizeBytes;  // bytes of a size_t value in binary MSH 4.1+ (data-size field)
+
+    // next character, or EOF
+    int get()
+    {
+        const int c = sb->sbumpc();
+        return c == std::char_traits< char >::eof() ? EOF : c;
+    }
+    // put back the character that get() just returned (never EOF)
+    void unget( int c )
+    {
+        if( c != EOF ) sb->sungetc();
+    }
+    // consume one newline if it is next (the line end before binary data)
+    void skip_newline()
+    {
+        const int c = get();
+        if( c != '\n' ) unget( c );
+    }
+    bool raw( void* v, size_t bytes )
+    {
+        return bytes == 0 || sb->sgetn( static_cast< char* >( v ), (std::streamsize)bytes ) == (std::streamsize)bytes;
+    }
 
     bool skip_ws()
     {
         int c;
-        while( ( c = getc( fp ) ) != EOF )
+        while( ( c = get() ) != EOF )
             if( !isspace( c ) )
             {
-                ungetc( c, fp );
+                unget( c );
                 return true;
             }
         return false;
@@ -648,9 +675,9 @@ class GmshStream
         s.clear();
         if( !skip_ws() ) return false;
         int c;
-        while( ( c = getc( fp ) ) != EOF && !isspace( c ) )
+        while( ( c = get() ) != EOF && !isspace( c ) )
             s.push_back( (char)c );
-        if( c != EOF ) ungetc( c, fp );
+        unget( c );
         return !s.empty();
     }
     bool line( std::string& s )
@@ -658,7 +685,7 @@ class GmshStream
         s.clear();
         if( !skip_ws() ) return false;
         int c;
-        while( ( c = getc( fp ) ) != EOF && c != '\n' )
+        while( ( c = get() ) != EOF && c != '\n' )
             s.push_back( (char)c );
         while( !s.empty() && isspace( (unsigned char)s.back() ) )
             s.pop_back();
@@ -678,7 +705,7 @@ class GmshStream
     {
         if( binary )
         {
-            if( fread( v, sizeof( int ), n, fp ) != n ) return false;
+            if( !raw( v, n * sizeof( int ) ) ) return false;
             fix( v, n );
             return true;
         }
@@ -699,12 +726,12 @@ class GmshStream
         {
             if( sizeBytes == 8 )
             {
-                if( fread( v, 8, n, fp ) != n ) return false;
+                if( !raw( v, 8 * n ) ) return false;
                 fix( v, n );
                 return true;
             }
             std::vector< uint32_t > tmp( n );
-            if( n && fread( &tmp[0], 4, n, fp ) != n ) return false;
+            if( n && !raw( &tmp[0], 4 * n ) ) return false;
             fix( n ? &tmp[0] : (uint32_t*)0, n );
             for( size_t i = 0; i < n; ++i )
                 v[i] = tmp[i];
@@ -725,7 +752,7 @@ class GmshStream
     {
         if( binary )
         {
-            if( fread( v, sizeof( double ), n, fp ) != n ) return false;
+            if( !raw( v, n * sizeof( double ) ) ) return false;
             fix( v, n );
             return true;
         }
@@ -762,11 +789,11 @@ class GmshStream
         std::string l;
         while( true )
         {
-            int c = getc( fp );
+            int c = get();
             if( c == EOF ) return false;
             if( c != '$' ) continue;
             l = "$";
-            while( ( c = getc( fp ) ) != EOF && !isspace( c ) && l.size() < end.size() + 2 )
+            while( ( c = get() ) != EOF && !isspace( c ) && l.size() < end.size() + 2 )
                 l.push_back( (char)c );
             if( l == end ) return true;
         }
@@ -795,20 +822,409 @@ struct ReadGmsh::MshBlock
     std::vector< char > keep;       // subset selection
 };
 
+// Section readers of the block based reader and what they collect. One
+// member function per kind of section keeps each of them short.
+struct ReadGmsh::MshParse
+{
+    MshParse( std::streambuf* sb, const char* fname, double ver, int data_size )
+        : in( sb ), filename( fname ), version( ver ), v4( ver >= 4.0 )
+    {
+        in.sizeBytes = data_size;
+    }
+
+    GmshStream in;
+    const char* filename;
+    double version;
+    bool v4;
+    std::map< std::pair< int, int >, MshEntity > ents;  // (dim,tag) -> entity
+    std::map< std::pair< int, int >, std::string > phys_names;
+    std::vector< uint64_t > node_ids;
+    std::vector< double > xyz;
+    std::vector< MshBlock > blocks;
+
+    ErrorCode read_section( const std::string& sec );
+    ErrorCode read_mesh_format( const std::string& sec );
+    ErrorCode read_physical_names( const std::string& sec );
+    ErrorCode read_entities( const std::string& sec );
+    ErrorCode read_entity( int d, bool partitioned );
+    ErrorCode read_nodes4( const std::string& sec );
+    ErrorCode read_elements4( const std::string& sec );
+    ErrorCode read_nodes2( const std::string& sec );
+    ErrorCode read_elements2( const std::string& sec );
+    ErrorCode read_elements2_ascii( const std::string& sec );
+    ErrorCode skip_other( const std::string& sec );
+    void attach_entity_data();
+};
+
 ErrorCode ReadGmsh::sniff_header( const char* filename, double& version, int& file_type, int& data_size )
 {
-    version = 0;
+    version   = 0;
     file_type = 0;
     data_size = 8;
-    FILE* fp  = fopen( filename, "rb" );
-    if( !fp ) return MB_FILE_DOES_NOT_EXIST;
-    char buf[256] = { 0 };
-    size_t n      = fread( buf, 1, sizeof( buf ) - 1, fp );
-    fclose( fp );
-    buf[n]           = 0;
-    const char* p    = strstr( buf, "$MeshFormat" );
-    if( !p ) return MB_SUCCESS;  // MSH 1 ($NOD) or not a Gmsh file: legacy path decides
-    if( sscanf( p + 11, "%lf %d %d", &version, &file_type, &data_size ) != 3 ) return MB_FILE_WRITE_ERROR;
+    std::ifstream f( filename, std::ios::in | std::ios::binary );
+    if( !f ) return MB_FILE_DOES_NOT_EXIST;
+    std::string head( 255, '\0' );
+    f.read( &head[0], (std::streamsize)head.size() );
+    head.resize( (size_t)f.gcount() );
+    const size_t p = head.find( "$MeshFormat" );
+    if( p == std::string::npos ) return MB_SUCCESS;  // MSH 1 ($NOD) or not a Gmsh file: legacy path decides
+    std::istringstream hs( head.substr( p + 11 ) );
+    if( !( hs >> version >> file_type >> data_size ) ) return MB_FILE_WRITE_ERROR;
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_section( const std::string& sec )
+{
+    if( sec == "MeshFormat" ) return read_mesh_format( sec );
+    if( sec == "PhysicalNames" ) return read_physical_names( sec );
+    if( v4 && ( sec == "Entities" || sec == "PartitionedEntities" ) ) return read_entities( sec );
+    if( sec == "Nodes" ) return v4 ? read_nodes4( sec ) : read_nodes2( sec );
+    if( sec == "Elements" && v4 ) return read_elements4( sec );
+    if( sec == "Elements" ) return in.binary ? read_elements2( sec ) : read_elements2_ascii( sec );
+    return skip_other( sec );
+}
+
+ErrorCode ReadGmsh::MshParse::read_mesh_format( const std::string& sec )
+{
+    double v;
+    if( !in.doubles( &v, 1 ) ) return MB_FILE_WRITE_ERROR;  // ASCII here, binary flag not yet set
+    long ft, ds;
+    if( !in.ascii_long( ft ) || !in.ascii_long( ds ) ) return MB_FILE_WRITE_ERROR;
+    if( ft == 1 )
+    {
+        in.skip_newline();  // single newline before the binary int
+        int one;
+        if( !in.raw( &one, sizeof( int ) ) ) return MB_FILE_WRITE_ERROR;
+        if( one != 1 )
+        {
+            unsigned char* p = reinterpret_cast< unsigned char* >( &one );
+            std::reverse( p, p + sizeof( int ) );
+            if( one != 1 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad endianness marker" );
+            in.swap = true;
+        }
+        in.binary = true;
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $MeshFormat" );
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_physical_names( const std::string& sec )
+{
+    long n;
+    if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
+    for( long i = 0; i < n; ++i )
+    {
+        std::string l;
+        if( !in.line( l ) ) return MB_FILE_WRITE_ERROR;
+        int d, t;
+        std::istringstream ls( l );
+        if( !( ls >> d >> t ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, "bad physical name: " << l );
+        // the name is everything between the first and the last double quote
+        std::string name;
+        const size_t a = l.find( '"' );
+        const size_t b = ( a == std::string::npos ) ? a : l.rfind( '"' );
+        if( a != std::string::npos && b > a ) name = l.substr( a + 1, b - a - 1 );
+        phys_names[std::make_pair( d, t )] = name;
+    }
+    if( !in.expect_end( sec ) ) return MB_FILE_WRITE_ERROR;
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_entities( const std::string& sec )
+{
+    const bool pe = ( sec == "PartitionedEntities" );
+    if( pe )
+    {
+        uint64_t npart, nghost;
+        if( !in.one_size( npart ) || !in.one_size( nghost ) ) return MB_FILE_WRITE_ERROR;
+        for( uint64_t i = 0; i < nghost; ++i )
+        {
+            int g[2];
+            if( !in.ints( g, 2 ) ) return MB_FILE_WRITE_ERROR;
+        }
+    }
+    uint64_t cnt[4];
+    if( !in.sizes( cnt, 4 ) ) return MB_FILE_WRITE_ERROR;
+    for( int d = 0; d < 4; ++d )
+        for( uint64_t i = 0; i < cnt[d]; ++i )
+        {
+            ErrorCode rval = read_entity( d, pe );
+            if( MB_SUCCESS != rval ) return rval;
+        }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $" << sec );
+    return MB_SUCCESS;
+}
+
+// One record of $Entities or $PartitionedEntities, of dimension d
+ErrorCode ReadGmsh::MshParse::read_entity( int d, bool partitioned )
+{
+    int tag;
+    if( !in.one_int( tag ) ) return MB_FILE_WRITE_ERROR;
+    MshEntity& e = ents[std::make_pair( d, tag )];
+    if( partitioned )
+    {
+        int pdt[2];
+        uint64_t np;
+        if( !in.ints( pdt, 2 ) || !in.one_size( np ) ) return MB_FILE_WRITE_ERROR;
+        e.parentDim = pdt[0];
+        e.parentTag = pdt[1];
+        e.parts.resize( np );
+        if( np && !in.ints( &e.parts[0], np ) ) return MB_FILE_WRITE_ERROR;
+    }
+    // points: 3 coordinates (4.1+) or a 6 value box (4.0); others: 6 value box
+    double box[6];
+    if( !in.doubles( box, ( d == 0 && version >= 4.1 ) ? 3 : 6 ) ) return MB_FILE_WRITE_ERROR;
+    uint64_t nphys;
+    if( !in.one_size( nphys ) ) return MB_FILE_WRITE_ERROR;
+    e.phys.resize( nphys );
+    if( nphys && !in.ints( &e.phys[0], nphys ) ) return MB_FILE_WRITE_ERROR;
+    if( d == 0 ) return MB_SUCCESS;
+    // bounding entities, then (MSH 4.2) embedded entities as dim/tag pairs
+    uint64_t nb;
+    if( !in.one_size( nb ) ) return MB_FILE_WRITE_ERROR;
+    std::vector< int > b( nb );
+    if( nb && !in.ints( &b[0], nb ) ) return MB_FILE_WRITE_ERROR;
+    if( version >= 4.2 - 1e-9 )
+    {
+        uint64_t nemb;
+        if( !in.one_size( nemb ) ) return MB_FILE_WRITE_ERROR;
+        std::vector< int > em( 2 * nemb );
+        if( nemb && !in.ints( &em[0], 2 * nemb ) ) return MB_FILE_WRITE_ERROR;
+    }
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_nodes4( const std::string& sec )
+{
+    uint64_t hdr[4] = { 0, 0, 0, 0 };
+    if( !in.sizes( hdr, version >= 4.1 ? 4 : 2 ) ) return MB_FILE_WRITE_ERROR;
+    node_ids.reserve( hdr[1] );
+    xyz.reserve( 3 * hdr[1] );
+    for( uint64_t b = 0; b < hdr[0]; ++b )
+    {
+        int h[3];
+        uint64_t n;
+        if( !in.ints( h, 3 ) || !in.one_size( n ) ) return MB_FILE_WRITE_ERROR;
+        const int dim = ( version >= 4.1 ) ? h[0] : h[1];
+        if( dim < 0 || dim > 3 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad entity dimension " << dim );
+        const int npar = h[2] ? dim : 0;  // parametric coordinates per node (at most 3)
+        if( version >= 4.1 )
+        {
+            size_t off = node_ids.size();
+            node_ids.resize( off + n );
+            if( n && !in.sizes( &node_ids[off], n ) ) return MB_FILE_WRITE_ERROR;
+            std::vector< double > c( ( 3 + npar ) * n );
+            if( n && !in.doubles( &c[0], c.size() ) ) return MB_FILE_WRITE_ERROR;
+            for( uint64_t i = 0; i < n; ++i )
+                xyz.insert( xyz.end(), &c[( 3 + npar ) * i], &c[( 3 + npar ) * i] + 3 );
+            continue;
+        }
+        for( uint64_t i = 0; i < n; ++i )  // 4.0 ASCII: tag x y z [u v w] per node
+        {
+            uint64_t id;
+            double c[6];
+            if( !in.one_size( id ) || !in.doubles( c, 3 + npar ) ) return MB_FILE_WRITE_ERROR;
+            node_ids.push_back( id );
+            xyz.insert( xyz.end(), c, c + 3 );
+        }
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Nodes" );
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_elements4( const std::string& sec )
+{
+    uint64_t hdr[4] = { 0, 0, 0, 0 };
+    if( !in.sizes( hdr, version >= 4.1 ? 4 : 2 ) ) return MB_FILE_WRITE_ERROR;
+    for( uint64_t b = 0; b < hdr[0]; ++b )
+    {
+        int h[3];
+        uint64_t n;
+        if( !in.ints( h, 3 ) || !in.one_size( n ) ) return MB_FILE_WRITE_ERROR;
+        MshBlock blk;
+        blk.dim  = ( version >= 4.1 ) ? h[0] : h[1];
+        blk.tag  = ( version >= 4.1 ) ? h[1] : h[0];
+        blk.type = h[2];
+        int nn   = gmsh_num_nodes( blk.type );
+        if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << blk.type );
+        std::vector< uint64_t > rec( ( 1 + nn ) * n );
+        if( n && !in.sizes( &rec[0], rec.size() ) ) return MB_FILE_WRITE_ERROR;
+        blk.ids.resize( n );
+        blk.conn.resize( nn * n );
+        for( uint64_t i = 0; i < n; ++i )
+        {
+            blk.ids[i] = rec[( 1 + nn ) * i];
+            std::copy( &rec[( 1 + nn ) * i + 1], &rec[( 1 + nn ) * i + 1] + nn, &blk.conn[nn * i] );
+        }
+        blocks.push_back( std::move( blk ) );
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_nodes2( const std::string& sec )  // MSH 2, ASCII or binary
+{
+    long n;
+    if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
+    if( in.binary ) in.skip_newline();
+    node_ids.resize( n );
+    xyz.resize( 3 * n );
+    for( long i = 0; i < n; ++i )
+    {
+        if( in.binary )
+        {
+            int id;
+            if( !in.one_int( id ) ) return MB_FILE_WRITE_ERROR;
+            node_ids[i] = id;
+        }
+        else if( !in.one_size( node_ids[i] ) )
+            return MB_FILE_WRITE_ERROR;
+        if( !in.doubles( &xyz[3 * i], 3 ) ) return MB_FILE_WRITE_ERROR;
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Nodes" );
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_elements2( const std::string& sec )  // MSH 2 binary
+{
+    long n;
+    if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
+    in.skip_newline();
+    long done = 0;
+    while( done < n )
+    {
+        int h[3];  // type, number following, number of tags
+        if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
+        int nn = gmsh_num_nodes( h[0] );
+        if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[0] );
+        // Gmsh may write one header per element: append to the previous
+        // block when the type is the same, so that MOAB gets one sequence.
+        if( blocks.empty() || blocks.back().type != h[0] || blocks.back().dim != -1 )
+        {
+            blocks.push_back( MshBlock() );
+            blocks.back().type = h[0];
+        }
+        MshBlock& blk = blocks.back();
+        const int nt  = h[2];
+        std::vector< int > rec( 1 + nt + nn );
+        for( int i = 0; i < h[1]; ++i )
+        {
+            if( !in.ints( &rec[0], rec.size() ) ) return MB_FILE_WRITE_ERROR;
+            blk.ids.push_back( rec[0] );
+            blk.phys.push_back( nt > 0 ? rec[1] : 0 );
+            blk.geom.push_back( nt > 1 ? rec[2] : 0 );
+            // 2.2: ntags = 2 + 1 + npart: [phys, elem, npart, owner, -ghost...]
+            // 2.0/2.1: [phys, elem, partition]
+            if( version >= 2.2 - 1e-9 )
+                blk.part.push_back( nt > 3 ? rec[4] : 0 );
+            else
+                blk.part.push_back( nt > 2 ? rec[3] : 0 );
+            for( int k = 0; k < nn; ++k )
+                blk.conn.push_back( (uint64_t)rec[1 + nt + k] );
+        }
+        done += h[1];
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_elements2_ascii( const std::string& sec )  // MSH 2 ASCII
+{
+    long n;
+    if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
+    MshBlock* blk = 0;
+    std::vector< int > tags;
+    for( long i = 0; i < n; ++i )
+    {
+        int h[3];  // number, type, number of tags
+        if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
+        const int nn = gmsh_num_nodes( h[1] );
+        if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[1] );
+        tags.resize( h[2] );
+        if( h[2] && !in.ints( &tags[0], h[2] ) ) return MB_FILE_WRITE_ERROR;
+        if( !blk || blk->type != h[1] )
+        {
+            blocks.push_back( MshBlock() );
+            blk       = &blocks.back();
+            blk->type = h[1];
+        }
+        blk->ids.push_back( h[0] );
+        blk->phys.push_back( h[2] > 0 ? tags[0] : 0 );
+        blk->geom.push_back( h[2] > 1 ? tags[1] : 0 );
+        if( version >= 2.2 - 1e-9 )
+            blk->part.push_back( h[2] > 3 ? tags[3] : 0 );  // [phys, elem, npart, owner, -ghost...]
+        else
+            blk->part.push_back( h[2] > 2 ? tags[2] : 0 );  // [phys, elem, partition]
+        const size_t off = blk->conn.size();
+        blk->conn.resize( off + nn );
+        if( !in.sizes( &blk->conn[off], nn ) ) return MB_FILE_WRITE_ERROR;
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
+    return MB_SUCCESS;
+}
+
+// $Periodic, $GhostElements, $Parametrizations, $Edges, $Faces, $NodeData, ...:
+// not used by MOAB yet.
+ErrorCode ReadGmsh::MshParse::skip_other( const std::string& sec )
+{
+    if( sec == "Polytopes" )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, filename << ": polygons/polyhedra ($Polytopes) are not supported" );
+    if( !in.skip_section( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unterminated $" << sec );
+    return MB_SUCCESS;
+}
+
+// Attach per element physical / geometric / partition data for MSH 4, which
+// keeps them on the classifying entity.
+void ReadGmsh::MshParse::attach_entity_data()
+{
+    if( !v4 ) return;
+    for( MshBlock& b : blocks )
+    {
+        std::map< std::pair< int, int >, MshEntity >::const_iterator it = ents.find( std::make_pair( b.dim, b.tag ) );
+        const MshEntity* e = ( it == ents.end() ) ? 0 : &it->second;
+        b.phys.assign( b.ids.size(), ( e && !e->phys.empty() ) ? e->phys[0] : 0 );
+        const int gtag = ( e && e->parentDim >= 0 ) ? e->parentTag : b.tag;
+        b.geom.assign( b.ids.size(), gtag );
+        b.part.assign( b.ids.size(), ( e && !e->parts.empty() ) ? e->parts[0] : 0 );
+        // extra physical groups of the entity: recorded for set creation
+        b.extra_phys = e ? e->phys : std::vector< int >();
+        b.geom_dim   = ( e && e->parentDim >= 0 ) ? e->parentDim : b.dim;
+    }
+}
+
+// Subset options: MATERIAL_SET and/or PARALLEL_PARTITION values, or a part number
+ErrorCode ReadGmsh::parse_subset( const ReaderIface::SubsetList* subset_list,
+                                  std::set< int >& want_mat,
+                                  bool& by_mat,
+                                  std::set< int >& want_part,
+                                  bool& by_part,
+                                  int& num_parts,
+                                  int& part_number )
+{
+    by_mat = by_part = false;
+    num_parts = part_number = 0;
+    if( !subset_list ) return MB_SUCCESS;
+    for( int i = 0; i < subset_list->tag_list_length; ++i )
+    {
+        const ReaderIface::IDTag& t = subset_list->tag_list[i];
+        std::set< int >* dst        = nullptr;
+        if( t.tag_name && !strcmp( t.tag_name, MATERIAL_SET_TAG_NAME ) )
+        {
+            dst    = &want_mat;
+            by_mat = true;
+        }
+        else if( t.tag_name && !strcmp( t.tag_name, PARALLEL_PARTITION_TAG_NAME ) )
+        {
+            dst     = &want_part;
+            by_part = ( t.num_tag_values > 0 );
+        }
+        else
+            MB_SET_ERR( MB_UNSUPPORTED_OPERATION, "Gmsh subset read supports only MATERIAL_SET and "
+                                                  "PARALLEL_PARTITION" );
+        dst->insert( t.tag_values, t.tag_values + t.num_tag_values );
+    }
+    num_parts   = subset_list->num_parts;
+    part_number = subset_list->part_number;
     return MB_SUCCESS;
 }
 
@@ -828,36 +1244,10 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
     if( data_size != 8 && data_size != 4 )
         MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unsupported data size " << data_size );
 
-    // ---- subset options: MATERIAL_SET and/or PARALLEL_PARTITION values, or part number
     std::set< int > want_mat, want_part;
-    bool by_mat = false, by_part = false;
-    int num_parts = 0, part_number = 0;
-    if( subset_list )
-    {
-        for( int i = 0; i < subset_list->tag_list_length; ++i )
-        {
-            const ReaderIface::IDTag& t = subset_list->tag_list[i];
-            std::set< int >* dst;
-            if( t.tag_name && !strcmp( t.tag_name, MATERIAL_SET_TAG_NAME ) )
-            {
-                dst    = &want_mat;
-                by_mat = true;
-            }
-            else if( t.tag_name && !strcmp( t.tag_name, PARALLEL_PARTITION_TAG_NAME ) )
-            {
-                dst     = &want_part;
-                by_part = true;
-            }
-            else
-                MB_SET_ERR( MB_UNSUPPORTED_OPERATION, "Gmsh subset read supports only MATERIAL_SET and "
-                                                      "PARALLEL_PARTITION" );
-            for( int j = 0; j < t.num_tag_values; ++j )
-                dst->insert( t.tag_values[j] );
-            if( dst == &want_part && t.num_tag_values == 0 ) by_part = false;
-        }
-        num_parts   = subset_list->num_parts;
-        part_number = subset_list->part_number;
-    }
+    bool by_mat, by_part;
+    int num_parts, part_number;
+    ErrorCode rval = parse_subset( subset_list, want_mat, by_mat, want_part, by_part, num_parts, part_number );MB_CHK_ERR( rval );
     // Gmsh partitions are numbered from 1 and PARALLEL_PARTITION sets keep that
     // numbering. PARTITION_BY_RANK passes the rank as the value; with
     // GMSH_PARTITION_BASE=1 the value v then selects Gmsh partition v+1.
@@ -868,327 +1258,22 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
     }
     bool skip_unsupported = ( MB_SUCCESS == opts.get_null_option( "GMSH_SKIP_UNSUPPORTED" ) );
 
-    FILE* fp = fopen( filename, file_type ? "rb" : "r" );
-    if( !fp ) MB_SET_ERR( MB_FILE_DOES_NOT_EXIST, filename << ": " << strerror( errno ) );
-    std::unique_ptr< FILE, int ( * )( FILE* ) > guard( fp, fclose );
-    GmshStream in( fp );
-    in.sizeBytes = data_size;
-
-    std::map< std::pair< int, int >, MshEntity > ents;  // (dim,tag) -> entity
-    std::map< std::pair< int, int >, std::string > phys_names;
-    std::vector< uint64_t > node_ids;
-    std::vector< double > xyz;
-    std::vector< MshBlock > blocks;
-    bool partitioned = false;
+    std::ifstream file( filename, file_type ? ( std::ios::in | std::ios::binary ) : std::ios::in );
+    if( !file ) MB_SET_ERR( MB_FILE_DOES_NOT_EXIST, filename << ": cannot open file" );
+    MshParse parse( file.rdbuf(), filename, version, data_size );
 
     std::string tok;
-    while( in.token( tok ) )
+    while( parse.in.token( tok ) )
     {
         if( tok.size() < 2 || tok[0] != '$' ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": expected a section, got " << tok );
-        const std::string sec = tok.substr( 1 );
-        if( in.binary )
-        {
-            int c = getc( fp );  // the newline that ends the section header line
-            if( c != '\n' ) ungetc( c, fp );
-        }
-        if( sec == "MeshFormat" )
-        {
-            double v;
-            int ft, ds;
-            if( !in.doubles( &v, 1 ) ) return MB_FILE_WRITE_ERROR;  // ASCII here, binary flag not yet set
-            long l;
-            if( !in.ascii_long( l ) ) return MB_FILE_WRITE_ERROR;
-            ft = (int)l;
-            if( !in.ascii_long( l ) ) return MB_FILE_WRITE_ERROR;
-            ds = (int)l;
-            (void)ds;
-            if( ft == 1 )
-            {
-                int c = getc( fp );  // single newline before the binary int
-                if( c != '\n' ) ungetc( c, fp );
-                int one;
-                if( fread( &one, sizeof( int ), 1, fp ) != 1 ) return MB_FILE_WRITE_ERROR;
-                if( one != 1 )
-                {
-                    std::reverse( (unsigned char*)&one, (unsigned char*)&one + sizeof( int ) );
-                    if( one != 1 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad endianness marker" );
-                    in.swap = true;
-                }
-                in.binary = true;
-            }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $MeshFormat" );
-        }
-        else if( sec == "PhysicalNames" )
-        {
-            long n;
-            if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
-            for( long i = 0; i < n; ++i )
-            {
-                std::string l;
-                if( !in.line( l ) ) return MB_FILE_WRITE_ERROR;
-                int d, t;
-                char q[256] = { 0 };
-                const char* a = strchr( l.c_str(), '"' );
-                const char* b = a ? strrchr( a + 1, '"' ) : 0;
-                if( sscanf( l.c_str(), "%d %d", &d, &t ) != 2 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, "bad physical name: " << l );
-                if( a && b && b > a ) strncpy( q, a + 1, std::min< size_t >( b - a - 1, sizeof( q ) - 1 ) );
-                phys_names[std::make_pair( d, t )] = q;
-            }
-            if( !in.expect_end( sec ) ) return MB_FILE_WRITE_ERROR;
-        }
-        else if( v4 && ( sec == "Entities" || sec == "PartitionedEntities" ) )
-        {
-            const bool pe = ( sec == "PartitionedEntities" );
-            if( pe )
-            {
-                partitioned = true;
-                uint64_t npart, nghost;
-                if( !in.one_size( npart ) || !in.one_size( nghost ) ) return MB_FILE_WRITE_ERROR;
-                for( uint64_t i = 0; i < nghost; ++i )
-                {
-                    int g[2];
-                    if( !in.ints( g, 2 ) ) return MB_FILE_WRITE_ERROR;
-                }
-            }
-            uint64_t cnt[4];
-            if( !in.sizes( cnt, 4 ) ) return MB_FILE_WRITE_ERROR;
-            for( int d = 0; d < 4; ++d )
-                for( uint64_t i = 0; i < cnt[d]; ++i )
-                {
-                    int tag;
-                    if( !in.one_int( tag ) ) return MB_FILE_WRITE_ERROR;
-                    MshEntity& e = ents[std::make_pair( d, tag )];
-                    if( pe )
-                    {
-                        int pdt[2];
-                        uint64_t np;
-                        if( !in.ints( pdt, 2 ) || !in.one_size( np ) ) return MB_FILE_WRITE_ERROR;
-                        e.parentDim = pdt[0];
-                        e.parentTag = pdt[1];
-                        e.parts.resize( np );
-                        if( np && !in.ints( &e.parts[0], np ) ) return MB_FILE_WRITE_ERROR;
-                    }
-                    // points: 3 coordinates (4.1+) or a 6 value box (4.0); others: 6 value box
-                    double box[6];
-                    if( !in.doubles( box, ( d == 0 && version >= 4.1 ) ? 3 : 6 ) ) return MB_FILE_WRITE_ERROR;
-                    uint64_t nphys;
-                    if( !in.one_size( nphys ) ) return MB_FILE_WRITE_ERROR;
-                    e.phys.resize( nphys );
-                    if( nphys && !in.ints( &e.phys[0], nphys ) ) return MB_FILE_WRITE_ERROR;
-                    if( d > 0 )
-                    {
-                        uint64_t nb;
-                        if( !in.one_size( nb ) ) return MB_FILE_WRITE_ERROR;
-                        std::vector< int > b( nb );
-                        if( nb && !in.ints( &b[0], nb ) ) return MB_FILE_WRITE_ERROR;
-                        if( version >= 4.2 - 1e-9 )
-                        {
-                            uint64_t nemb;
-                            if( !in.one_size( nemb ) ) return MB_FILE_WRITE_ERROR;
-                            std::vector< int > em( 2 * nemb );
-                            if( nemb && !in.ints( &em[0], 2 * nemb ) ) return MB_FILE_WRITE_ERROR;
-                        }
-                    }
-                }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $" << sec );
-        }
-        else if( sec == "Nodes" && v4 )
-        {
-            uint64_t hdr[4] = { 0, 0, 0, 0 };
-            if( !in.sizes( hdr, version >= 4.1 ? 4 : 2 ) ) return MB_FILE_WRITE_ERROR;
-            node_ids.reserve( hdr[1] );
-            xyz.reserve( 3 * hdr[1] );
-            for( uint64_t b = 0; b < hdr[0]; ++b )
-            {
-                int h[3];
-                uint64_t n;
-                if( !in.ints( h, 3 ) || !in.one_size( n ) ) return MB_FILE_WRITE_ERROR;
-                const int dim  = ( version >= 4.1 ) ? h[0] : h[1];
-                const int npar = h[2] ? dim : 0;
-                if( version >= 4.1 )
-                {
-                    size_t off = node_ids.size();
-                    node_ids.resize( off + n );
-                    if( n && !in.sizes( &node_ids[off], n ) ) return MB_FILE_WRITE_ERROR;
-                    std::vector< double > c( ( 3 + npar ) * n );
-                    if( n && !in.doubles( &c[0], c.size() ) ) return MB_FILE_WRITE_ERROR;
-                    for( uint64_t i = 0; i < n; ++i )
-                        xyz.insert( xyz.end(), &c[( 3 + npar ) * i], &c[( 3 + npar ) * i] + 3 );
-                }
-                else  // 4.0 ASCII: tag x y z [u v w] per node
-                {
-                    for( uint64_t i = 0; i < n; ++i )
-                    {
-                        uint64_t id;
-                        double c[6];
-                        if( !in.one_size( id ) || !in.doubles( c, 3 + npar ) ) return MB_FILE_WRITE_ERROR;
-                        node_ids.push_back( id );
-                        xyz.insert( xyz.end(), c, c + 3 );
-                    }
-                }
-            }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Nodes" );
-        }
-        else if( sec == "Elements" && v4 )
-        {
-            uint64_t hdr[4] = { 0, 0, 0, 0 };
-            if( !in.sizes( hdr, version >= 4.1 ? 4 : 2 ) ) return MB_FILE_WRITE_ERROR;
-            for( uint64_t b = 0; b < hdr[0]; ++b )
-            {
-                int h[3];
-                uint64_t n;
-                if( !in.ints( h, 3 ) || !in.one_size( n ) ) return MB_FILE_WRITE_ERROR;
-                MshBlock blk;
-                blk.dim  = ( version >= 4.1 ) ? h[0] : h[1];
-                blk.tag  = ( version >= 4.1 ) ? h[1] : h[0];
-                blk.type = h[2];
-                int nn   = gmsh_num_nodes( blk.type );
-                if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << blk.type );
-                std::vector< uint64_t > rec( ( 1 + nn ) * n );
-                if( n && !in.sizes( &rec[0], rec.size() ) ) return MB_FILE_WRITE_ERROR;
-                blk.ids.resize( n );
-                blk.conn.resize( nn * n );
-                for( uint64_t i = 0; i < n; ++i )
-                {
-                    blk.ids[i] = rec[( 1 + nn ) * i];
-                    std::copy( &rec[( 1 + nn ) * i + 1], &rec[( 1 + nn ) * i + 1] + nn, &blk.conn[nn * i] );
-                }
-                blocks.push_back( std::move( blk ) );
-            }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
-        }
-        else if( sec == "Nodes" && !v4 )  // MSH 2, ASCII or binary
-        {
-            long n;
-            if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
-            if( in.binary )
-            {
-                int c = getc( fp );
-                if( c != '\n' ) ungetc( c, fp );
-            }
-            node_ids.resize( n );
-            xyz.resize( 3 * n );
-            for( long i = 0; i < n; ++i )
-            {
-                if( in.binary )
-                {
-                    int id;
-                    if( !in.one_int( id ) ) return MB_FILE_WRITE_ERROR;
-                    node_ids[i] = id;
-                }
-                else if( !in.one_size( node_ids[i] ) )
-                    return MB_FILE_WRITE_ERROR;
-                if( !in.doubles( &xyz[3 * i], 3 ) ) return MB_FILE_WRITE_ERROR;
-            }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Nodes" );
-        }
-        else if( sec == "Elements" && !v4 && !in.binary )  // MSH 2 ASCII
-        {
-            long n;
-            if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
-            MshBlock* blk = 0;
-            std::vector< int > tags;
-            for( long i = 0; i < n; ++i )
-            {
-                int h[3];  // number, type, number of tags
-                if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
-                const int nn = gmsh_num_nodes( h[1] );
-                if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[1] );
-                tags.resize( h[2] );
-                if( h[2] && !in.ints( &tags[0], h[2] ) ) return MB_FILE_WRITE_ERROR;
-                if( !blk || blk->type != h[1] )
-                {
-                    blocks.push_back( MshBlock() );
-                    blk       = &blocks.back();
-                    blk->type = h[1];
-                }
-                blk->ids.push_back( h[0] );
-                blk->phys.push_back( h[2] > 0 ? tags[0] : 0 );
-                blk->geom.push_back( h[2] > 1 ? tags[1] : 0 );
-                int p = 0;
-                if( version >= 2.2 - 1e-9 )
-                    p = h[2] > 3 ? tags[3] : 0;  // [phys, elem, npart, owner, -ghost...]
-                else
-                    p = h[2] > 2 ? tags[2] : 0;  // [phys, elem, partition]
-                blk->part.push_back( p );
-                const size_t off = blk->conn.size();
-                blk->conn.resize( off + nn );
-                if( !in.sizes( &blk->conn[off], nn ) ) return MB_FILE_WRITE_ERROR;
-            }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
-        }
-        else if( sec == "Elements" && !v4 )  // MSH 2 binary
-        {
-            long n;
-            if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
-            int c = getc( fp );
-            if( c != '\n' ) ungetc( c, fp );
-            long done = 0;
-            while( done < n )
-            {
-                int h[3];  // type, number following, number of tags
-                if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
-                int nn = gmsh_num_nodes( h[0] );
-                if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[0] );
-                // Gmsh may write one header per element: append to the previous
-                // block when the type is the same, so that MOAB gets one sequence.
-                if( blocks.empty() || blocks.back().type != h[0] || blocks.back().dim != -1 )
-                {
-                    blocks.push_back( MshBlock() );
-                    blocks.back().type = h[0];
-                }
-                MshBlock& blk = blocks.back();
-                std::vector< int > rec( 1 + h[2] + nn );
-                for( int i = 0; i < h[1]; ++i )
-                {
-                    if( !in.ints( &rec[0], rec.size() ) ) return MB_FILE_WRITE_ERROR;
-                    blk.ids.push_back( rec[0] );
-                    const int nt = h[2];
-                    blk.phys.push_back( nt > 0 ? rec[1] : 0 );
-                    blk.geom.push_back( nt > 1 ? rec[2] : 0 );
-                    // 2.2: ntags = 2 + 1 + npart: [phys, elem, npart, owner, -ghost...]
-                    // 2.0/2.1: [phys, elem, partition]
-                    int p = 0;
-                    if( version >= 2.2 - 1e-9 )
-                        p = nt > 3 ? rec[4] : 0;
-                    else
-                        p = nt > 2 ? rec[3] : 0;
-                    blk.part.push_back( p );
-                    for( int k = 0; k < nn; ++k )
-                        blk.conn.push_back( (uint64_t)rec[1 + nt + k] );
-                }
-                done += h[1];
-            }
-            if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
-        }
-        else
-        {
-            // $Periodic, $GhostElements, $Parametrizations, $Edges, $Faces, $Polytopes,
-            // $NodeData, ...: not used by MOAB yet.
-            if( sec == "Polytopes" )
-                MB_SET_ERR( MB_NOT_IMPLEMENTED, filename << ": polygons/polyhedra ($Polytopes) are not supported" );
-            if( !in.skip_section( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unterminated $" << sec );
-        }
+        if( parse.in.binary ) parse.in.skip_newline();  // the newline that ends the section header line
+        rval = parse.read_section( tok.substr( 1 ) );
+        if( MB_SUCCESS != rval ) return rval;
     }
+    parse.attach_entity_data();
 
-    // ---- attach per element physical / geometric / partition data for MSH 4
-    for( MshBlock& b : blocks )
-    {
-        if( !v4 ) continue;
-        std::map< std::pair< int, int >, MshEntity >::const_iterator it = ents.find( std::make_pair( b.dim, b.tag ) );
-        const MshEntity* e = ( it == ents.end() ) ? 0 : &it->second;
-        b.phys.assign( b.ids.size(), ( e && !e->phys.empty() ) ? e->phys[0] : 0 );
-        const int gtag = ( e && e->parentDim >= 0 ) ? e->parentTag : b.tag;
-        b.geom.assign( b.ids.size(), gtag );
-        b.part.assign( b.ids.size(), ( e && !e->parts.empty() ) ? e->parts[0] : 0 );
-        // extra physical groups of the entity: recorded for set creation below
-        b.extra_phys = e ? e->phys : std::vector< int >();
-        if( e && e->parentDim >= 0 ) b.geom_dim = e->parentDim; else b.geom_dim = b.dim;
-    }
-    (void)partitioned;
-
-    return commit_blocks( filename, node_ids, xyz, blocks, phys_names, want_mat, by_mat, want_part, by_part,
-                          num_parts, part_number, part_base, skip_unsupported, file_id_tag );
+    return commit_blocks( filename, parse.node_ids, parse.xyz, parse.blocks, parse.phys_names, want_mat, by_mat,
+                          want_part, by_part, num_parts, part_number, part_base, skip_unsupported, file_id_tag );
 }
 
 int ReadGmsh::gmsh_num_nodes( int type )
@@ -1196,12 +1281,10 @@ int ReadGmsh::gmsh_num_nodes( int type )
     // node counts of the Gmsh element types MOAB knows, plus common ones it
     // cannot store (so that their blocks can be skipped or reported)
     static const int extra[][2] = { { 92, 64 }, { 93, 125 } };  // from the Gmsh 5.0.0 manual, sec. 10.1
-    if( type > 0 && (unsigned)type < GmshUtil::numGmshElemType )
-    {
-        static const int nn[] = { 0, 2, 3, 4, 4, 8, 6, 5, 3, 6, 9, 10, 27, 18, 14, 1, 8, 20, 15, 13,
-                                  9, 10, 12, 15, 15, 21, 4, 5, 6, 20, 35, 56 };
-        if( (unsigned)type < sizeof( nn ) / sizeof( nn[0] ) ) return nn[type];
-    }
+    static const int nn[] = { 0, 2, 3, 4, 4, 8, 6, 5, 3, 6, 9, 10, 27, 18, 14, 1, 8, 20, 15, 13,
+                              9, 10, 12, 15, 15, 21, 4, 5, 6, 20, 35, 56 };
+    const int n_nn        = (int)( sizeof( nn ) / sizeof( nn[0] ) );
+    if( type > 0 && type < n_nn && (unsigned)type < GmshUtil::numGmshElemType ) return nn[type];
     for( unsigned i = 0; i < sizeof( extra ) / sizeof( extra[0] ); ++i )
         if( extra[i][0] == type ) return extra[i][1];
     return -1;
@@ -1391,11 +1474,13 @@ ErrorCode ReadGmsh::set_physical_names( const std::map< std::pair< int, int >, s
         Range sets;
         const void* v[] = { &pn->first.second };
         rval = mdbImpl->get_entities_by_type_and_tag( 0, MBENTITYSET, &mat, v, 1, sets );MB_CHK_ERR( rval );
-        char buf[NAME_TAG_SIZE] = { 0 };
-        strncpy( buf, pn->second.c_str(), NAME_TAG_SIZE - 1 );
+        // NAME holds NAME_TAG_SIZE bytes: keep at most NAME_TAG_SIZE - 1 characters
+        // so that the value stays null terminated
+        std::vector< char > buf( NAME_TAG_SIZE, 0 );
+        std::copy_n( pn->second.begin(), std::min< size_t >( pn->second.size(), NAME_TAG_SIZE - 1 ), buf.begin() );
         for( Range::iterator s = sets.begin(); s != sets.end(); ++s )
         {
-            rval = mdbImpl->tag_set_data( name, &*s, 1, buf );MB_CHK_ERR( rval );
+            rval = mdbImpl->tag_set_data( name, &*s, 1, &buf[0] );MB_CHK_ERR( rval );
         }
     }
     return MB_SUCCESS;
