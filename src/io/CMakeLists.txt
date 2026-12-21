@@ -16,6 +16,7 @@ set( MOABIO_LIB_SRCS
         GmshUtil.hpp      GmshUtil.cpp
         ReadABAQUS.hpp    ReadABAQUS.cpp
         ReadGmsh.hpp      ReadGmsh.cpp
+        ReadGmshBlocks.hpp ReadGmshParse.cpp ReadGmshCommit.cpp
         ReadIDEAS.hpp     ReadIDEAS.cpp
         ReadMCNP5.hpp     ReadMCNP5.cpp
         ReadNASTRAN.hpp   ReadNASTRAN.cpp
