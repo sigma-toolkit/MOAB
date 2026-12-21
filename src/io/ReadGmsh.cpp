@@ -843,6 +843,16 @@ struct ReadGmsh::MshParse
     void attach_entity_data();
 };
 
+// What a read keeps: the subset and the read options of the block reader
+struct ReadGmsh::MshSubset
+{
+    std::set< int > want_mat, want_part;  // MATERIAL_SET and PARALLEL_PARTITION values
+    bool by_mat = false, by_part = false;
+    int num_parts = 0, part_number = 0;  // READ_PART's part number, if any
+    int part_base         = 0;           // GMSH_PARTITION_BASE
+    bool skip_unsupported = false;       // GMSH_SKIP_UNSUPPORTED
+};
+
 ErrorCode ReadGmsh::sniff_header( const char* filename, double& version, int& file_type, int& data_size )
 {
     version   = 0;
@@ -1137,17 +1147,16 @@ void ReadGmsh::MshParse::attach_entity_data()
     }
 }
 
-// Subset options: MATERIAL_SET and/or PARALLEL_PARTITION values, or a part number
-ErrorCode ReadGmsh::parse_subset( const ReaderIface::SubsetList* subset_list,
-                                  std::set< int >& want_mat,
-                                  bool& by_mat,
-                                  std::set< int >& want_part,
-                                  bool& by_part,
-                                  int& num_parts,
-                                  int& part_number )
+// Subset options: MATERIAL_SET and/or PARALLEL_PARTITION values, or a part
+// number, and the read options that go with them
+ErrorCode ReadGmsh::parse_subset( const ReaderIface::SubsetList* subset_list, const FileOptions& opts, MshSubset& sub )
 {
-    by_mat = by_part = false;
-    num_parts = part_number = 0;
+    // Gmsh partitions are numbered from 1 and PARALLEL_PARTITION sets keep that
+    // numbering. PARTITION_BY_RANK passes the rank as the value; with
+    // GMSH_PARTITION_BASE=1 the value v then selects Gmsh partition v+1.
+    int b;
+    if( MB_SUCCESS == opts.get_int_option( "GMSH_PARTITION_BASE", b ) ) sub.part_base = b;
+    sub.skip_unsupported = ( MB_SUCCESS == opts.get_null_option( "GMSH_SKIP_UNSUPPORTED" ) );
     if( !subset_list ) return MB_SUCCESS;
     for( int i = 0; i < subset_list->tag_list_length; ++i )
     {
@@ -1155,21 +1164,21 @@ ErrorCode ReadGmsh::parse_subset( const ReaderIface::SubsetList* subset_list,
         std::set< int >* dst        = nullptr;
         if( t.tag_name && !strcmp( t.tag_name, MATERIAL_SET_TAG_NAME ) )
         {
-            dst    = &want_mat;
-            by_mat = true;
+            dst        = &sub.want_mat;
+            sub.by_mat = true;
         }
         else if( t.tag_name && !strcmp( t.tag_name, PARALLEL_PARTITION_TAG_NAME ) )
         {
-            dst     = &want_part;
-            by_part = ( t.num_tag_values > 0 );
+            dst         = &sub.want_part;
+            sub.by_part = ( t.num_tag_values > 0 );
         }
         else
             MB_SET_ERR( MB_UNSUPPORTED_OPERATION, "Gmsh subset read supports only MATERIAL_SET and "
                                                   "PARALLEL_PARTITION" );
         dst->insert( t.tag_values, t.tag_values + t.num_tag_values );
     }
-    num_parts   = subset_list->num_parts;
-    part_number = subset_list->part_number;
+    sub.num_parts   = subset_list->num_parts;
+    sub.part_number = subset_list->part_number;
     return MB_SUCCESS;
 }
 
@@ -1189,19 +1198,8 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
     if( data_size != 8 && data_size != 4 )
         MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unsupported data size " << data_size );
 
-    std::set< int > want_mat, want_part;
-    bool by_mat, by_part;
-    int num_parts, part_number;
-    ErrorCode rval = parse_subset( subset_list, want_mat, by_mat, want_part, by_part, num_parts, part_number );MB_CHK_ERR( rval );
-    // Gmsh partitions are numbered from 1 and PARALLEL_PARTITION sets keep that
-    // numbering. PARTITION_BY_RANK passes the rank as the value; with
-    // GMSH_PARTITION_BASE=1 the value v then selects Gmsh partition v+1.
-    int part_base = 0;
-    {
-        int b;
-        if( MB_SUCCESS == opts.get_int_option( "GMSH_PARTITION_BASE", b ) ) part_base = b;
-    }
-    bool skip_unsupported = ( MB_SUCCESS == opts.get_null_option( "GMSH_SKIP_UNSUPPORTED" ) );
+    MshSubset sub;
+    ErrorCode rval = parse_subset( subset_list, opts, sub );MB_CHK_ERR( rval );
 
     std::ifstream file( filename, file_type ? ( std::ios::in | std::ios::binary ) : std::ios::in );
     if( !file ) MB_SET_ERR( MB_FILE_DOES_NOT_EXIST, filename << ": cannot open file" );
@@ -1217,8 +1215,7 @@ ErrorCode ReadGmsh::load_file_blocks( const char* filename,
     }
     parse.attach_entity_data();
 
-    return commit_blocks( filename, parse.node_ids, parse.xyz, parse.blocks, parse.phys_names, want_mat, by_mat,
-                          want_part, by_part, num_parts, part_number, part_base, skip_unsupported, file_id_tag );
+    return commit_blocks( parse, sub, file_id_tag );
 }
 
 int ReadGmsh::gmsh_num_nodes( int type )
@@ -1235,21 +1232,17 @@ int ReadGmsh::gmsh_num_nodes( int type )
     return -1;
 }
 
-ErrorCode ReadGmsh::commit_blocks( const char* filename,
-                                   const std::vector< uint64_t >& node_ids,
-                                   const std::vector< double >& xyz,
-                                   std::vector< MshBlock >& blocks,
-                                   const std::map< std::pair< int, int >, std::string >& phys_names,
-                                   const std::set< int >& want_mat,
-                                   bool by_mat,
-                                   const std::set< int >& want_part,
-                                   bool by_part,
-                                   int num_parts,
-                                   int part_number,
-                                   int part_base,
-                                   bool skip_unsupported,
-                                   const Tag* file_id_tag )
+ErrorCode ReadGmsh::commit_blocks( MshParse& parse, const MshSubset& sub, const Tag* file_id_tag )
 {
+    const char* filename                                              = parse.filename;
+    const std::vector< uint64_t >& node_ids                           = parse.node_ids;
+    const std::vector< double >& xyz                                  = parse.xyz;
+    std::vector< MshBlock >& blocks                                   = parse.blocks;
+    const std::map< std::pair< int, int >, std::string >& phys_names = parse.phys_names;
+    const std::set< int >& want_mat                                   = sub.want_mat;
+    const std::set< int >& want_part                                  = sub.want_part;
+    const bool by_mat = sub.by_mat, by_part = sub.by_part, skip_unsupported = sub.skip_unsupported;
+    const int num_parts = sub.num_parts, part_number = sub.part_number, part_base = sub.part_base;
     ErrorCode rval;
     const size_t nnodes = node_ids.size();
 
