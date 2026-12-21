@@ -2,12 +2,14 @@
 #include "moab/Core.hpp"
 #include "moab/Range.hpp"
 #include "MBTagConventions.hpp"
+#include "MBParallelConventions.h"
 #include "moab/FileOptions.hpp"
 #include "ReadGmsh.hpp"
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <string>
 #include <vector>
 
 using namespace moab;
@@ -42,6 +44,10 @@ void test_read_subset_material_legacy();
 void test_read_file_id_tag_int();
 void test_read_file_id_tag_long();
 void test_read_msh1_bad_node_count();
+void test_read_subset_unsupported();
+void test_read_file_id_tag_bad_size();
+void test_read_msh1_unknown_type();
+void test_read_subset_skips_unsupported_type();
 
 void read_file( Interface& moab, const char* input_file );
 
@@ -62,6 +68,10 @@ int main()
     result += RUN_TEST( test_read_file_id_tag_int );
     result += RUN_TEST( test_read_file_id_tag_long );
     result += RUN_TEST( test_read_msh1_bad_node_count );
+    result += RUN_TEST( test_read_subset_unsupported );
+    result += RUN_TEST( test_read_file_id_tag_bad_size );
+    result += RUN_TEST( test_read_msh1_unknown_type );
+    result += RUN_TEST( test_read_subset_skips_unsupported_type );
     return result;
 }
 
@@ -366,5 +376,148 @@ void test_read_msh1_bad_node_count()
     Core moab;
     ErrorCode rval = moab.load_file( fname );
     std::remove( fname );
+    CHECK_EQUAL( MB_FILE_WRITE_ERROR, rval );
+}
+
+static int count_type_legacy( Interface& mb, EntityType t )
+{
+    int n          = 0;
+    ErrorCode rval = mb.get_number_entities_by_type( 0, t, n );CHECK_ERR( rval );
+    return n;
+}
+
+static void write_text_file( const char* fname, const char* text )
+{
+    std::ofstream out( fname );
+    CHECK( out.good() );
+    out << text;
+}
+
+// The token reader takes a subset only as one MATERIAL_SET tag without a part
+// number: any other subset is refused rather than read as material ids.
+void test_read_subset_unsupported()
+{
+    Core moab;
+    ReadGmsh reader( &moab );
+    FileOptions opts( "" );
+    int val = 1;
+    ReaderIface::IDTag part_tag = { PARALLEL_PARTITION_TAG_NAME, &val, 1 };
+    ReaderIface::SubsetList by_part;
+    by_part.tag_list        = &part_tag;
+    by_part.tag_list_length = 1;
+    by_part.num_parts       = 0;
+    by_part.part_number     = 0;
+    CHECK_EQUAL( MB_UNSUPPORTED_OPERATION, reader.load_file( example3, 0, opts, &by_part ) );
+
+    ReaderIface::IDTag mat_tag = { MATERIAL_SET_TAG_NAME, &val, 1 };
+    ReaderIface::SubsetList by_rank;
+    by_rank.tag_list        = &mat_tag;
+    by_rank.tag_list_length = 1;
+    by_rank.num_parts       = 2;
+    by_rank.part_number     = 1;
+    CHECK_EQUAL( MB_UNSUPPORTED_OPERATION, reader.load_file( example3, 0, opts, &by_rank ) );
+
+    ReaderIface::IDTag two_tags[2] = { { MATERIAL_SET_TAG_NAME, &val, 1 }, { MATERIAL_SET_TAG_NAME, &val, 1 } };
+    ReaderIface::SubsetList two;
+    two.tag_list        = two_tags;
+    two.tag_list_length = 2;
+    two.num_parts       = 0;
+    two.part_number     = 0;
+    CHECK_EQUAL( MB_UNSUPPORTED_OPERATION, reader.load_file( example3, 0, opts, &two ) );
+
+    ReaderIface::IDTag no_name = { 0, &val, 1 };
+    ReaderIface::SubsetList unnamed;
+    unnamed.tag_list        = &no_name;
+    unnamed.tag_list_length = 1;
+    unnamed.num_parts       = 0;
+    unnamed.part_number     = 0;
+    CHECK_EQUAL( MB_UNSUPPORTED_OPERATION, reader.load_file( example3, 0, opts, &unnamed ) );
+}
+
+// A file id tag that is neither int nor long sized is refused.
+void test_read_file_id_tag_bad_size()
+{
+    Core moab;
+    Interface& mb = moab;
+    Tag fid;
+    ErrorCode rval = mb.tag_get_handle( "GMSH_TEST_FILE_ID_SHORT", 2, MB_TYPE_OPAQUE, fid, MB_TAG_DENSE | MB_TAG_CREAT );CHECK_ERR( rval );
+    ReadGmsh reader( &mb );
+    FileOptions opts( "" );
+    CHECK_EQUAL( MB_TYPE_OUT_OF_RANGE, reader.load_file( example3, 0, opts, 0, &fid ) );
+}
+
+// An MSH 1 element of a type Gmsh does not define is refused.
+void test_read_msh1_unknown_type()
+{
+    const char* fname = "gmsh_test_msh1_unknown_type.msh";
+    write_text_file( fname, "$NOD\n3\n1 0 0 0\n2 1 0 0\n3 0 1 0\n$ENDNOD\n$ELM\n1\n1 99 1 1 3 1 2 3\n$ENDELM\n" );
+    Core moab;
+    ReadGmsh reader( &moab );
+    FileOptions opts( "" );
+    ErrorCode rval = reader.load_file( fname, 0, opts, 0, 0 );
+    std::remove( fname );
+    CHECK( MB_SUCCESS != rval );
+}
+
+// A material subset still has to step over the elements it does not keep. An
+// element of a type MOAB cannot store (here an 18 node prism) is refused even
+// when it is not in the subset, and a stored type is skipped.
+void test_read_subset_skips_unsupported_type()
+{
+    const char* fname = "gmsh_test_subset_skip.msh";
+    const char* text =
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n4\n1 0 0 0\n2 1 0 0\n3 0 1 0\n4 1 1 0\n$EndNodes\n"
+        "$Elements\n2\n1 2 2 1 1 1 2 3\n2 2 2 2 1 2 4 3\n$EndElements\n";
+    write_text_file( fname, text );
+    Core moab;
+    Interface& mb = moab;
+    int mat        = 2;
+    ErrorCode rval = mb.load_file( fname, 0, 0, MATERIAL_SET_TAG_NAME, &mat, 1 );
+    CHECK_ERR( rval );
+    CHECK_EQUAL( 1, count_type_legacy( mb, MBTRI ) );
+
+    const char* fname2 = "gmsh_test_subset_skip_prism18.msh";
+    std::string text2 =
+        "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n18\n";
+    for( int i = 1; i <= 18; ++i )
+        text2 += std::to_string( i ) + " " + std::to_string( i ) + " 0 0\n";
+    text2 += "$EndNodes\n$Elements\n2\n1 2 2 1 1 1 2 3\n2 13 2 2 1";
+    for( int i = 1; i <= 18; ++i )
+        text2 += " " + std::to_string( i );
+    text2 += "\n$EndElements\n";
+    write_text_file( fname2, text2.c_str() );
+    FileOptions opts( "" );
+    int keep                    = 1;
+    ReaderIface::IDTag mat_tag  = { MATERIAL_SET_TAG_NAME, &keep, 1 };
+    ReaderIface::SubsetList sub;
+    sub.tag_list        = &mat_tag;
+    sub.tag_list_length = 1;
+    sub.num_parts       = 0;
+    sub.part_number     = 0;
+    Core moab2;
+    ReadGmsh reader2( &moab2 );
+    rval = reader2.load_file( fname2, 0, opts, &sub );
+    std::remove( fname );
+    std::remove( fname2 );
+    CHECK_EQUAL( MB_FILE_WRITE_ERROR, rval );
+
+    // a type number Gmsh does not define, in a material that is not kept
+    const char* fname3 = "gmsh_test_subset_skip_type99.msh";
+    write_text_file( fname3, "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n3\n1 0 0 0\n2 1 0 0\n3 0 1 0\n$EndNodes\n"
+                             "$Elements\n2\n1 2 2 1 1 1 2 3\n2 99 2 2 1 1 2 3\n$EndElements\n" );
+    Core moab3;
+    ReadGmsh reader3( &moab3 );
+    rval = reader3.load_file( fname3, 0, opts, &sub );
+    std::remove( fname3 );
+    CHECK_EQUAL( MB_FILE_WRITE_ERROR, rval );
+
+    // a file that ends inside the node list of an element that is not kept
+    const char* fname4 = "gmsh_test_subset_skip_truncated.msh";
+    write_text_file( fname4, "$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes\n3\n1 0 0 0\n2 1 0 0\n3 0 1 0\n$EndNodes\n"
+                             "$Elements\n2\n1 2 2 1 1 1 2 3\n2 2 2 2 1 1 2" );
+    Core moab4;
+    ReadGmsh reader4( &moab4 );
+    rval = reader4.load_file( fname4, 0, opts, &sub );
+    std::remove( fname4 );
     CHECK_EQUAL( MB_FILE_WRITE_ERROR, rval );
 }
