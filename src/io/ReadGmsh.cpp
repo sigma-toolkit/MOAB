@@ -133,6 +133,8 @@ ErrorCode ReadGmsh::load_file( const char* filename,
 
     // Map of ID->handle for nodes
     std::map< long, EntityHandle > node_id_map;
+    // Physical group names, stored on material sets at the end
+    std::map< std::pair< int, int >, std::string > phys_names;
     int data_size = 8;
 
     // Open file and hand off pointer to tokenizer
@@ -175,15 +177,21 @@ ErrorCode ReadGmsh::load_file( const char* filename,
             {
                 long physDim;
                 long physGroupNum;
-                // char const * physName;
                 if( !tokens.get_long_ints( 1, &physDim ) ) return MB_FILE_WRITE_ERROR;
                 if( !tokens.get_long_ints( 1, &physGroupNum ) ) return MB_FILE_WRITE_ERROR;
                 const char* ptc = tokens.get_string();
                 if( !ptc ) return MB_FILE_WRITE_ERROR;
-                // try to get to the end of the line, without reporting errors
-                // really, we need to skip this
+                // the quoted name may contain blanks: gather the rest of the line
+                std::string pname = ptc;
                 while( !tokens.get_newline( false ) )
+                {
                     ptc = tokens.get_string();
+                    if( !ptc ) break;
+                    pname += std::string( " " ) + ptc;
+                }
+                if( pname.size() >= 2 && pname[0] == '"' && pname[pname.size() - 1] == '"' )
+                    pname = pname.substr( 1, pname.size() - 2 );
+                phys_names[std::make_pair( (int)physDim, (int)physGroupNum )] = pname;
             }
             if( !tokens.match_token( "$EndPhysicalNames" ) || !tokens.match_token( "$Nodes" ) )
                 return MB_FILE_WRITE_ERROR;
@@ -364,7 +372,8 @@ ErrorCode ReadGmsh::load_file( const char* filename,
     //        function was not implemented.
     result = create_geometric_topology();
     geomSets.clear();
-    return result;
+    if( MB_SUCCESS != result ) return result;
+    return set_physical_names( phys_names );
 }
 
 //! Store file ids in the caller's file id tag, which may hold int or long values

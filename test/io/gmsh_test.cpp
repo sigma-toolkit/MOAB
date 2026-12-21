@@ -57,6 +57,7 @@ void test_read_subset_material_legacy();
 void test_read_gmsh5_versions();
 void test_read_subset_material();
 void test_read_partitioned_msh4();
+void test_read_physical_names_msh2();
 void test_read_file_id_tag_int();
 void test_read_file_id_tag_long();
 void test_read_msh1_bad_node_count();
@@ -84,6 +85,7 @@ int main()
     result += RUN_TEST( test_read_gmsh5_versions );
     result += RUN_TEST( test_read_subset_material );
     result += RUN_TEST( test_read_partitioned_msh4 );
+    result += RUN_TEST( test_read_physical_names_msh2 );
     result += RUN_TEST( test_read_file_id_tag_int );
     result += RUN_TEST( test_read_file_id_tag_long );
     result += RUN_TEST( test_read_msh1_bad_node_count );
@@ -412,6 +414,27 @@ void test_read_partitioned_msh4()
     int part       = 2;
     rval           = mb2.load_file( boxpart4, 0, 0, PARALLEL_PARTITION_TAG_NAME, &part, 1 );CHECK_ERR( rval );
     CHECK_EQUAL( 290, count_type( mb2, MBTET ) );
+}
+
+// t1.msh (MSH 2.2 ASCII) names physical group 100 "My fancy surface label";
+// the name, blanks included, must reach the NAME tag of material set 100.
+void test_read_physical_names_msh2()
+{
+    Core moab;
+    Interface& mb = moab;
+    read_file( moab, example3 );
+    Tag mat, name;
+    ErrorCode rval = mb.tag_get_handle( MATERIAL_SET_TAG_NAME, 1, MB_TYPE_INTEGER, mat );CHECK_ERR( rval );
+    rval = mb.tag_get_handle( NAME_TAG_NAME, NAME_TAG_SIZE, MB_TYPE_OPAQUE, name );CHECK_ERR( rval );
+    const int id    = 100;
+    const void* v[] = { &id };
+    Range sets;
+    rval = mb.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat, v, 1, sets );CHECK_ERR( rval );
+    CHECK_EQUAL( 1, (int)sets.size() );
+    EntityHandle s          = sets.front();
+    std::vector< char > buf( NAME_TAG_SIZE + 1, 0 );  // one more byte keeps it null terminated
+    rval = mb.tag_get_data( name, &s, 1, &buf[0] );CHECK_ERR( rval );
+    CHECK_EQUAL( std::string( "My fancy surface label" ), std::string( &buf[0] ) );
 }
 
 // Read t1.msh through ReaderIface with a caller's file id tag of the given value
