@@ -61,6 +61,7 @@ void test_read_physical_names_msh2();
 void test_read_file_id_tag_int();
 void test_read_file_id_tag_long();
 void test_read_msh1_bad_node_count();
+void test_read_legacy_reader_option();
 void test_read_subset_unsupported();
 void test_read_file_id_tag_bad_size();
 void test_read_msh1_unknown_type();
@@ -89,6 +90,7 @@ int main()
     result += RUN_TEST( test_read_file_id_tag_int );
     result += RUN_TEST( test_read_file_id_tag_long );
     result += RUN_TEST( test_read_msh1_bad_node_count );
+    result += RUN_TEST( test_read_legacy_reader_option );
     result += RUN_TEST( test_read_subset_unsupported );
     result += RUN_TEST( test_read_file_id_tag_bad_size );
     result += RUN_TEST( test_read_msh1_unknown_type );
@@ -494,6 +496,44 @@ void test_read_msh1_bad_node_count()
     CHECK_EQUAL( MB_FILE_WRITE_ERROR, rval );
 }
 
+// MSH 2 ASCII files go through the block reader. The read option
+// GMSH_LEGACY_READER sends them through the token based reader instead, and
+// both must give the same entities and the same material sets.
+void test_read_legacy_reader_option()
+{
+    const char* files[] = { example, example3, example4 };
+    for( int f = 0; f < 3; ++f )
+    {
+        Core moab_new, moab_old;
+        Interface& mb_new = moab_new;
+        Interface& mb_old = moab_old;
+        ErrorCode rval    = mb_new.load_file( files[f] );CHECK_ERR( rval );
+        rval = mb_old.load_file( files[f], 0, "GMSH_LEGACY_READER" );CHECK_ERR( rval );
+        for( EntityType t = MBVERTEX; t < MBENTITYSET; ++t )
+            CHECK_EQUAL( count_type( mb_old, t ), count_type( mb_new, t ) );
+        Tag mat_new, mat_old;
+        rval = mb_new.tag_get_handle( MATERIAL_SET_TAG_NAME, 1, MB_TYPE_INTEGER, mat_new );CHECK_ERR( rval );
+        rval = mb_old.tag_get_handle( MATERIAL_SET_TAG_NAME, 1, MB_TYPE_INTEGER, mat_old );CHECK_ERR( rval );
+        Range sets_new, sets_old;
+        rval = mb_new.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat_new, 0, 1, sets_new );CHECK_ERR( rval );
+        rval = mb_old.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat_old, 0, 1, sets_old );CHECK_ERR( rval );
+        CHECK_EQUAL( sets_old.size(), sets_new.size() );
+        for( Range::iterator s = sets_old.begin(); s != sets_old.end(); ++s )
+        {
+            int id;
+            rval = mb_old.tag_get_data( mat_old, &*s, 1, &id );CHECK_ERR( rval );
+            const void* v[] = { &id };
+            Range match;
+            rval = mb_new.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat_new, v, 1, match );CHECK_ERR( rval );
+            CHECK_EQUAL( (size_t)1, match.size() );
+            int n_old, n_new;
+            rval = mb_old.get_number_entities_by_handle( *s, n_old );CHECK_ERR( rval );
+            rval = mb_new.get_number_entities_by_handle( match.front(), n_new );CHECK_ERR( rval );
+            CHECK_EQUAL( n_old, n_new );
+        }
+    }
+}
+
 static int count_type_legacy( Interface& mb, EntityType t )
 {
     int n          = 0;
@@ -514,7 +554,7 @@ void test_read_subset_unsupported()
 {
     Core moab;
     ReadGmsh reader( &moab );
-    FileOptions opts( "" );
+    FileOptions opts( "GMSH_LEGACY_READER" );  // the token reader
     int val = 1;
     ReaderIface::IDTag part_tag = { PARALLEL_PARTITION_TAG_NAME, &val, 1 };
     ReaderIface::SubsetList by_part;
@@ -574,7 +614,8 @@ void test_read_msh1_unknown_type()
     CHECK( MB_SUCCESS != rval );
 }
 
-// A material subset still has to step over the elements it does not keep. An
+// A material subset read by the token reader (GMSH_LEGACY_READER) still has
+// to step over the elements it does not keep. An
 // element of a type MOAB cannot store (here an 18 node prism) is refused even
 // when it is not in the subset, and a stored type is skipped.
 void test_read_subset_skips_unsupported_type()
@@ -587,7 +628,7 @@ void test_read_subset_skips_unsupported_type()
     Core moab;
     Interface& mb = moab;
     int mat        = 2;
-    ErrorCode rval = mb.load_file( fname, 0, 0, MATERIAL_SET_TAG_NAME, &mat, 1 );
+    ErrorCode rval = mb.load_file( fname, 0, "GMSH_LEGACY_READER", MATERIAL_SET_TAG_NAME, &mat, 1 );
     CHECK_ERR( rval );
     CHECK_EQUAL( 1, count_type_legacy( mb, MBTRI ) );
 
@@ -601,7 +642,7 @@ void test_read_subset_skips_unsupported_type()
         text2 += " " + std::to_string( i );
     text2 += "\n$EndElements\n";
     write_text_file( fname2, text2.c_str() );
-    FileOptions opts( "" );
+    FileOptions opts( "GMSH_LEGACY_READER" );
     int keep                    = 1;
     ReaderIface::IDTag mat_tag  = { MATERIAL_SET_TAG_NAME, &keep, 1 };
     ReaderIface::SubsetList sub;

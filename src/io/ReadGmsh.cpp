@@ -86,8 +86,9 @@ ErrorCode ReadGmsh::load_file( const char* filename,
                                const ReaderIface::SubsetList* subset_list,
                                const Tag* file_id_tag )
 {
-    // MSH 4.x (ASCII or binary) and MSH 2.x binary go through the block reader;
-    // MSH 1 and MSH 2.x ASCII keep the token based reader below.
+    // MSH 2.x and 4.x (ASCII or binary) go through the block reader. MSH 1
+    // keeps the token based reader below. The read option GMSH_LEGACY_READER
+    // sends MSH 2 ASCII there as well, to compare the two readers.
     {
         double version = 0;
         int file_type = 0, data_size = 8;
@@ -97,7 +98,9 @@ ErrorCode ReadGmsh::load_file( const char* filename,
             MB_SET_ERR( MB_NOT_IMPLEMENTED, filename << ": MSH 3 is not supported; convert it with "
                                                         "'gmsh FILE -format msh41 -save -o NEW.msh'" );
         }
-        if( MB_SUCCESS == rv && ( version >= 4.0 || ( file_type == 1 && version >= 2.0 ) ) )
+        const bool legacy = ( version < 4.0 && file_type == 0 &&
+                              MB_SUCCESS == opts.get_null_option( "GMSH_LEGACY_READER" ) );
+        if( MB_SUCCESS == rv && version >= 2.0 && !legacy )
         {
             geomSets.clear();
             globalId = mdbImpl->globalId_tag();
@@ -848,6 +851,7 @@ struct ReadGmsh::MshParse
     ErrorCode read_elements4( const std::string& sec );
     ErrorCode read_nodes2( const std::string& sec );
     ErrorCode read_elements2( const std::string& sec );
+    ErrorCode read_elements2_ascii( const std::string& sec );
     ErrorCode skip_other( const std::string& sec );
     void attach_entity_data();
 };
@@ -885,7 +889,8 @@ ErrorCode ReadGmsh::MshParse::read_section( const std::string& sec )
     if( sec == "PhysicalNames" ) return read_physical_names( sec );
     if( v4 && ( sec == "Entities" || sec == "PartitionedEntities" ) ) return read_entities( sec );
     if( sec == "Nodes" ) return v4 ? read_nodes4( sec ) : read_nodes2( sec );
-    if( sec == "Elements" ) return v4 ? read_elements4( sec ) : read_elements2( sec );
+    if( sec == "Elements" && v4 ) return read_elements4( sec );
+    if( sec == "Elements" ) return in.binary ? read_elements2( sec ) : read_elements2_ascii( sec );
     return skip_other( sec );
 }
 
@@ -1067,18 +1072,24 @@ ErrorCode ReadGmsh::MshParse::read_elements4( const std::string& sec )
     return MB_SUCCESS;
 }
 
-ErrorCode ReadGmsh::MshParse::read_nodes2( const std::string& sec )  // MSH 2 binary
+ErrorCode ReadGmsh::MshParse::read_nodes2( const std::string& sec )  // MSH 2, ASCII or binary
 {
     long n;
     if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
-    in.skip_newline();
+    if( in.binary ) in.skip_newline();
     node_ids.resize( n );
     xyz.resize( 3 * n );
     for( long i = 0; i < n; ++i )
     {
-        int id;
-        if( !in.one_int( id ) || !in.doubles( &xyz[3 * i], 3 ) ) return MB_FILE_WRITE_ERROR;
-        node_ids[i] = id;
+        if( in.binary )
+        {
+            int id;
+            if( !in.one_int( id ) ) return MB_FILE_WRITE_ERROR;
+            node_ids[i] = id;
+        }
+        else if( !in.one_size( node_ids[i] ) )
+            return MB_FILE_WRITE_ERROR;
+        if( !in.doubles( &xyz[3 * i], 3 ) ) return MB_FILE_WRITE_ERROR;
     }
     if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Nodes" );
     return MB_SUCCESS;
@@ -1122,6 +1133,41 @@ ErrorCode ReadGmsh::MshParse::read_elements2( const std::string& sec )  // MSH 2
                 blk.conn.push_back( (uint64_t)rec[1 + nt + k] );
         }
         done += h[1];
+    }
+    if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
+    return MB_SUCCESS;
+}
+
+ErrorCode ReadGmsh::MshParse::read_elements2_ascii( const std::string& sec )  // MSH 2 ASCII
+{
+    long n;
+    if( !in.ascii_long( n ) ) return MB_FILE_WRITE_ERROR;
+    MshBlock* blk = 0;
+    std::vector< int > tags;
+    for( long i = 0; i < n; ++i )
+    {
+        int h[3];  // number, type, number of tags
+        if( !in.ints( h, 3 ) ) return MB_FILE_WRITE_ERROR;
+        const int nn = gmsh_num_nodes( h[1] );
+        if( nn <= 0 ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": unknown element type " << h[1] );
+        tags.resize( h[2] );
+        if( h[2] && !in.ints( &tags[0], h[2] ) ) return MB_FILE_WRITE_ERROR;
+        if( !blk || blk->type != h[1] )
+        {
+            blocks.push_back( MshBlock() );
+            blk       = &blocks.back();
+            blk->type = h[1];
+        }
+        blk->ids.push_back( h[0] );
+        blk->phys.push_back( h[2] > 0 ? tags[0] : 0 );
+        blk->geom.push_back( h[2] > 1 ? tags[1] : 0 );
+        if( version >= 2.2 - 1e-9 )
+            blk->part.push_back( h[2] > 3 ? tags[3] : 0 );  // [phys, elem, npart, owner, -ghost...]
+        else
+            blk->part.push_back( h[2] > 2 ? tags[2] : 0 );  // [phys, elem, partition]
+        const size_t off = blk->conn.size();
+        blk->conn.resize( off + nn );
+        if( !in.sizes( &blk->conn[off], nn ) ) return MB_FILE_WRITE_ERROR;
     }
     if( !in.expect_end( sec ) ) MB_SET_ERR( MB_FILE_WRITE_ERROR, filename << ": bad $Elements" );
     return MB_SUCCESS;
