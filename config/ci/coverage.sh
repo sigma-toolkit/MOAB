@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Fast coverage of core mesh storage, topology, and geometry. Full I/O, MPI,
-# and remapping validation belongs to the other CI jobs.
+# Fast coverage of core mesh storage, topology, and geometry, plus the
+# self-contained Gmsh reader test. Full I/O, MPI, and remapping validation
+# belongs to the other CI jobs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 tests=(range_test TagTest Test_MBMeshSet TestTypeSequenceManager verdict_test
        test_Matrix3 test_adj GeomUtilTests coords_connect_iterate
        spherical_area_test arc_intx_tests intx_in_plane_test intx_on_sphere_test
-       test_boundbox spatial_locator_test)
+       test_boundbox spatial_locator_test gmsh_test)
 
 # Some covered code runs on several threads (TestTypeSequenceManager starts
 # std::threads). GCC's coverage counters are not atomic by default, so racing
@@ -32,7 +33,13 @@ case "${1:-}" in
             --no-tests=error --timeout 60 --parallel 2 -R "^($regex)$"
         ;;
     report)
-        timeout 5m gcovr --root . --filter 'src/' --xml-pretty \
+        # Leave out the branches GCC adds for C++ exception unwinding and the
+        # ones it proves unreachable. Codecov counts a line with an untaken
+        # branch as a partial (not hit), and nearly every line that calls
+        # into the STL or MOAB has an exception edge that no test takes.
+        # https://gcovr.com/en/stable/manpage.html (--exclude-throw-branches)
+        timeout 5m gcovr --root . --filter 'src/' --exclude-throw-branches \
+            --exclude-unreachable-branches --xml-pretty \
             --output coverage.xml build_coverage
         ;;
     *) echo "Usage: $0 {build|test|report}" >&2; exit 2 ;;
