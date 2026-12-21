@@ -33,7 +33,13 @@ case "${1:-}" in
             --no-tests=error --timeout 60 --parallel 2 -R "^($regex)$"
         ;;
     report)
-        timeout 5m gcovr --root . --filter 'src/' --xml-pretty \
+        # Leave out the branches GCC adds for C++ exception unwinding and the
+        # ones it proves unreachable. Codecov counts a line with an untaken
+        # branch as a partial (not hit), and nearly every line that calls
+        # into the STL or MOAB has an exception edge that no test takes.
+        # https://gcovr.com/en/stable/manpage.html (--exclude-throw-branches)
+        timeout 5m gcovr --root . --filter 'src/' --exclude-throw-branches \
+            --exclude-unreachable-branches --xml-pretty \
             --output coverage.xml build_coverage
         ;;
     *) echo "Usage: $0 {build|test|report}" >&2; exit 2 ;;
