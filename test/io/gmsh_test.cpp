@@ -361,9 +361,9 @@ void test_read_gmsh5_versions()
             rval            = mb.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat, v, 1, sets );CHECK_ERR( rval );
             CHECK_EQUAL( 1, (int)sets.size() );
             EntityHandle s = sets.front();
-            char buf[NAME_TAG_SIZE] = { 0 };
-            rval = mb.tag_get_data( name, &s, 1, buf );CHECK_ERR( rval );
-            CHECK_EQUAL( std::string( names[i] ), std::string( buf ) );
+            std::vector< char > buf( NAME_TAG_SIZE + 1, 0 );  // one more byte keeps it null terminated
+            rval = mb.tag_get_data( name, &s, 1, &buf[0] );CHECK_ERR( rval );
+            CHECK_EQUAL( std::string( names[i] ), std::string( &buf[0] ) );
             int n;
             rval = mb.get_number_entities_by_handle( s, n );CHECK_ERR( rval );
             CHECK_EQUAL( sizes[i], n );
