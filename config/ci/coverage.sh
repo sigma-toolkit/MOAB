@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Fast coverage of core mesh storage, topology, and geometry. Full I/O, MPI,
-# and remapping validation belongs to the other CI jobs.
+# Fast coverage of core mesh storage, topology, and geometry, plus the
+# self-contained Gmsh reader test. Full I/O, MPI, and remapping validation
+# belongs to the other CI jobs.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 tests=(range_test TagTest Test_MBMeshSet TestTypeSequenceManager verdict_test
        test_Matrix3 test_adj GeomUtilTests coords_connect_iterate
        spherical_area_test arc_intx_tests intx_in_plane_test intx_on_sphere_test
-       test_boundbox spatial_locator_test)
+       test_boundbox spatial_locator_test gmsh_test)
 
 # Some covered code runs on several threads (TestTypeSequenceManager starts
 # std::threads). GCC's coverage counters are not atomic by default, so racing

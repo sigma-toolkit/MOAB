@@ -2,9 +2,14 @@
 #include "moab/Core.hpp"
 #include "moab/Range.hpp"
 #include "MBTagConventions.hpp"
+#include "moab/FileOptions.hpp"
+#include "ReadGmsh.hpp"
 #include <cmath>
 #include <algorithm>
 #include <string>
+#include <cstdio>
+#include <fstream>
+#include <vector>
 
 using namespace moab;
 
@@ -51,6 +56,9 @@ void test_read_gmsh5_versions();
 void test_read_subset_material();
 void test_read_partitioned_msh4();
 void test_read_physical_names_msh2();
+void test_read_file_id_tag_int();
+void test_read_file_id_tag_long();
+void test_read_msh1_bad_node_count();
 
 void read_file( Interface& moab, const char* input_file );
 
@@ -72,6 +80,9 @@ int main()
     result += RUN_TEST( test_read_subset_material );
     result += RUN_TEST( test_read_partitioned_msh4 );
     result += RUN_TEST( test_read_physical_names_msh2 );
+    result += RUN_TEST( test_read_file_id_tag_int );
+    result += RUN_TEST( test_read_file_id_tag_long );
+    result += RUN_TEST( test_read_msh1_bad_node_count );
     return result;
 }
 
@@ -352,9 +363,9 @@ void test_read_gmsh5_versions()
             rval            = mb.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat, v, 1, sets );CHECK_ERR( rval );
             CHECK_EQUAL( 1, (int)sets.size() );
             EntityHandle s = sets.front();
-            char buf[NAME_TAG_SIZE] = { 0 };
-            rval = mb.tag_get_data( name, &s, 1, buf );CHECK_ERR( rval );
-            CHECK_EQUAL( std::string( names[i] ), std::string( buf ) );
+            std::vector< char > buf( NAME_TAG_SIZE + 1, 0 );  // one more byte keeps it null terminated
+            rval = mb.tag_get_data( name, &s, 1, &buf[0] );CHECK_ERR( rval );
+            CHECK_EQUAL( std::string( names[i] ), std::string( &buf[0] ) );
             int n;
             rval = mb.get_number_entities_by_handle( s, n );CHECK_ERR( rval );
             CHECK_EQUAL( sizes[i], n );
@@ -411,7 +422,64 @@ void test_read_physical_names_msh2()
     rval = mb.get_entities_by_type_and_tag( 0, MBENTITYSET, &mat, v, 1, sets );CHECK_ERR( rval );
     CHECK_EQUAL( 1, (int)sets.size() );
     EntityHandle s          = sets.front();
-    char buf[NAME_TAG_SIZE] = { 0 };
-    rval                    = mb.tag_get_data( name, &s, 1, buf );CHECK_ERR( rval );
-    CHECK_EQUAL( std::string( "My fancy surface label" ), std::string( buf ) );
+    std::vector< char > buf( NAME_TAG_SIZE + 1, 0 );  // one more byte keeps it null terminated
+    rval = mb.tag_get_data( name, &s, 1, &buf[0] );CHECK_ERR( rval );
+    CHECK_EQUAL( std::string( "My fancy surface label" ), std::string( &buf[0] ) );
+}
+
+// Read t1.msh through ReaderIface with a caller's file id tag of the given value
+// type (ReadParallel passes an opaque tag of sizeof(long) bytes) and check that
+// every vertex and element gets its Gmsh id, which the reader also stores in
+// GLOBAL_ID.
+template < typename T >
+static void check_file_id_tag( const char* tag_name )
+{
+    Core moab;
+    Interface& mb = moab;
+    Tag fid;
+    ErrorCode rval = mb.tag_get_handle( tag_name, sizeof( T ), MB_TYPE_OPAQUE, fid, MB_TAG_DENSE | MB_TAG_CREAT );CHECK_ERR( rval );
+    ReadGmsh reader( &mb );
+    FileOptions opts( "" );
+    rval = reader.load_file( example3, 0, opts, 0, &fid );CHECK_ERR( rval );
+
+    Range ents;
+    rval = mb.get_entities_by_handle( 0, ents );CHECK_ERR( rval );
+    Range sets = ents.subset_by_type( MBENTITYSET );
+    ents       = subtract( ents, sets );
+    CHECK( !ents.empty() );
+    std::vector< int > gids( ents.size() );
+    std::vector< T > fids( ents.size() );
+    rval = mb.tag_get_data( mb.globalId_tag(), ents, &gids[0] );CHECK_ERR( rval );
+    rval = mb.tag_get_data( fid, ents, &fids[0] );CHECK_ERR( rval );
+    for( size_t i = 0; i < ents.size(); ++i )
+    {
+        CHECK( gids[i] > 0 );
+        CHECK_EQUAL( (T)gids[i], fids[i] );
+    }
+}
+
+void test_read_file_id_tag_int()
+{
+    check_file_id_tag< int >( "GMSH_TEST_FILE_ID_INT" );
+}
+
+void test_read_file_id_tag_long()
+{
+    check_file_id_tag< long >( "GMSH_TEST_FILE_ID_LONG" );
+}
+
+// An MSH 1 element whose node count does not match its type must be rejected.
+void test_read_msh1_bad_node_count()
+{
+    const char* fname = "gmsh_test_msh1_bad_count.msh";
+    {
+        std::ofstream out( fname );
+        CHECK( out.good() );
+        // three nodes, one triangle (type 2) that claims four nodes
+        out << "$NOD\n3\n1 0 0 0\n2 1 0 0\n3 0 1 0\n$ENDNOD\n$ELM\n1\n1 2 1 1 4 1 2 3 3\n$ENDELM\n";
+    }
+    Core moab;
+    ErrorCode rval = moab.load_file( fname );
+    std::remove( fname );
+    CHECK_EQUAL( MB_FILE_WRITE_ERROR, rval );
 }
