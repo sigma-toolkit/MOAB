@@ -21,6 +21,10 @@ EXTRA_DIST = HommeMapping.nc \
              airfoil_exterior.msh \
              t1.msh \
              ghosts.msh \
+             gmsh5_square_v42.msh \
+             gmsh5_square_v41_bin.msh \
+             gmsh5_square_v22_bin.msh \
+             gmsh5_box_part4_v41_bin.msh \
 	     hex_2x2x2_ss.exo \
              ho_test.g \
              ho_test.cub \
