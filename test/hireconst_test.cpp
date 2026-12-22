@@ -536,6 +536,9 @@ ErrorCode test_unitsphere()
     int nfiles              = 4;
     std::string filenames[] = { TestDir + "unittest/sphere_tris_5.vtk", TestDir + "unittest/sphere_tris_20.vtk",
                                 TestDir + "unittest/sphere_quads_5.vtk", TestDir + "unittest/sphere_quads_20.vtk" };
+    // Largest distance from the sphere accepted for degree 2 and above. Only the finer meshes are checked;
+    // the coarse ones are too coarse for the fit to converge.
+    const double maxerr[] = { HUGE_VAL, 1.e-3, HUGE_VAL, 1.e-4 };
     ErrorCode error;
     int maxdeg = 6;
 
@@ -583,6 +586,8 @@ ErrorCode test_unitsphere()
             std::cout << filenames[ifile] << ": unit sphere"
                       << " degree= " << degree << " interpolation:\n";
             std::cout << "maximum projection lift is " << mxdist << ", maximum error is " << mxerr << std::endl;
+            if( degree > 1 && !( mxerr < maxerr[ifile] ) )
+                MB_SET_ERR( MB_FAILURE, "error is larger than " << maxerr[ifile] );
             mxdist = 0;
             mxerr  = 0;
             hirec.reconstruct3D_surf_geom( degree, false, false, true );
@@ -610,6 +615,8 @@ ErrorCode test_unitsphere()
             std::cout << filenames[ifile] << ": unit sphere"
                       << " degree= " << degree << " least square:\n";
             std::cout << "maximum projection lift is " << mxdist << ", maximum error is " << mxerr << std::endl;
+            if( degree > 1 && !( mxerr < maxerr[ifile] ) )
+                MB_SET_ERR( MB_FAILURE, "error is larger than " << maxerr[ifile] );
         }
     }
 
