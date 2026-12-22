@@ -221,6 +221,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     target_link_libraries( parmerge_test MOAB )
     add_test( Testparmerge_test ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} ${EXECUTABLE_OUTPUT_PATH}/parmerge_test ${MPIEXEC_POSTFLAGS}  )
 
+    # Smoothing in parallel must finish and must match smoothing in serial.
+    set_source_files_properties( parallel/lloyd_smoother_parallel_test.cpp
+      COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+    add_executable( lloyd_smoother_parallel_test parallel/lloyd_smoother_parallel_test.cpp )
+    target_link_libraries( lloyd_smoother_parallel_test MOAB )
+    foreach( np 2 4 )
+      add_test( NAME lloyd_smoother_parallel_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/lloyd_smoother_parallel_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( lloyd_smoother_parallel_test_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 120 )
+    endforeach()
+
   endif ( MOAB_HAVE_HDF5 )
 
   # Shared vertices must get identical coordinates on every rank after a tolerant merge.
