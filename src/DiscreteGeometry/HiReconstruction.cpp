@@ -906,9 +906,9 @@ ErrorCode HiReconstruction::average_vertex_normal( const EntityHandle vid, doubl
             DGMSolver::vec_crossprod( v1, v2, v3 );
             DGMSolver::vec_linear_operation( 3, 1, nrm, 1, v3, nrm );
         }
-#ifndef NDEBUG
-        assert( DGMSolver::vec_normalize( 3, nrm, nrm ) );
-#endif
+        const double len = DGMSolver::vec_normalize( 3, nrm, nrm );
+        assert( len > 0 );
+        (void)len;  // only read by the assert, which NDEBUG compiles out
     }
     return error;
 }
@@ -997,9 +997,9 @@ ErrorCode HiReconstruction::average_vertex_tangent( const EntityHandle vid, doub
             DGMSolver::vec_linear_operation( 3, 1, iend, -1, istr, t );
             DGMSolver::vec_linear_operation( 3, 1, tang, 1, t, tang );
         }
-#ifndef NDEBUG
-        assert( DGMSolver::vec_normalize( 3, tang, tang ) );
-#endif
+        const double len = DGMSolver::vec_normalize( 3, tang, tang );
+        assert( len > 0 );
+        (void)len;  // only read by the assert, which NDEBUG compiles out
     }
     return error;
 }
@@ -1101,9 +1101,9 @@ void HiReconstruction::polyfit3d_surf_get_coeff( const int nverts,
     }
 
     DGMSolver::vec_projoff( 3, tang1, nrm, tang1 );
-#ifndef NDEBUG
-    assert( DGMSolver::vec_normalize( 3, tang1, tang1 ) );
-#endif
+    const double len = DGMSolver::vec_normalize( 3, tang1, tang1 );
+    assert( len > 0 );
+    (void)len;  // only read by the assert, which NDEBUG compiles out
     DGMSolver::vec_crossprod( nrm, tang1, tang2 );
     if( 9 <= ncoords && coords )
     {
