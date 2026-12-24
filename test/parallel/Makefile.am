@@ -47,6 +47,7 @@ TESTS = pcomm_unit \
         parallel_unit_tests \
         uber_parallel_test \
         hireconst_test_parallel \
+        covering_set_edges_test \
         mimetic_edge_map_parallel \
         $(NETCDF_TESTS) \
         $(HDF5_TESTS) \
@@ -211,6 +212,7 @@ endif
 
 
 pcomm_unit_SOURCES = pcomm_unit.cpp
+covering_set_edges_test_SOURCES = covering_set_edges_test.cpp
 mimetic_edge_map_parallel_SOURCES = mimetic_edge_map_parallel.cpp
 parallel_hdf5_test_SOURCES = parallel_hdf5_test.cpp
 mhdf_parallel_SOURCES = mhdf_parallel.c
