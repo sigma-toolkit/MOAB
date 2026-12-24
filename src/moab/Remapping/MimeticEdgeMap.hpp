@@ -4,6 +4,7 @@
 #include "moab/Forward.hpp"
 #include "moab/MOABConfig.h"
 
+#include <memory>
 #include <string>
 #include <set>
 #include <vector>
@@ -91,11 +92,20 @@ struct EdgeIntersectionRecord;
  * proportional to great circle angle. The partial flux through any piece of a shared
  * edge then depends only on that edge's DOF, identically from both cells, so the raw map
  * already satisfies the target divergence constraint to round off on cells the source
- * covers. It needs strictly convex cells in the gnomonic chart. */
+ * covers. It needs strictly convex cells in the gnomonic chart.
+ * MIMETIC_CONFORMING_HARMONIC_BASIS is the harmonic basis plus a divergence free
+ * correction per edge that replaces the flux trace on each shared edge by the average of
+ * the two adjacent cells' harmonic traces. The trace is then the same from both cells, so
+ * the raw map satisfies the target divergence constraint to round off, as above, while the
+ * field stays close to the harmonic one. A cell's flux functional also involves the edges
+ * of its edge neighbours, so one layer of source cells around every used cell must be in
+ * the source topology. An edge on the source mesh boundary keeps the cell's own harmonic
+ * trace. It needs strictly convex cells in the gnomonic chart. */
 enum MimeticEdgeBasis
 {
-    MIMETIC_HARMONIC_BASIS   = 0,
-    MIMETIC_WACHSPRESS_BASIS = 1
+    MIMETIC_HARMONIC_BASIS            = 0,
+    MIMETIC_WACHSPRESS_BASIS          = 1,
+    MIMETIC_CONFORMING_HARMONIC_BASIS = 2
 };
 
 /** Linear spherical level-2 reconstruction against globally oriented edge DOFs.
@@ -121,6 +131,13 @@ struct SphericalP0Reconstruction
     Eigen::MatrixXd coefficients;         ///< (1 + harmonic modes) x (edges of this cell); the
                                           ///< Wachspress basis keeps only row 0 (divergence)
     MimeticEdgeBasis basis = MIMETIC_HARMONIC_BASIS;
+
+    /** Conforming harmonic basis only: the harmonic reconstruction of the neighbour across
+     * each local edge (null where the topology has none), and the local column of each of
+     * its columns. The columns of this cell's own edges come first, in local edge order,
+     * then those of the neighbours' other edges, whose `coefficients` columns are zero. */
+    std::vector< std::shared_ptr< const SphericalP0Reconstruction > > neighbors;
+    std::vector< std::vector< int > > neighbor_columns;
 };
 
 /** `coefficients(row, global_column)` of a reconstruction, i.e. 0.0 when the
@@ -179,14 +196,21 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
  * the reconstruction of the source cell owning each segment (the left side first, the
  * right side for a segment on the source domain's rim). Partial and uncovered records are
  * accepted and reported through `target_edge_fractions`; a record flagged
- * `bounds_covered_cell` must be complete within `tolerance`. */
+ * `bounds_covered_cell` must be complete within `tolerance`.
+ *
+ * `source_rim_is_boundary` matters only to MIMETIC_CONFORMING_HARMONIC_BASIS. True says
+ * that a source edge with one incident cell is on the source mesh boundary, so the cell
+ * keeps its own trace there. Pass false when the source is one rank's part of a distributed
+ * mesh: such an edge may then have its other cell on another rank, and the call fails if a
+ * segment uses a cell that has one. */
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
                                         const std::vector< EdgeIntersectionRecord >& decompositions,
                                         RawUniqueEdgeMap& map,
-                                        double tolerance       = 5.0e-13,
-                                        MimeticEdgeBasis basis = MIMETIC_HARMONIC_BASIS );
+                                        double tolerance            = 5.0e-13,
+                                        MimeticEdgeBasis basis      = MIMETIC_HARMONIC_BASIS,
+                                        bool source_rim_is_boundary = true );
 
 /** One target-cell/source-cell geometric overlap, with area measured in the
  * source cell's own gnomonic chart (the same chart/area convention used by

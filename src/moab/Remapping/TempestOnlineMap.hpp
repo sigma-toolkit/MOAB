@@ -178,6 +178,10 @@ class TempestOnlineMap : public OfflineMap
     ///     constraint to round-off on fully covered cells, so the conforming projection
     ///     changes it only by round-off (ConformingMapDiagnostics::max_projection_correction).
     ///     It requires strictly convex source cells in their gnomonic charts.
+    ///     MIMETIC_CONFORMING_HARMONIC_BASIS averages the harmonic edge traces of neighbouring
+    ///     cells, with the same effect on the raw map and the same convexity requirement. On
+    ///     more than one rank it fails if a used covering cell lacks an edge neighbour, which
+    ///     includes a used cell on the real boundary of a regional source mesh.
     ///
     ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map

@@ -972,18 +972,20 @@ void test_mimetic_convergence_study_icosahedral_dual()
     // of conservative floor the CS sweep has once its rates are established.
 }
 
-// Same CS sweep as test_mimetic_convergence_study, run with both reconstruction bases.
-// The Wachspress basis has a single valued flux trace on every source edge, so its raw map
-// already meets the target divergence constraint on the cells the source covers and the
-// conforming projection moves it only by round-off. The harmonic basis's trace jumps across
-// source edges, so its projection is a real correction. Both must converge.
+// Same CS sweep as test_mimetic_convergence_study, run with every reconstruction basis. The
+// Wachspress and conforming harmonic bases have a single valued flux trace on every source
+// edge, so their raw maps already meet the target divergence constraint on the cells the
+// source covers and the conforming projection moves them only by round-off. The harmonic
+// basis's trace jumps across source edges, so its projection is a real correction. All must
+// converge.
 void test_mimetic_wachspress_basis_study()
 {
     const std::vector< int > sourceResolutions = { 3, 4, 6, 8 };
-    const MimeticEdgeBasis bases[2]            = { MIMETIC_HARMONIC_BASIS, MIMETIC_WACHSPRESS_BASIS };
-    const char* names[2]                       = { "harmonic", "wachspress" };
-    std::vector< LevelResult > results[2];
-    for( int b = 0; b < 2; ++b )
+    const MimeticEdgeBasis bases[3]            = { MIMETIC_HARMONIC_BASIS, MIMETIC_WACHSPRESS_BASIS,
+                                                   MIMETIC_CONFORMING_HARMONIC_BASIS };
+    const char* names[3]                       = { "harmonic", "wachspress", "conforming_harmonic" };
+    std::vector< LevelResult > results[3];
+    for( int b = 0; b < 3; ++b )
     {
         results[b].resize( sourceResolutions.size() );
         for( size_t level = 0; level < sourceResolutions.size(); ++level )
@@ -997,7 +999,7 @@ void test_mimetic_wachspress_basis_study()
 
     std::cout << "\n[mimetic-basis] basis src tgt edgeFluxL2Rel rotationFluxL2Rel divL2Rel maxProjection "
                  "maxResidual unconstrained\n";
-    for( int b = 0; b < 2; ++b )
+    for( int b = 0; b < 3; ++b )
         for( size_t level = 0; level < results[b].size(); ++level )
         {
             const LevelResult& r = results[b][level];
@@ -1005,7 +1007,7 @@ void test_mimetic_wachspress_basis_study()
                       << r.edgeFluxL2Rel << " " << r.rotationFluxL2Rel << " " << r.divL2Rel << " "
                       << r.maxProjection << " " << r.maxResidual << " " << r.unconstrainedCells << "\n";
         }
-    for( int b = 0; b < 2; ++b )
+    for( int b = 0; b < 3; ++b )
         for( size_t level = 1; level < results[b].size(); ++level )
         {
             const LevelResult& coarse = results[b][level - 1];
@@ -1018,12 +1020,20 @@ void test_mimetic_wachspress_basis_study()
                       << " edgeFluxL2Rate=" << edgeRate << " rotationFluxL2Rate=" << rotationRate
                       << " divL2Rate=" << divRate << "\n";
             // Measured on this sweep: edge rates 1.89 to 2.00, rotation rates 1.36 to 1.93
-            // (lowest at 3->4), divergence rates 1.86 to 1.95, for both bases.
+            // (lowest at 3->4), divergence rates 1.86 to 1.95, for all three bases.
             CHECK( edgeRate > 1.5 );
             CHECK( rotationRate > 1.0 );
             CHECK( divRate > 1.5 );
         }
-    // Measured: 5e-16 to 1.7e-15 for the Wachspress basis, 0.035 to 0.045 for the harmonic one.
-    for( size_t level = 0; level < results[1].size(); ++level )
-        CHECK( results[1][level].maxProjection < 1.0e-12 );
+    // Measured: 5e-16 to 2.3e-15 for these two bases, 0.035 to 0.045 for the harmonic one.
+    for( int b = 1; b < 3; ++b )
+        for( size_t level = 0; level < results[b].size(); ++level )
+            CHECK( results[b][level].maxProjection < 1.0e-12 );
+    // Measured: conforming harmonic edge errors 0.9 percent below to 1.1 percent above the
+    // harmonic ones, rotation errors 0.1 to 0.3 percent below.
+    for( size_t level = 0; level < results[2].size(); ++level )
+    {
+        CHECK( results[2][level].edgeFluxL2Rel < 1.02 * results[0][level].edgeFluxL2Rel );
+        CHECK( results[2][level].rotationFluxL2Rel < 1.02 * results[0][level].rotationFluxL2Rel );
+    }
 }

@@ -170,8 +170,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
         if( reconstructionIt == reconstructions.end() )
         {
             moab::SphericalP0Reconstruction reconstruction;
+            // Only the cell's chart is used here, and it is the same for every basis.
             MB_CHK_SET_ERR( moab::build_spherical_p0_reconstruction( m_interface, sourceIt->second,
-                                                                      m_mimeticSourceTopology, reconstruction, basis ),
+                                                                     m_mimeticSourceTopology, reconstruction ),
                             "Failed to reconstruct mimetic source cell " << sourceGid );
             reconstructionIt = reconstructions.insert( std::make_pair( sourceGid, reconstruction ) ).first;
         }
@@ -196,10 +197,16 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
 
     // Assemble the raw unique-edge map directly from this single intersection
     // pass's edge decomposition.
+    // With more than one rank, a rim edge of the covering mesh may have its other cell on
+    // another rank, so it cannot be taken for the source mesh boundary.
+    bool rimIsBoundary = true;
+#ifdef MOAB_HAVE_MPI
+    rimIsBoundary = !m_pcomm || m_pcomm->size() == 1;
+#endif
     moab::RawUniqueEdgeMap rawMap;
-    MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology,
-                                                        m_mimeticTargetTopology, worker.edge_decompositions(),
-                                                        rawMap, areaTolerance, basis ),
+    MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology, m_mimeticTargetTopology,
+                                                        worker.edge_decompositions(), rawMap, areaTolerance, basis,
+                                                        rimIsBoundary ),
                     "Failed to assemble mimetic raw unique-edge map" );
 
     // Incidence (A), metric (M), and divergence (D) operators.
