@@ -23,6 +23,8 @@ namespace moab
 
 namespace
 {
+    typedef Eigen::SparseMatrix< double, Eigen::RowMajor > RowMatrix;
+
     // One matrix entry in global IDs.
     struct Entry
     {
@@ -69,11 +71,8 @@ namespace
         {
             ns[p] = static_cast< int >( wide_send[p] );
             nr[p] = static_cast< int >( wide_recv[p] );
-            if( p > 0 )
-            {
-                ds[p] = ds[p - 1] + ns[p - 1];
-                dr[p] = dr[p - 1] + nr[p - 1];
-            }
+            ds[p] = p > 0 ? ds[p - 1] + ns[p - 1] : 0;
+            dr[p] = p > 0 ? dr[p - 1] + nr[p - 1] : 0;
         }
         std::vector< T > flat;
         flat.reserve( static_cast< size_t >( total[0] ) );
@@ -119,6 +118,20 @@ namespace
     {
         std::sort( v.begin(), v.end() );
         v.erase( std::unique( v.begin(), v.end() ), v.end() );
+    }
+
+    // Matrix of `entries`, with rows and columns in the order of the two sorted ID lists.
+    void to_matrix( const std::vector< Entry >& entries, const std::vector< int >& rows, const std::vector< int >& cols,
+                    RowMatrix& matrix )
+    {
+        std::vector< Eigen::Triplet< double > > triplets;
+        triplets.reserve( entries.size() );
+        for( size_t i = 0; i < entries.size(); ++i )
+            triplets.push_back( Eigen::Triplet< double >( index_of( rows, entries[i].row ),
+                                                          index_of( cols, entries[i].col ), entries[i].value ) );
+        matrix.resize( static_cast< Eigen::Index >( rows.size() ), static_cast< Eigen::Index >( cols.size() ) );
+        matrix.setFromTriplets( triplets.begin(), triplets.end() );
+        matrix.makeCompressed();
     }
 
     // One rank's copy of a target edge's raw row, for choosing which copy to use.
@@ -314,7 +327,6 @@ ErrorCode materialize_hdiv_conforming_map_parallel(
     const MPI_Comm comm = pcomm->comm();
     const int size      = static_cast< int >( pcomm->size() );
     ParallelErrorSync sync( pcomm );
-    typedef Eigen::SparseMatrix< double, Eigen::RowMajor > RowMatrix;
 
     const size_t num_rows = raw_map.target_edge_gids.size();
     if( static_cast< size_t >( raw_map.weights.rows() ) != num_rows || use_row.size() != num_rows ||
@@ -393,22 +405,9 @@ ErrorCode materialize_hdiv_conforming_map_parallel(
     for( size_t i = 0; i < my_raw.size(); ++i ) my_map.source_edge_gids.push_back( my_raw[i].col );
     for( size_t i = 0; i < my_div.size(); ++i ) my_map.source_edge_gids.push_back( my_div[i].col );
     make_unique( my_map.source_edge_gids );
-    const auto to_matrix = [&my_map]( const std::vector< Entry >& entries, const std::vector< int >& rows,
-                                      RowMatrix& matrix ) {
-        std::vector< Eigen::Triplet< double > > triplets;
-        triplets.reserve( entries.size() );
-        for( size_t i = 0; i < entries.size(); ++i )
-            triplets.push_back( Eigen::Triplet< double >( index_of( rows, entries[i].row ),
-                                                          index_of( my_map.source_edge_gids, entries[i].col ),
-                                                          entries[i].value ) );
-        matrix.resize( static_cast< Eigen::Index >( rows.size() ),
-                       static_cast< Eigen::Index >( my_map.source_edge_gids.size() ) );
-        matrix.setFromTriplets( triplets.begin(), triplets.end() );
-        matrix.makeCompressed();
-    };
     RowMatrix my_divergence;
-    to_matrix( my_raw, my_map.target_edge_gids, my_map.weights );
-    to_matrix( my_div, whole.target_cell_gids, my_divergence );
+    to_matrix( my_raw, my_map.target_edge_gids, my_map.source_edge_gids, my_map.weights );
+    to_matrix( my_div, whole.target_cell_gids, my_map.source_edge_gids, my_divergence );
     std::vector< Entry >().swap( my_raw );
     std::vector< Entry >().swap( my_div );
     MaterializedConformingMap mine;
@@ -443,16 +442,7 @@ ErrorCode materialize_hdiv_conforming_map_parallel(
     materialized.source_edge_gids = raw_map.source_edge_gids;
     for( size_t i = 0; i < rows.size(); ++i ) materialized.source_edge_gids.push_back( rows[i].col );
     make_unique( materialized.source_edge_gids );
-    std::vector< Eigen::Triplet< double > > triplets;
-    triplets.reserve( rows.size() );
-    for( size_t i = 0; i < rows.size(); ++i )
-        triplets.push_back( Eigen::Triplet< double >( index_of( materialized.target_edge_gids, rows[i].row ),
-                                                      index_of( materialized.source_edge_gids, rows[i].col ),
-                                                      rows[i].value ) );
-    materialized.matrix.resize( static_cast< Eigen::Index >( num_rows ),
-                                static_cast< Eigen::Index >( materialized.source_edge_gids.size() ) );
-    materialized.matrix.setFromTriplets( triplets.begin(), triplets.end() );
-    materialized.matrix.makeCompressed();
+    to_matrix( rows, materialized.target_edge_gids, materialized.source_edge_gids, materialized.matrix );
     materialized.raw_nonzeros       = static_cast< size_t >( raw_map.weights.nonZeros() );
     materialized.corrected_nonzeros = static_cast< size_t >( materialized.matrix.nonZeros() );
     materialized.fill_ratio =
@@ -468,27 +458,20 @@ ErrorCode materialize_hdiv_conforming_map_parallel(
     const double columns        = static_cast< double >( my_map.source_edge_gids.size() );
     double sums[2]              = { columns, columns * d.mean_entries_per_column };
     double least = columns > 0.0 ? static_cast< double >( d.min_entries_per_column ) : std::numeric_limits< double >::max();
-    double most[8] = { static_cast< double >( d.max_entries_per_column ),
-                       d.max_truncation_drop,
-                       d.max_reprojection_correction,
-                       d.max_conservation_residual,
-                       d.max_compatibility_residual,
-                       d.factorization_seconds,
-                       d.correction_seconds,
-                       mine.assembly_seconds };
+    double entries = static_cast< double >( d.max_entries_per_column );
+    double* const maxima[8] = { &entries, &d.max_truncation_drop, &d.max_reprojection_correction,
+                                &d.max_conservation_residual, &d.max_compatibility_residual, &d.factorization_seconds,
+                                &d.correction_seconds, &mine.assembly_seconds };
+    double most[8];
+    for( int i = 0; i < 8; ++i ) most[i] = *maxima[i];
     MPI_Allreduce( MPI_IN_PLACE, sums, 2, MPI_DOUBLE, MPI_SUM, comm );
     MPI_Allreduce( MPI_IN_PLACE, &least, 1, MPI_DOUBLE, MPI_MIN, comm );
     MPI_Allreduce( MPI_IN_PLACE, most, 8, MPI_DOUBLE, MPI_MAX, comm );
+    for( int i = 0; i < 8; ++i ) *maxima[i] = most[i];
     d.mean_entries_per_column     = sums[0] > 0.0 ? sums[1] / sums[0] : 0.0;
     d.min_entries_per_column      = sums[0] > 0.0 ? static_cast< size_t >( least ) : 0;
-    d.max_entries_per_column      = static_cast< size_t >( most[0] );
-    d.max_truncation_drop         = most[1];
-    d.max_reprojection_correction = most[2];
-    d.max_conservation_residual   = most[3];
-    d.max_compatibility_residual  = most[4];
-    d.factorization_seconds       = most[5];
-    d.correction_seconds          = most[6];
-    materialized.assembly_seconds = most[7];
+    d.max_entries_per_column      = static_cast< size_t >( entries );
+    materialized.assembly_seconds = mine.assembly_seconds;
     materialized.diagnostics      = d;
     return sync.finish();
 }

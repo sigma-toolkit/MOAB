@@ -47,7 +47,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::EntityHandle coveringSet = m_remapper->GetMeshSet( moab::Remapper::CoveringMesh );
     moab::EntityHandle targetSet   = m_remapper->GetMeshSet( moab::Remapper::TargetMesh );
 
-    // A rank may hold no target cells, or none that any source cell reaches.
+    // A rank may hold no target cells, or none that any source cell reaches. If that is so on all
+    // ranks, no target cell is covered and the call fails below.
     int numSourceCells = 0, numTargetCells = 0;
     MB_CHK_SET_ERR( m_interface->get_number_entities_by_dimension( coveringSet, 2, numSourceCells ),
                     "Failed to count mimetic source cells" );
@@ -55,18 +56,13 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                     "Failed to count mimetic target cells" );
     m_mimeticSourceTopology = moab::EdgeDofTopology();
     m_mimeticTargetTopology = moab::EdgeDofTopology();
-    bool emptySource = false, emptyTarget = false;
-#ifdef MOAB_HAVE_MPI
-    emptySource = distributed && numSourceCells == 0;
-    emptyTarget = distributed && numTargetCells == 0;
-#endif
-    if( !emptySource )
+    if( numSourceCells > 0 )
         MB_CHK_SET_ERR( m_mimeticSourceTopology.build( m_interface, coveringSet, srcDofTagName, srcDofTagName ),
                         "Failed to build mimetic source edge topology" );
-    if( !emptyTarget )
+    if( numTargetCells > 0 )
         MB_CHK_SET_ERR( m_mimeticTargetTopology.build( m_interface, targetSet, tgtDofTagName, tgtDofTagName ),
                         "Failed to build mimetic target edge topology" );
-    const bool hasOverlap = !emptySource && !emptyTarget;
+    const bool hasOverlap = numSourceCells > 0 && numTargetCells > 0;
 
     // Run MOAB's native intersection pipeline exactly once: both the edge decomposition
     // (EdgeSplits) and the overlap polygons used for the divergence operator below come

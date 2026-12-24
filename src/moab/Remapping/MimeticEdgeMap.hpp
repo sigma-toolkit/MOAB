@@ -622,8 +622,11 @@ class ParallelErrorSync
   private:
     ParallelErrorSync( const ParallelErrorSync& );
     ParallelErrorSync& operator=( const ParallelErrorSync& );
+    // Used in MimeticEdgeMapParallel.cpp, which cppcheck does not see from this header.
+    // cppcheck-suppress-begin unusedStructMember
     MPI_Comm comm_;
     bool open_, failed_;
+    // cppcheck-suppress-end unusedStructMember
 };
 
 /** Add up each source cell's overlap area over all ranks, for the source cells in `overlaps`.
@@ -682,10 +685,12 @@ class EdgeValueExchange
     ErrorCode fetch( const std::vector< double >& held_values, Eigen::VectorXd& needed_values ) const;
 
   private:
+    // cppcheck-suppress-begin unusedStructMember
     MPI_Comm comm_;
     size_t needed_size_;
     std::vector< std::vector< int > > send_index_, send_position_;
     std::vector< std::pair< int, int > > kept_;
+    // cppcheck-suppress-end unusedStructMember
 };
 #endif
 #endif
