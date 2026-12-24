@@ -181,7 +181,12 @@ class TempestOnlineMap : public OfflineMap
     ///     MIMETIC_CONFORMING_HARMONIC_BASIS averages the harmonic edge traces of neighbouring
     ///     cells, with the same effect on the raw map and the same convexity requirement. On
     ///     more than one rank it fails if a used covering cell lacks an edge neighbour, which
-    ///     includes a used cell on the real boundary of a regional source mesh.
+    ///     includes a used cell on the real boundary of a regional source mesh. The error is
+    ///     returned only on the ranks that meet it. Call ConstructCoveringSet with
+    ///     nb_ghost_layers >= 1: the gnomonic coverage path, which that turns off, can miss a
+    ///     neighbour across a cube face. Also pass truncationTolerance <= 1e-12. Truncation is
+    ///     relative to the part of a column on the rank, so a larger value drops different
+    ///     entries on the two ranks that share a target edge. The raw map is sparse without it.
     ///
     ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map

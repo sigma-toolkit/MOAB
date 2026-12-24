@@ -5,7 +5,9 @@
 #include "TestUtil.hpp"
 
 #include <mpi.h>
+#include <cmath>
 #include <cstdio>
+#include <map>
 #include <vector>
 
 using namespace moab;
@@ -186,6 +188,103 @@ ErrorCode whole_edge_records( Interface* mb,
     return MB_SUCCESS;
 }
 
+// Part of a fixed 5 x 3 source grid around the target: cell column i spans
+// x in [grid_x[i], grid_x[i + 1]], row j likewise in y. `cells` lists the (i, j) this rank
+// holds. Every GLOBAL_ID follows from the grid position, so it is the same on both ranks.
+const double grid_x[6] = { -0.52, -0.31, -0.1, 0.1, 0.28, 0.5 };
+const double grid_y[4] = { -0.4, -0.16, 0.15, 0.47 };
+
+ErrorCode build_grid_source( Interface* mb, const std::vector< std::pair< int, int > >& cells, EntityHandle& meshset )
+{
+    MB_CHK_SET_ERR( mb->create_meshset( MESHSET_SET, meshset ), "Failed to create grid source meshset" );
+    Tag gid = mb->globalId_tag();
+    std::map< int, EntityHandle > vertices, edges;
+    for( size_t c = 0; c < cells.size(); ++c )
+    {
+        const int i = cells[c].first, j = cells[c].second;
+        const int corner[4][2] = { { i, j }, { i + 1, j }, { i + 1, j + 1 }, { i, j + 1 } };
+        const int edge_gid[4]  = { 3000 + 5 * j + i, 3100 + 6 * j + i + 1, 3000 + 5 * ( j + 1 ) + i, 3100 + 6 * j + i };
+        EntityHandle conn[4], cell;
+        for( int k = 0; k < 4; ++k )
+        {
+            const int vertex_gid = 1000 + 6 * corner[k][1] + corner[k][0];
+            if( !vertices.count( vertex_gid ) )
+            {
+                const CartVect point = sphere_point( grid_x[corner[k][0]], grid_y[corner[k][1]] );
+                MB_CHK_SET_ERR( mb->create_vertex( point.array(), vertices[vertex_gid] ),
+                                "Failed to create grid vertex" );
+                MB_CHK_SET_ERR( mb->tag_set_data( gid, &vertices[vertex_gid], 1, &vertex_gid ),
+                                "Failed to tag grid vertex" );
+                MB_CHK_SET_ERR( mb->add_entities( meshset, &vertices[vertex_gid], 1 ), "Failed to add grid vertex" );
+            }
+            conn[k] = vertices[vertex_gid];
+        }
+        MB_CHK_SET_ERR( mb->create_element( MBQUAD, conn, 4, cell ), "Failed to create grid cell" );
+        const int cell_gid = 2000 + 5 * j + i;
+        MB_CHK_SET_ERR( mb->tag_set_data( gid, &cell, 1, &cell_gid ), "Failed to tag grid cell" );
+        MB_CHK_SET_ERR( mb->add_entities( meshset, &cell, 1 ), "Failed to add grid cell" );
+        for( int k = 0; k < 4; ++k )
+        {
+            if( edges.count( edge_gid[k] ) ) continue;
+            const EntityHandle ends[2] = { conn[k], conn[( k + 1 ) % 4] };
+            MB_CHK_SET_ERR( mb->create_element( MBEDGE, ends, 2, edges[edge_gid[k]] ), "Failed to create grid edge" );
+            MB_CHK_SET_ERR( mb->tag_set_data( gid, &edges[edge_gid[k]], 1, &edge_gid[k] ), "Failed to tag grid edge" );
+            MB_CHK_SET_ERR( mb->add_entities( meshset, &edges[edge_gid[k]], 1 ), "Failed to add grid edge" );
+        }
+    }
+    return MB_SUCCESS;
+}
+
+// Decomposition of this rank's target quad against the grid. Its two horizontal edges cross
+// the grid line at x = -0.1 (rank 0) or x = 0.1 (rank 1).
+ErrorCode grid_records( Interface* mb,
+                        int rank,
+                        EntityHandle target_cell,
+                        const EdgeDofTopology& target_topology,
+                        std::vector< EdgeIntersectionRecord >& records )
+{
+    MB_CHK_ERR( whole_edge_records( mb, target_cell, target_topology, 2007, records ) );
+    const int left = rank == 0 ? 2006 : 2007, right = left + 1;
+    const int owner[4][2] = { { left, right }, { right, right }, { right, left }, { left, left } };
+    for( int k = 0; k < 4; ++k )
+    {
+        EdgeIntersectionSegment first  = records[k].segments[0];
+        first.source_parent_gid        = owner[k][0];
+        first.source_parent_gids       = std::vector< int >( 1, owner[k][0] );
+        EdgeIntersectionSegment second = first;
+        records[k].segments[0]         = first;
+        if( k % 2 == 1 ) continue;
+        EntityHandle crossing;
+        const CartVect point = sphere_point( rank == 0 ? -0.1 : 0.1, k == 0 ? -0.1 : 0.1 );
+        MB_CHK_SET_ERR( mb->create_vertex( point.array(), crossing ), "Failed to create crossing vertex" );
+        records[k].segments[0].end_vertex = crossing;
+        second.start_vertex               = crossing;
+        second.source_parent_gid          = owner[k][1];
+        second.source_parent_gids         = std::vector< int >( 1, owner[k][1] );
+        records[k].segments.push_back( second );
+    }
+    return MB_SUCCESS;
+}
+
+// Largest difference between two maps with the same target edges, matched by source edge
+// GLOBAL_ID, a missing entry counting as zero.
+double map_difference( const RawUniqueEdgeMap& a, const RawUniqueEdgeMap& b )
+{
+    std::map< std::pair< int, int >, double > entries;
+    for( int m = 0; m < 2; ++m )
+    {
+        const RawUniqueEdgeMap& map = m == 0 ? a : b;
+        for( Eigen::Index row = 0; row < map.weights.outerSize(); ++row )
+            for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( map.weights, row ); it; ++it )
+                entries[std::make_pair( map.target_edge_gids[row], map.source_edge_gids[it.col()] )] +=
+                    m == 0 ? it.value() : -it.value();
+    }
+    double largest = 0.0;
+    for( std::map< std::pair< int, int >, double >::const_iterator it = entries.begin(); it != entries.end(); ++it )
+        largest = std::max( largest, std::fabs( it->second ) );
+    return largest;
+}
+
 }  // namespace
 
 #endif  // MOAB_HAVE_EIGEN3
@@ -263,6 +362,42 @@ int main( int argc, char** argv )
                       "rank %d: expected %zu rows (%zu shared) but got %zu rows (%zu shared)\n",
                       rank, expected_rows, expected_shared_rows, map.target_edge_gids.size(), found_shared_rows );
     PCHECK( local_ok == 0 ? MB_SUCCESS : MB_FAILURE );
+
+    // Conforming harmonic basis. Each rank uses two grid cells and holds them with one layer of
+    // edge neighbours, a different part of the grid on each rank. The rows must be those the
+    // whole grid gives, and the shared edge's rows must agree. Without the neighbour layer on
+    // rank 1, that rank must report the failure and rank 0 must not be held up.
+    {
+        const int first = rank == 0 ? 1 : 2;  // the used cells are columns first and first + 1 of row 1
+        std::vector< std::pair< int, int > > used, layered, whole;
+        for( int j = 0; j < 3; ++j )
+            for( int i = 0; i < 5; ++i )
+            {
+                const std::pair< int, int > cell( i, j );
+                const bool inside = i == first || i == first + 1;
+                whole.push_back( cell );
+                if( inside && j == 1 ) used.push_back( cell );
+                if( inside || ( j == 1 && ( i == first - 1 || i == first + 2 ) ) ) layered.push_back( cell );
+            }
+        std::vector< EdgeIntersectionRecord > grid;
+        PCHECK( grid_records( mb, rank, target_cell, target_topology, grid ) );
+        RawUniqueEdgeMap maps[3];
+        const std::vector< std::pair< int, int > >* parts[3] = { &whole, &layered, rank == 0 ? &layered : &used };
+        for( int m = 0; m < 3; ++m )
+        {
+            EntityHandle grid_set;
+            EdgeDofTopology grid_topology;
+            PCHECK( build_grid_source( mb, *parts[m], grid_set ) );
+            PCHECK( grid_topology.build( mb, grid_set ) );
+            const ErrorCode result =
+                assemble_raw_unique_edge_map( mb, grid_topology, target_topology, grid, maps[m], 5.0e-13,
+                                              MIMETIC_CONFORMING_HARMONIC_BASIS, /*source_rim_is_boundary=*/false );
+            const bool should_fail = m == 2 && rank == 1;
+            PCHECK( ( result != MB_SUCCESS ) == should_fail ? MB_SUCCESS : MB_FAILURE );
+        }
+        PCHECK( map_difference( maps[0], maps[1] ) < 1.0e-14 ? MB_SUCCESS : MB_FAILURE );
+        PCHECK( route_and_deduplicate_edge_map( mb, pcomm, target_topology, maps[1], 5.0e-13 ) );
+    }
 
     if( rank == 0 ) std::printf( "mimetic_edge_map_parallel: PASSED (boundary edge 700 owned by rank %d)\n", owner );
     MPI_Finalize();

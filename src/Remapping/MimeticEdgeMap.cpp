@@ -1155,13 +1155,13 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
             if( !source_rim_is_boundary )
                 for( size_t k = 0; k < selected->neighbors.size(); ++k )
                     if( !selected->neighbors[k] )
-                        MB_CHK_SET_ERR( MB_FAILURE,
-                                        "The conforming harmonic basis needs the neighbour of source cell global ID "
-                                            << selected_gid << " across edge global ID "
-                                            << selected->source_edge_gids[k]
-                                            << ", which is not in this rank's covering mesh. The covering mesh needs "
-                                               "one more layer of source cells, or the edge is on the source mesh "
-                                               "boundary, which this basis supports only on one rank" );
+                        MB_CHK_SET_ERR(
+                            MB_FAILURE,
+                            "The conforming harmonic basis needs the neighbour of source cell global ID "
+                                << selected_gid << " across edge global ID " << selected->source_edge_gids[k]
+                                << ", which is not in this rank's covering mesh. Build the covering mesh with "
+                                   "nb_ghost_layers >= 1. If the edge is on the source mesh boundary, "
+                                   "this basis supports it only on one rank" );
             Eigen::RowVectorXd functional;
             MB_CHK_SET_ERR( segment_functional_local( mb, *selected, segment.start_vertex, segment.end_vertex,
                                                       functional ),

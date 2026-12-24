@@ -201,8 +201,8 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
  * `source_rim_is_boundary` matters only to MIMETIC_CONFORMING_HARMONIC_BASIS. True says
  * that a source edge with one incident cell is on the source mesh boundary, so the cell
  * keeps its own trace there. Pass false when the source is one rank's part of a distributed
- * mesh: such an edge may then have its other cell on another rank, and the call fails if a
- * segment uses a cell that has one. */
+ * mesh: such an edge may then have its other cell on another rank, and the call fails on
+ * this rank if a segment uses a cell that has one. */
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
