@@ -4,8 +4,10 @@
 #include "moab/Forward.hpp"
 #include "moab/MOABConfig.h"
 
+#include <map>
 #include <string>
 #include <set>
+#include <utility>
 #include <vector>
 
 #ifdef MOAB_HAVE_EIGEN3
@@ -353,7 +355,9 @@ ErrorCode assemble_edge_multiplicity_metric( const EdgeDofTopology& target_topol
  * SOMA meshes, so a genuine uncovered fraction above 1e-10 is never absorbed.
  * If given, `normalized_source_cells` receives the number of normalized cells
  * and `max_area_correction` the largest relative correction applied
- * (|sum - area| / area), so the absorbed amount is always reportable. */
+ * (|sum - area| / area), so the absorbed amount is always reportable. On several ranks
+ * pass each source cell's overlap area summed over all ranks as `global_area_sums`
+ * (`sum_overlap_areas_over_ranks`); without it only this rank's overlaps are summed. */
 ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                const EdgeDofTopology& source_topology,
                                                const EdgeDofTopology& target_topology,
@@ -362,7 +366,8 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                std::vector< int >& target_cell_gids,
                                                double full_coverage_tolerance  = 1.0e-10,
                                                size_t* normalized_source_cells = NULL,
-                                               double* max_area_correction     = NULL );
+                                               double* max_area_correction     = NULL,
+                                               const std::map< int, double >* global_area_sums = NULL );
 
 /** Enforce the closed-sphere compatibility constraint sum(rhs) == 0, matching
  * the reference prototype's spherical mean-centering step. If
@@ -426,8 +431,8 @@ struct ConformingProjectionResult
  * `raw_unique_fluxes` must include a value for every edge incident to
  * `incidence`'s target cells, even an edge whose row was routed away to a
  * different rank by `route_and_deduplicate_edge_map` -- assembling that
- * full local input from a partially-deduplicated distributed map is not yet
- * implemented and is tracked as a known limitation, not handled here. */
+ * full local input from a partially-deduplicated distributed map is not
+ * handled here; see `materialize_hdiv_conforming_map_parallel`. */
 ErrorCode solve_hdiv_conforming_projection( const TargetIncidenceOperator& incidence,
                                             const Eigen::VectorXd& edge_multiplicity,
                                             const Eigen::VectorXd& raw_unique_fluxes,
@@ -599,6 +604,89 @@ ErrorCode route_and_deduplicate_edge_map( Interface* mb,
                                           const EdgeDofTopology& target_topology,
                                           RawUniqueEdgeMap& map,
                                           double tolerance = 5.0e-13 );
+
+/** \brief Makes an error on one rank an error on every rank, so that none waits in a collective.
+ *
+ * Call `agree` right before every other collective operation, and `finish` before a successful
+ * return. If a rank returns early, the destructor joins the other ranks' next `agree`, which
+ * then fails there. Does nothing on one rank or without a ParallelComm. */
+class ParallelErrorSync
+{
+  public:
+    explicit ParallelErrorSync( ParallelComm* pcomm );
+    ~ParallelErrorSync();
+    /** MB_SUCCESS only if `local` is MB_SUCCESS on every rank. */
+    ErrorCode agree( ErrorCode local );
+    ErrorCode finish();
+
+  private:
+    ParallelErrorSync( const ParallelErrorSync& );
+    ParallelErrorSync& operator=( const ParallelErrorSync& );
+    MPI_Comm comm_;
+    bool open_, failed_;
+};
+
+/** Add up each source cell's overlap area over all ranks, for the source cells in `overlaps`.
+ * Pass the result to `assemble_target_divergence_operator`, so that a source cell whose
+ * overlaps are split across ranks is recognized as fully covered. Collective. */
+ErrorCode sum_overlap_areas_over_ranks( ParallelComm* pcomm,
+                                        const std::vector< CellOverlapRecord >& overlaps,
+                                        std::map< int, double >& area_by_source_gid );
+
+/** Choose, for every target edge held by more than one rank, the one copy of its raw row to use.
+ *
+ * The copies agree to round-off unless the edge lies on a source edge (then they can take the
+ * flux from different source cells) or on the rim of a regional source (then one rank can see
+ * no source at all). The copy with the largest covered fraction is used, then the one whose
+ * target cell is on the left of the edge, as a single rank does. `use_row[i]` is 1 on exactly
+ * one rank per edge, and `target_edge_fractions` becomes the same on all of them. Collective. */
+ErrorCode choose_shared_target_rows( ParallelComm* pcomm,
+                                     Interface* mb,
+                                     const EdgeDofTopology& target_topology,
+                                     RawUniqueEdgeMap& raw_map,
+                                     std::vector< char >& use_row );
+
+/** \brief `materialize_hdiv_conforming_map` for a target mesh divided over several ranks.
+ *
+ * Solves the same global system as on one rank. The columns of the map are independent, so
+ * they are divided over the ranks: every rank holds the whole target incidence operator and
+ * its factorization, and corrects its own columns with the one-rank code. There is no
+ * iteration and no tolerance: each column goes through the same operations whatever the
+ * number of ranks, so the projection returns the same bits for the same raw map and divergence.
+ *
+ * Every rank passes its own target cells (no ghosts) and their edges. The returned rows are
+ * those of `raw_map`, and all copies of a shared row are identical. The projection reaches
+ * past the covering mesh, so `source_edge_gids` (sorted) holds this rank's columns and any
+ * others its rows need; use `EdgeValueExchange` to get their values.
+ *
+ * Memory per rank grows with the whole target mesh (the factor, about 52 nonzeros per target
+ * cell), not with its share. Collective; an error on one rank is returned on all. */
+ErrorCode materialize_hdiv_conforming_map_parallel(
+    ParallelComm* pcomm,
+    const RawUniqueEdgeMap& raw_map,
+    const std::vector< char >& use_row,
+    const TargetIncidenceOperator& incidence,
+    const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+    const std::vector< int >& divergence_target_cell_gids,
+    const ConformingMapOptions& options,
+    MaterializedConformingMap& materialized );
+
+/** \brief Gets edge values this rank needs from the ranks that hold them. */
+class EdgeValueExchange
+{
+  public:
+    EdgeValueExchange() : comm_( MPI_COMM_NULL ), needed_size_( 0 ) {}
+    /** Plan the exchange. Both lists are sorted edge global IDs. Collective. */
+    ErrorCode build( ParallelComm* pcomm, const std::vector< int >& held_gids, const std::vector< int >& needed_gids );
+    /** `needed_values` in the order of `needed_gids`, from `held_values` in that of `held_gids`. Collective. */
+    ErrorCode fetch( const std::vector< double >& held_values, Eigen::VectorXd& needed_values ) const;
+
+  private:
+    MPI_Comm comm_;
+    size_t needed_size_;
+    std::vector< std::vector< int > > send_index_, send_position_;
+    std::vector< std::pair< int, int > > kept_;
+};
 #endif
 #endif
 

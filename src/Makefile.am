@@ -80,6 +80,7 @@ libMOAB_la_SOURCES = \
   MBCNArrays.hpp \
   MergeMesh.cpp \
   Remapping/MimeticEdgeMap.cpp \
+  Remapping/MimeticEdgeMapParallel.cpp \
   Remapping/MimeticSchurSolver.cpp \
   MeshSet.cpp \
   MeshSet.hpp \

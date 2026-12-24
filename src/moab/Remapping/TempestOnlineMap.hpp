@@ -172,10 +172,14 @@ class TempestOnlineMap : public OfflineMap
     ///     (the Schur correction fills every column) and is rejected beyond the 32-bit index
     ///     limit; the default is the measured production value.
     ///
-    ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
-    ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
-    ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
-    ///     a serial run or a target mesh with no rank-shared edges.
+    ///     On several ranks each target cell must be on one rank, with its edges, and a shared
+    ///     edge must have the same tgtDofTagName value on both ranks. The map is that of a
+    ///     single rank up to the round-off of the raw transfer and divergence, and all copies of
+    ///     a shared row are identical (materialize_hdiv_conforming_map_parallel). Its rows use
+    ///     source edges outside this rank's covering mesh, so GetMimeticEdgeMap().source_edge_gids
+    ///     can be longer than the covering mesh's edge list; ApplyMimeticEdgeWeights fetches
+    ///     their values. The source edge fractions count this rank's target cells only.
+    ///     Collective; an error on one rank is returned on all ranks.
     ///	</summary>
     moab::ErrorCode GenerateMimeticEdgeWeights( double areaTolerance        = 5.0e-12,
                                                 bool closedSphereTarget    = true,
@@ -957,6 +961,9 @@ class TempestOnlineMap : public OfflineMap
     moab::EdgeDofTopology m_mimeticSourceTopology;
     moab::EdgeDofTopology m_mimeticTargetTopology;
     moab::MaterializedConformingMap m_mimeticEdgeMap;
+#ifdef MOAB_HAVE_MPI
+    moab::EdgeValueExchange m_mimeticSourceExchange;
+#endif
     std::vector< double > m_mimeticSourceEdgeFractions;
     std::vector< double > m_mimeticTargetEdgeFractions;
     size_t m_mimeticConstrainedCells;

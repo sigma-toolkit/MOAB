@@ -1011,7 +1011,8 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
                                                std::vector< int >& target_cell_gids,
                                                double full_coverage_tolerance,
                                                size_t* normalized_source_cells,
-                                               double* max_area_correction )
+                                               double* max_area_correction,
+                                               const std::map< int, double >* global_area_sums )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble target divergence operator with a null MOAB interface" );
     if( !( full_coverage_tolerance >= 0.0 ) )
@@ -1059,6 +1060,14 @@ ErrorCode assemble_target_divergence_operator( Interface* mb,
     std::map< int, double > overlap_area_sum;
     for( size_t i = 0; i < overlaps.size(); ++i )
         overlap_area_sum[overlaps[i].source_cell_gid] += overlaps[i].overlap_area;
+    if( global_area_sums )
+        for( std::map< int, double >::iterator it = overlap_area_sum.begin(); it != overlap_area_sum.end(); ++it )
+        {
+            const std::map< int, double >::const_iterator found = global_area_sums->find( it->first );
+            if( found == global_area_sums->end() )
+                MB_CHK_SET_ERR( MB_FAILURE, "No global overlap area for source cell global ID " << it->first );
+            it->second = found->second;
+        }
     std::map< int, double > area_scale;
     size_t normalized = 0;
     double correction = 0.0;

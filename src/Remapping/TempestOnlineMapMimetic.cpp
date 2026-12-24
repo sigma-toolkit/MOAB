@@ -35,6 +35,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     // artificial boundaries that would be mistaken for coastline.
     if( coastline && m_pcomm && m_pcomm->size() > 1 )
         MB_CHK_SET_ERR( moab::MB_FAILURE, "Mimetic coastline mode is not supported with more than one MPI rank" );
+    // An error on one rank must reach the others before their next collective call.
+    const bool distributed = m_pcomm && m_pcomm->size() > 1;
+    moab::ParallelErrorSync sync( m_pcomm );
 #endif
     m_mimeticCoastline         = coastline;
     m_mimeticNoFluxSourceEdges = 0;
@@ -44,10 +47,26 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::EntityHandle coveringSet = m_remapper->GetMeshSet( moab::Remapper::CoveringMesh );
     moab::EntityHandle targetSet   = m_remapper->GetMeshSet( moab::Remapper::TargetMesh );
 
-    MB_CHK_SET_ERR( m_mimeticSourceTopology.build( m_interface, coveringSet, srcDofTagName, srcDofTagName ),
-                    "Failed to build mimetic source edge topology" );
-    MB_CHK_SET_ERR( m_mimeticTargetTopology.build( m_interface, targetSet, tgtDofTagName, tgtDofTagName ),
-                    "Failed to build mimetic target edge topology" );
+    // A rank may hold no target cells, or none that any source cell reaches.
+    int numSourceCells = 0, numTargetCells = 0;
+    MB_CHK_SET_ERR( m_interface->get_number_entities_by_dimension( coveringSet, 2, numSourceCells ),
+                    "Failed to count mimetic source cells" );
+    MB_CHK_SET_ERR( m_interface->get_number_entities_by_dimension( targetSet, 2, numTargetCells ),
+                    "Failed to count mimetic target cells" );
+    m_mimeticSourceTopology = moab::EdgeDofTopology();
+    m_mimeticTargetTopology = moab::EdgeDofTopology();
+    bool emptySource = false, emptyTarget = false;
+#ifdef MOAB_HAVE_MPI
+    emptySource = distributed && numSourceCells == 0;
+    emptyTarget = distributed && numTargetCells == 0;
+#endif
+    if( !emptySource )
+        MB_CHK_SET_ERR( m_mimeticSourceTopology.build( m_interface, coveringSet, srcDofTagName, srcDofTagName ),
+                        "Failed to build mimetic source edge topology" );
+    if( !emptyTarget )
+        MB_CHK_SET_ERR( m_mimeticTargetTopology.build( m_interface, targetSet, tgtDofTagName, tgtDofTagName ),
+                        "Failed to build mimetic target edge topology" );
+    const bool hasOverlap = !emptySource && !emptyTarget;
 
     // Run MOAB's native intersection pipeline exactly once: both the edge decomposition
     // (EdgeSplits) and the overlap polygons used for the divergence operator below come
@@ -60,6 +79,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     worker.set_radius_destination_mesh( 1.0 );
 #ifdef MOAB_HAVE_MPI
     if( m_pcomm ) worker.set_parallel_comm( m_pcomm );
+    MB_CHK_SET_ERR( sync.agree( moab::MB_SUCCESS ), "Another rank failed to set up the mimetic edge map" );
 #endif
     MB_CHK_SET_ERR( worker.FindMaxEdges( coveringSet, targetSet ),
                     "Failed to determine max edges for mimetic intersection" );
@@ -67,8 +87,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::EntityHandle overlapSet;
     MB_CHK_SET_ERR( m_interface->create_meshset( moab::MESHSET_SET, overlapSet ),
                     "Failed to create mimetic overlap meshset" );
-    MB_CHK_SET_ERR( worker.intersect_meshes( coveringSet, targetSet, overlapSet ),
-                    "Failed to compute mimetic overlap intersection" );
+    if( hasOverlap )
+        MB_CHK_SET_ERR( worker.intersect_meshes( coveringSet, targetSet, overlapSet ),
+                        "Failed to compute mimetic overlap intersection" );
 
     // EdgeSplits looks these diagnostic tags up by name (without MB_TAG_CREAT) and fails
     // if they do not already exist; mirror mbedgesplit.cpp's own precondition exactly.
@@ -87,7 +108,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                  moab::MB_TAG_DENSE | moab::MB_TAG_CREAT, &defVal ),
                     "Failed to create area tag" );
 
-    MB_CHK_SET_ERR( worker.EdgeSplits( areaTolerance ), "Failed to compute mimetic edge splits" );
+    if( hasOverlap )
+        MB_CHK_SET_ERR( worker.EdgeSplits( areaTolerance ), "Failed to compute mimetic edge splits" );
 
     // Partial coverage: only target cells the source covers completely carry a meaningful
     // divergence integral, so only they are constrained below. Coastline mode instead
@@ -96,12 +118,17 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     if( !coastline )
     {
         const moab::Range& covered = worker.covered_target_cells();
-        if( covered.empty() )
+        bool noneCovered = covered.empty();
+#ifdef MOAB_HAVE_MPI
+        if( distributed ) noneCovered = false;  // checked over all ranks when the map is built
+#endif
+        if( noneCovered )
             MB_CHK_SET_ERR( moab::MB_FAILURE,
                             "No target cell is covered completely by the source mesh; cannot build a mimetic map" );
         std::vector< int > gids( covered.size() );
-        MB_CHK_SET_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covered, &gids[0] ),
-                        "Failed to read covered target cell GLOBAL_IDs" );
+        if( !gids.empty() )
+            MB_CHK_SET_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), covered, &gids[0] ),
+                            "Failed to read covered target cell GLOBAL_IDs" );
         constrainedCellGids.insert( gids.begin(), gids.end() );
     }
 
@@ -137,12 +164,13 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     // tags, computing each overlap polygon's area in its own source cell's gnomonic chart
     // (overlap_area_in_source_chart) rather than any spherical/geodesic area convention.
     moab::Tag sourceParentTag, targetParentTag;
-    MB_CHK_SET_ERR(
-        m_interface->tag_get_handle( "SourceParent", 1, moab::MB_TYPE_INTEGER, sourceParentTag ),
-        "Failed to get mimetic overlap SourceParent tag" );
-    MB_CHK_SET_ERR(
-        m_interface->tag_get_handle( "TargetParent", 1, moab::MB_TYPE_INTEGER, targetParentTag ),
-        "Failed to get mimetic overlap TargetParent tag" );
+    if( hasOverlap )
+    {
+        MB_CHK_SET_ERR( m_interface->tag_get_handle( "SourceParent", 1, moab::MB_TYPE_INTEGER, sourceParentTag ),
+                        "Failed to get mimetic overlap SourceParent tag" );
+        MB_CHK_SET_ERR( m_interface->tag_get_handle( "TargetParent", 1, moab::MB_TYPE_INTEGER, targetParentTag ),
+                        "Failed to get mimetic overlap TargetParent tag" );
+    }
 
     moab::Range overlapCells;
     MB_CHK_SET_ERR( m_interface->get_entities_by_dimension( overlapSet, 2, overlapCells ),
@@ -195,11 +223,38 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
 
     // Assemble the raw unique-edge map directly from this single intersection
     // pass's edge decomposition.
+    std::vector< moab::EdgeIntersectionRecord > uncovered;
+    if( !hasOverlap )
+    {
+        // No source cell reaches this rank's target edges: one record without segments each.
+        uncovered.resize( m_mimeticTargetTopology.edges().size() );
+        for( size_t i = 0; i < uncovered.size(); ++i )
+        {
+            uncovered[i].target_edge         = m_mimeticTargetTopology.edges()[i].edge;
+            uncovered[i].bounds_covered_cell = false;
+        }
+    }
     moab::RawUniqueEdgeMap rawMap;
     MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology,
-                                                        m_mimeticTargetTopology, worker.edge_decompositions(),
-                                                        rawMap, areaTolerance ),
+                                                        m_mimeticTargetTopology,
+                                                        hasOverlap ? worker.edge_decompositions() : uncovered, rawMap,
+                                                        areaTolerance ),
                     "Failed to assemble mimetic raw unique-edge map" );
+    const std::map< int, double >* areaSums = NULL;  // over all ranks, when there are several
+#ifdef MOAB_HAVE_MPI
+    std::vector< char > useRow;  // which copy of a shared target edge's raw row to use
+    std::map< int, double > globalAreaSums;
+    if( distributed )
+    {
+        MB_CHK_SET_ERR( sync.agree( moab::MB_SUCCESS ), "Another rank failed to assemble its raw mimetic edge map" );
+        moab::ErrorCode rval =
+            moab::choose_shared_target_rows( m_pcomm, m_interface, m_mimeticTargetTopology, rawMap, useRow );
+        MB_CHK_SET_ERR( rval, "Failed to choose the rows of shared target edges" );
+        rval = moab::sum_overlap_areas_over_ranks( m_pcomm, overlaps, globalAreaSums );
+        MB_CHK_SET_ERR( rval, "Failed to sum mimetic overlap areas over the ranks" );
+        areaSums = &globalAreaSums;
+    }
+#endif
 
     // Incidence (A), metric (M), and divergence (D) operators.
     moab::TargetIncidenceOperator incidence;
@@ -214,7 +269,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     MB_CHK_SET_ERR(
         moab::assemble_target_divergence_operator( m_interface, m_mimeticSourceTopology, m_mimeticTargetTopology,
                                                    overlaps, divergenceOperator, divergenceTargetCellGids, 1.0e-10,
-                                                   &m_mimeticNormalizedSourceCells, &m_mimeticMaxSourceAreaCorrection ),
+                                                   &m_mimeticNormalizedSourceCells, &m_mimeticMaxSourceAreaCorrection,
+                                                   areaSums ),
         "Failed to assemble mimetic target divergence operator" );
 
     if( coastline )
@@ -248,7 +304,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     m_mimeticConstrainedCells    = constrainedCellGids.size();
     {
         std::map< moab::EntityHandle, double > sourceFractions;
-        MB_CHK_SET_ERR( worker.SourceEdgeCoverage( sourceFractions ), "Failed to compute mimetic source edge coverage" );
+        if( hasOverlap )
+            MB_CHK_SET_ERR( worker.SourceEdgeCoverage( sourceFractions ),
+                            "Failed to compute mimetic source edge coverage" );
         const std::vector< moab::EdgeDof >& sourceEdges = m_mimeticSourceTopology.edges();
         m_mimeticSourceEdgeFractions.assign( sourceEdges.size(), 0.0 );
         for( size_t i = 0; i < sourceEdges.size(); ++i )
@@ -301,6 +359,20 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::ConformingMapOptions options;
     options.apply_closed_sphere_projection = closedSphereTarget;
     options.relative_truncation_tolerance  = truncationTolerance;
+#ifdef MOAB_HAVE_MPI
+    if( distributed )
+    {
+        MB_CHK_SET_ERR( sync.agree( moab::MB_SUCCESS ), "Another rank failed to assemble its mimetic operators" );
+        moab::ErrorCode rval = moab::materialize_hdiv_conforming_map_parallel(
+            m_pcomm, rawMap, useRow, incidence, divergenceOperator, divergenceTargetCellGids, options, m_mimeticEdgeMap );
+        MB_CHK_SET_ERR( rval, "Failed to materialize mimetic H(div)-conforming map" );
+        rval = m_mimeticSourceExchange.build( m_pcomm, rawMap.source_edge_gids, m_mimeticEdgeMap.source_edge_gids );
+        MB_CHK_SET_ERR( rval, "Failed to plan the exchange of mimetic source edge values" );
+        MB_CHK_SET_ERR( sync.finish(), "Another rank failed to build its mimetic edge map" );
+        m_mimeticEdgeMapGenerated = true;
+        return moab::MB_SUCCESS;
+    }
+#endif
     MB_CHK_SET_ERR( moab::materialize_hdiv_conforming_map( rawMap, incidence, multiplicity, divergenceOperator,
                                                            divergenceTargetCellGids, options, m_mimeticEdgeMap ),
                     "Failed to materialize mimetic H(div)-conforming map" );
@@ -319,6 +391,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyMimeticEdgeWeights( moab::Tag srcSo
     const std::vector< moab::EdgeDof >& sourceEdges = m_mimeticSourceTopology.edges();
     const std::vector< moab::EdgeDof >& targetEdges = m_mimeticTargetTopology.edges();
 
+#ifdef MOAB_HAVE_MPI
+    const bool distributed = m_pcomm && m_pcomm->size() > 1;
+    moab::ParallelErrorSync sync( m_pcomm );
+#endif
     Eigen::VectorXd colVector( static_cast< Eigen::Index >( sourceEdges.size() ) );
     for( size_t i = 0; i < sourceEdges.size(); ++i )
     {
@@ -327,6 +403,16 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyMimeticEdgeWeights( moab::Tag srcSo
                         "Failed to read mimetic source edge flux tag" );
         colVector( static_cast< Eigen::Index >( i ) ) = value;
     }
+#ifdef MOAB_HAVE_MPI
+    if( distributed )
+    {
+        // The rows reach source edges outside this rank's covering mesh; get those values.
+        const std::vector< double > held( colVector.data(), colVector.data() + colVector.size() );
+        MB_CHK_SET_ERR( sync.agree( moab::MB_SUCCESS ), "Another rank failed to read its mimetic source edge fluxes" );
+        const moab::ErrorCode rval = m_mimeticSourceExchange.fetch( held, colVector );
+        MB_CHK_SET_ERR( rval, "Failed to exchange mimetic source edge fluxes" );
+    }
+#endif
 
     const Eigen::VectorXd rowVector = m_mimeticEdgeMap.matrix * colVector;
 
@@ -337,5 +423,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyMimeticEdgeWeights( moab::Tag srcSo
                         "Failed to write mimetic target edge flux tag" );
     }
 
+#ifdef MOAB_HAVE_MPI
+    MB_CHK_SET_ERR( sync.finish(), "Another rank failed to apply its mimetic edge map" );
+#endif
     return moab::MB_SUCCESS;
 }
