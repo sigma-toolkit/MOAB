@@ -195,10 +195,10 @@ struct TwoQuadMesh
 };
 
 /** Two quads sharing one edge (vertices 1 and 2), used to test incidence
- * orientation and edge multiplicity against a hand-verified shared edge. */
-ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
+ * orientation and edge multiplicity against a hand-verified shared edge. `xy` holds the
+ * six vertices' gnomonic coordinates. */
+ErrorCode make_two_quad_mesh_at( Interface* mb, const double xy[12], TwoQuadMesh& mesh )
 {
-    const double xy[12] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3, 0.4, -0.3, 0.4, 0.3 };
     MB_CHK_SET_ERR( mb->create_meshset( MESHSET_SET, mesh.set ), "Failed to create two-quad test meshset" );
     for( int i = 0; i < 6; ++i )
     {
@@ -224,6 +224,12 @@ ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
     for( Range::const_iterator it = mesh.edges.begin(); it != mesh.edges.end(); ++it, ++edge_gid )
         MB_CHK_SET_ERR( mb->tag_set_data( gid, &( *it ), 1, &edge_gid ), "Failed to set two-quad edge ID" );
     return MB_SUCCESS;
+}
+
+ErrorCode make_two_quad_mesh( Interface* mb, TwoQuadMesh& mesh )
+{
+    const double xy[12] = { -0.4, -0.3, 0.0, -0.3, 0.0, 0.3, -0.4, 0.3, 0.4, -0.3, 0.4, 0.3 };
+    return make_two_quad_mesh_at( mb, xy, mesh );
 }
 
 double chart_polygon_area( const std::vector< Eigen::Vector2d >& chart_vertices )
@@ -352,6 +358,226 @@ void test_geodesic_edge_flux_matches_reintegration()
     CHECK_REAL_EQUAL( 0.0, boundarySum, 1.0e-8 );
 }
 
+// The Wachspress basis reproduces every edge DOF of its own cell exactly, whatever the
+// DOFs are, and keeps the harmonic basis's divergence row.
+void test_wachspress_reintegrates_arbitrary_edge_fluxes()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+
+    SphericalP0Reconstruction harmonic, wachspress;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, harmonic ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, source.cell, topology, wachspress, MIMETIC_WACHSPRESS_BASIS ) );
+    CHECK_EQUAL( MIMETIC_HARMONIC_BASIS, harmonic.basis );
+    CHECK_EQUAL( MIMETIC_WACHSPRESS_BASIS, wachspress.basis );
+    CHECK_EQUAL( 1, static_cast< int >( wachspress.coefficients.rows() ) );
+    for( Eigen::Index k = 0; k < 4; ++k )
+        CHECK_REAL_EQUAL( harmonic.coefficients( 0, k ), wachspress.coefficients( 0, k ), 1.0e-14 );
+
+    const double arbitrary[4] = { 0.013, -0.027, 0.041, 0.006 };
+    for( int patch = 0; patch < 3; ++patch )
+    {
+        std::vector< double > directed;
+        if( patch < 2 )
+            local_edge_fluxes( xy, patch == 1, directed );
+        else
+            directed.assign( arbitrary, arbitrary + 4 );
+        const std::vector< double > values = unique_fluxes( topology, source.cell, directed );
+        std::vector< double > recovered;
+        CHECK_ERR( reintegrate_spherical_p0_fluxes( wachspress, values, recovered ) );
+        CHECK_EQUAL( directed.size(), recovered.size() );
+        for( size_t i = 0; i < directed.size(); ++i ) CHECK_REAL_EQUAL( directed[i], recovered[i], 5.0e-13 );
+    }
+}
+
+// The flux through any piece of a shared edge is the same from both cells with the
+// Wachspress basis: it depends only on the shared edge's DOF, as the great circle angle
+// fraction of the piece. Each cell has its own gnomonic chart, so chart length fractions
+// would differ; the cells here are asymmetric so that they do.
+void test_wachspress_edge_trace_is_shared_between_cells()
+{
+    Core core;
+    const double xy[12] = { -0.45, -0.3, 0.05, -0.35, -0.02, 0.32, -0.38, 0.25, 0.5, -0.22, 0.42, 0.4 };
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh_at( &core, xy, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    SphericalP0Reconstruction a, b;
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[0], topology, a, MIMETIC_WACHSPRESS_BASIS ) );
+    CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[1], topology, b, MIMETIC_WACHSPRESS_BASIS ) );
+
+    // Global column and orientation of the shared edge (vertices 1 and 2).
+    std::vector< EntityHandle > shared;
+    const EntityHandle ends[2] = { mesh.vertices[1], mesh.vertices[2] };
+    CHECK_ERR( core.get_adjacencies( ends, 2, 1, false, shared ) );
+    CHECK_EQUAL( 1, static_cast< int >( shared.size() ) );
+    int shared_gid = 0;
+    CHECK_ERR( core.tag_get_data( core.globalId_tag(), &shared[0], 1, &shared_gid ) );
+    int shared_column = -1;
+    for( size_t i = 0; i < topology.edges().size(); ++i )
+        if( topology.edges()[i].global_id == shared_gid ) shared_column = static_cast< int >( i );
+    CHECK( shared_column >= 0 );
+    const double sign = topology.edges()[shared_column].low_vertex == mesh.vertices[1] ? 1.0 : -1.0;
+
+    double coordinates[6];
+    CHECK_ERR( core.get_coords( ends, 2, coordinates ) );
+    const CartVect p1( coordinates ), p2( coordinates + 3 );
+    const double fractions[3] = { 0.17, 0.5, 0.83 };
+    for( int f = 0; f < 3; ++f )
+    {
+        const CartVect point = arc_point( p1, p2, fractions[f] );
+        EntityHandle interior;
+        CHECK_ERR( core.create_vertex( point.array(), interior ) );
+        Eigen::RowVectorXd from_a, from_b;
+        CHECK_ERR( spherical_p0_segment_functional( &core, a, mesh.vertices[1], interior, from_a ) );
+        CHECK_ERR( spherical_p0_segment_functional( &core, b, mesh.vertices[1], interior, from_b ) );
+        const double expected = sign * angle_robust( p1, point ) / angle_robust( p1, p2 );
+        for( Eigen::Index k = 0; k < from_a.size(); ++k )
+        {
+            const double value = k == shared_column ? expected : 0.0;
+            CHECK_REAL_EQUAL( value, from_a( k ), 1.0e-13 );
+            CHECK_REAL_EQUAL( value, from_b( k ), 1.0e-13 );
+        }
+    }
+}
+
+void test_wachspress_rejects_nonconvex_cell()
+{
+    Core core;
+    // A dart: the second vertex is a reflex corner.
+    const double xy[8] = { -0.3, -0.3, 0.0, -0.1, 0.3, -0.3, 0.0, 0.3 };
+    SphericalQuad source;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, source ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, source.set ) );
+    SphericalP0Reconstruction reconstruction;
+    CHECK_EQUAL( MB_FAILURE, build_spherical_p0_reconstruction( &core, source.cell, topology, reconstruction,
+                                                                MIMETIC_WACHSPRESS_BASIS ) );
+}
+
+// Two asymmetric quads, so that the two gnomonic charts and harmonic fits differ.
+const double conforming_test_xy[12] = { -0.45, -0.3, 0.05, -0.35, -0.02, 0.32, -0.38, 0.25, 0.5, -0.22, 0.42, 0.4 };
+
+// The conforming harmonic basis keeps every edge DOF and the divergence of the harmonic
+// one, and the flux out of any loop inside the cell is still divergence times chart area.
+void test_conforming_harmonic_keeps_dofs_and_divergence()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh_at( &core, conforming_test_xy, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    const double fluxes[7] = { 0.31, -0.74, 0.52, 0.18, -0.93, 0.66, -0.27 };
+    const std::vector< double > values( fluxes, fluxes + 7 );
+    const Eigen::RowVectorXd dofs = Eigen::Map< const Eigen::RowVectorXd >( fluxes, 7 );
+    for( int c = 0; c < 2; ++c )
+    {
+        SphericalP0Reconstruction harmonic, conforming;
+        CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[c], topology, harmonic ) );
+        CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[c], topology, conforming,
+                                                      MIMETIC_CONFORMING_HARMONIC_BASIS ) );
+        CHECK_EQUAL( MIMETIC_CONFORMING_HARMONIC_BASIS, conforming.basis );
+        CHECK_EQUAL( 7, static_cast< int >( conforming.global_columns.size() ) );
+        double divergence = 0.0;
+        for( int k = 0; k < 7; ++k )
+        {
+            const double expected = spherical_p0_coefficient( harmonic, 0, k );
+            CHECK_REAL_EQUAL( expected, spherical_p0_coefficient( conforming, 0, k ), 1.0e-14 );
+            divergence += expected * dofs( k );
+        }
+
+        std::vector< double > recovered;
+        CHECK_ERR( reintegrate_spherical_p0_fluxes( conforming, values, recovered ) );
+        CHECK_EQUAL( 4, static_cast< int >( recovered.size() ) );
+        for( size_t i = 0; i < topology.incidences().size(); ++i )
+        {
+            const CellEdgeIncidence& it = topology.incidences()[i];
+            if( it.cell != mesh.cells[c] ) continue;
+            CHECK_REAL_EQUAL( it.orientation * values[edge_column_index( topology, it.edge_global_id )],
+                              recovered[it.local_edge], 1.0e-13 );
+        }
+
+        // A triangle inside the cell, counter-clockwise in its chart.
+        const double weights[3][4] = { { 0.7, 0.1, 0.1, 0.1 }, { 0.05, 0.8, 0.1, 0.05 }, { 0.1, 0.2, 0.3, 0.4 } };
+        std::vector< CartVect > points( 3 );
+        EntityHandle corners[3];
+        for( int i = 0; i < 3; ++i )
+        {
+            Eigen::Vector2d xi( 0.0, 0.0 );
+            for( int k = 0; k < 4; ++k )
+                xi += weights[i][k] * conforming.chart_vertices[k];
+            points[i] = conforming.frame_center + xi.x() * conforming.frame_x + xi.y() * conforming.frame_y;
+            points[i].normalize();
+            CHECK_ERR( core.create_vertex( points[i].array(), corners[i] ) );
+        }
+        double area = 0.0, outflow = 0.0, harmonic_flux = 0.0, conforming_flux = 0.0;
+        CHECK_ERR( overlap_area_in_source_chart( conforming, points, area ) );
+        for( int i = 0; i < 3; ++i )
+        {
+            Eigen::RowVectorXd row, harmonic_row;
+            CHECK_ERR( spherical_p0_segment_functional( &core, conforming, corners[i], corners[( i + 1 ) % 3], row ) );
+            CHECK_ERR(
+                spherical_p0_segment_functional( &core, harmonic, corners[i], corners[( i + 1 ) % 3], harmonic_row ) );
+            outflow += row.dot( dofs );
+            if( i == 0 )
+            {
+                conforming_flux = row.dot( dofs );
+                harmonic_flux   = harmonic_row.dot( dofs );
+            }
+        }
+        CHECK_REAL_EQUAL( divergence * area, outflow, 1.0e-13 );
+        CHECK( std::abs( conforming_flux - harmonic_flux ) > 1.0e-5 );  // the correction is not zero
+    }
+}
+
+// The flux through a piece of the shared edge is the same from both cells, and is the average
+// of the two harmonic fluxes, which differ. On an edge with no neighbour it is the own one.
+void test_conforming_harmonic_edge_trace_is_neighbor_average()
+{
+    Core core;
+    TwoQuadMesh mesh;
+    CHECK_ERR( make_two_quad_mesh_at( &core, conforming_test_xy, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    SphericalP0Reconstruction conforming[2], harmonic[2];
+    for( int c = 0; c < 2; ++c )
+    {
+        CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[c], topology, harmonic[c] ) );
+        CHECK_ERR( build_spherical_p0_reconstruction( &core, mesh.cells[c], topology, conforming[c],
+                                                      MIMETIC_CONFORMING_HARMONIC_BASIS ) );
+    }
+    double coordinates[18];
+    CHECK_ERR( core.get_coords( mesh.vertices, 6, coordinates ) );
+    const double fractions[4] = { 0.0, 0.17, 0.5, 0.83 };
+    double largest_jump       = 0.0;
+    for( int f = 1; f < 4; ++f )
+    {
+        // Vertices 1 -> 2 is the shared edge. Vertices 0 -> 1 is a boundary edge of cell 0.
+        EntityHandle start, end, rim_end;
+        const CartVect v0( coordinates ), v1( coordinates + 3 ), v2( coordinates + 6 );
+        CHECK_ERR( core.create_vertex( arc_point( v1, v2, fractions[f - 1] ).array(), start ) );
+        CHECK_ERR( core.create_vertex( arc_point( v1, v2, fractions[f] ).array(), end ) );
+        CHECK_ERR( core.create_vertex( arc_point( v0, v1, fractions[f] ).array(), rim_end ) );
+        Eigen::RowVectorXd h[2], c[2], rim_harmonic, rim_conforming;
+        for( int side = 0; side < 2; ++side )
+        {
+            CHECK_ERR( spherical_p0_segment_functional( &core, harmonic[side], start, end, h[side] ) );
+            CHECK_ERR( spherical_p0_segment_functional( &core, conforming[side], start, end, c[side] ) );
+        }
+        CHECK_REAL_EQUAL( 0.0, ( c[0] - 0.5 * ( h[0] + h[1] ) ).cwiseAbs().maxCoeff(), 1.0e-13 );
+        CHECK_REAL_EQUAL( 0.0, ( c[1] - 0.5 * ( h[0] + h[1] ) ).cwiseAbs().maxCoeff(), 1.0e-13 );
+        largest_jump = std::max( largest_jump, ( h[0] - h[1] ).cwiseAbs().maxCoeff() );
+        CHECK_ERR( spherical_p0_segment_functional( &core, harmonic[0], mesh.vertices[0], rim_end, rim_harmonic ) );
+        CHECK_ERR( spherical_p0_segment_functional( &core, conforming[0], mesh.vertices[0], rim_end, rim_conforming ) );
+        CHECK_REAL_EQUAL( 0.0, ( rim_conforming - rim_harmonic ).cwiseAbs().maxCoeff(), 1.0e-13 );
+    }
+    CHECK( largest_jump > 1.0e-3 );
+}
+
 void test_overlap_area_in_source_chart_matches_full_cell_and_partitions()
 {
     Core core;
@@ -467,6 +693,44 @@ void test_raw_unique_edge_identity_map()
     CHECK_EQUAL( 4, static_cast< int >( map.weights.cols() ) );
     const Eigen::MatrixXd dense( map.weights );
     CHECK_REAL_EQUAL( 0.0, ( dense - Eigen::MatrixXd::Identity( 4, 4 ) ).cwiseAbs().maxCoeff(), 5.0e-13 );
+}
+
+// With no neighbours at all the conforming harmonic map is the harmonic map when the rim is
+// the source boundary, and an error when the neighbours may be on another rank.
+void test_conforming_harmonic_missing_neighbor_and_nonconvex_cell()
+{
+    Core core;
+    const double source_xy[8] = { -0.4, -0.35, 0.42, -0.31, 0.38, 0.37, -0.36, 0.41 };
+    const double target_xy[8] = { 0.0, -0.23, 0.25, 0.0, 0.0, 0.29, -0.27, 0.0 };
+    SphericalQuad source, target;
+    CHECK_ERR( make_spherical_quad( &core, source_xy, 71, 101, 201, source ) );
+    CHECK_ERR( make_spherical_quad( &core, target_xy, 81, 301, 401, target ) );
+    EdgeDofTopology source_topology, target_topology;
+    CHECK_ERR( source_topology.build( &core, source.set ) );
+    CHECK_ERR( target_topology.build( &core, target.set ) );
+    std::vector< EdgeIntersectionRecord > records = whole_edge_records( target, 71 );
+    bind_record_edges( target_topology, records );
+    RawUniqueEdgeMap harmonic, conforming, distributed;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, harmonic ) );
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, conforming, 5.0e-13,
+                                             MIMETIC_CONFORMING_HARMONIC_BASIS ) );
+    CHECK_REAL_EQUAL( 0.0, Eigen::MatrixXd( harmonic.weights - conforming.weights ).cwiseAbs().maxCoeff(), 1.0e-14 );
+    CHECK_EQUAL( MB_FAILURE,
+                 assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, distributed, 5.0e-13,
+                                               MIMETIC_CONFORMING_HARMONIC_BASIS, false ) );
+    // The other bases use no neighbours, so the flag does not affect them.
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, distributed, 5.0e-13,
+                                             MIMETIC_HARMONIC_BASIS, false ) );
+
+    Core dart_core;
+    const double dart_xy[8] = { -0.3, -0.3, 0.0, -0.1, 0.3, -0.3, 0.0, 0.3 };
+    SphericalQuad dart;
+    CHECK_ERR( make_spherical_quad( &dart_core, dart_xy, 71, 101, 201, dart ) );
+    EdgeDofTopology dart_topology;
+    CHECK_ERR( dart_topology.build( &dart_core, dart.set ) );
+    SphericalP0Reconstruction reconstruction;
+    CHECK_EQUAL( MB_FAILURE, build_spherical_p0_reconstruction( &dart_core, dart.cell, dart_topology, reconstruction,
+                                                                MIMETIC_CONFORMING_HARMONIC_BASIS ) );
 }
 
 void test_nonmatching_raw_map_matches_direct_segment_transfer()
@@ -2656,6 +2920,12 @@ int main()
     failures += RUN_TEST( test_spherical_p0_reintegrates_constant_and_harmonic_patches );
     failures += RUN_TEST( test_spherical_p0_reintegration_requires_global_flux_vector );
     failures += RUN_TEST( test_geodesic_edge_flux_matches_reintegration );
+    failures += RUN_TEST( test_wachspress_reintegrates_arbitrary_edge_fluxes );
+    failures += RUN_TEST( test_wachspress_edge_trace_is_shared_between_cells );
+    failures += RUN_TEST( test_wachspress_rejects_nonconvex_cell );
+    failures += RUN_TEST( test_conforming_harmonic_keeps_dofs_and_divergence );
+    failures += RUN_TEST( test_conforming_harmonic_edge_trace_is_neighbor_average );
+    failures += RUN_TEST( test_conforming_harmonic_missing_neighbor_and_nonconvex_cell );
     failures += RUN_TEST( test_overlap_area_in_source_chart_matches_full_cell_and_partitions );
     failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );
     failures += RUN_TEST( test_raw_unique_edge_identity_map );

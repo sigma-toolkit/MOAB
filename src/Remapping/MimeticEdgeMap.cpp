@@ -413,9 +413,138 @@ ErrorCode cell_geometry( Interface* mb,
     return MB_SUCCESS;
 }
 
-Eigen::RowVectorXd edge_functional( const SphericalP0Reconstruction& reconstruction,
-                                    const Eigen::Vector2d& a,
-                                    const Eigen::Vector2d& b )
+// Wachspress coordinates of a strictly convex polygon and their gradients, in product
+// form: N_i = c_i prod_{m != i-1, i} h_m with h_m the distance to edge m and
+// c_i = 4 area(v_{i-1}, v_i, v_{i+1}) / (|e_{i-1}| |e_i|), lambda_i = N_i / sum_j N_j.
+// `vertices` are relative to the chart centroid, so h stays well scaled on small cells.
+void wachspress_coordinates( const std::vector< Eigen::Vector2d >& vertices,
+                             const Eigen::Vector2d& point,
+                             std::vector< double >& lambda,
+                             std::vector< Eigen::Vector2d >& grad_lambda )
+{
+    const size_t n = vertices.size();
+    std::vector< double > h( n ), length( n );
+    std::vector< Eigen::Vector2d > normal( n );
+    for( size_t k = 0; k < n; ++k )
+    {
+        const Eigen::Vector2d edge = vertices[( k + 1 ) % n] - vertices[k];
+        length[k]                  = edge.norm();
+        normal[k]                  = Eigen::Vector2d( edge.y(), -edge.x() ) / length[k];
+        h[k]                       = -( point - vertices[k] ).dot( normal[k] );
+    }
+    std::vector< double > N( n, 0.0 );
+    std::vector< Eigen::Vector2d > dN( n, Eigen::Vector2d::Zero() );
+    double S = 0.0;
+    Eigen::Vector2d dS( 0.0, 0.0 );
+    for( size_t i = 0; i < n; ++i )
+    {
+        const size_t previous = ( i + n - 1 ) % n;
+        const Eigen::Vector2d e0 = vertices[i] - vertices[previous];
+        const Eigen::Vector2d e1 = vertices[( i + 1 ) % n] - vertices[i];
+        const double weight      = 2.0 * ( e0.x() * e1.y() - e0.y() * e1.x() ) / ( length[previous] * length[i] );
+        double product           = weight;
+        for( size_t m = 0; m < n; ++m )
+            if( m != previous && m != i ) product *= h[m];
+        N[i] = product;
+        for( size_t m = 0; m < n; ++m )
+        {
+            if( m == previous || m == i ) continue;
+            double rest = weight;
+            for( size_t l = 0; l < n; ++l )
+                if( l != previous && l != i && l != m ) rest *= h[l];
+            dN[i] -= rest * normal[m];
+        }
+        S += N[i];
+        dS += dN[i];
+    }
+    lambda.resize( n );
+    grad_lambda.resize( n );
+    for( size_t i = 0; i < n; ++i )
+    {
+        lambda[i]      = N[i] / S;
+        grad_lambda[i] = ( dN[i] - lambda[i] * dS ) / S;
+    }
+}
+
+// Flux through the chart segment a -> b (relative to the chart centroid) of the
+// Wachspress reconstruction, as a row over the cell's local OUTWARD edge fluxes. The
+// field is the rotation v = (u_y, -u_x) of the 1-form
+//   u = sum_{i<j} c_ij (lambda_i grad lambda_j - lambda_j grad lambda_i) + sum_k d g_k,
+// so the flux of v through a segment is the circulation of u along it. c_ij is the
+// circulation along the chord v_i -> v_j, closed with constant vorticity (exact for
+// linear fields). g_k = s^2 (tau_k(r) - r), with s = lambda_k + lambda_{k+1} and
+// r = lambda_{k+1} / s, vanishes on every edge but edge k, where it turns the flux along
+// the edge from chart length fraction r into great circle angle fraction tau_k(r). The
+// correction is exact (curl free u), so it leaves the divergence and every edge DOF
+// unchanged.
+Eigen::RowVectorXd wachspress_segment_row( const SphericalP0Reconstruction& reconstruction,
+                                           const Eigen::Vector2d& a,
+                                           const Eigen::Vector2d& b )
+{
+    const size_t n = reconstruction.chart_vertices.size();
+    std::vector< Eigen::Vector2d > vertices( n );
+    for( size_t k = 0; k < n; ++k ) vertices[k] = reconstruction.chart_vertices[k] - reconstruction.chart_centroid;
+    const double area = signed_area( vertices );
+
+    Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero( static_cast< Eigen::Index >( n ) );
+    std::vector< double > lambda;
+    std::vector< Eigen::Vector2d > grad;
+    const Eigen::Vector2d midpoint = 0.5 * ( a + b );
+    const Eigen::Vector2d half     = 0.5 * ( b - a );
+    std::vector< std::vector< double > > lambda_at( 10 ), tangential_at( 10 );
+    for( int q = 0; q < 10; ++q )
+    {
+        wachspress_coordinates( vertices, midpoint + gauss10[q].x * half, lambda, grad );
+        lambda_at[q] = lambda;
+        tangential_at[q].resize( n );
+        for( size_t k = 0; k < n; ++k ) tangential_at[q][k] = grad[k].dot( half );
+    }
+    for( size_t i = 0; i < n; ++i )
+        for( size_t j = i + 1; j < n; ++j )
+        {
+            double circulation = 0.0;
+            for( int q = 0; q < 10; ++q )
+                circulation += gauss10[q].weight *
+                               ( lambda_at[q][i] * tangential_at[q][j] - lambda_at[q][j] * tangential_at[q][i] );
+            std::vector< Eigen::Vector2d > fan( vertices.begin() + i, vertices.begin() + j + 1 );
+            const double fan_area = j - i >= 2 ? signed_area( fan ) : 0.0;
+            for( size_t k = 0; k < n; ++k )
+                row( static_cast< Eigen::Index >( k ) ) +=
+                    circulation * ( ( k >= i && k < j ? 1.0 : 0.0 ) - fan_area / area );
+        }
+
+    const Eigen::Vector2d ends[2] = { a, b };
+    for( int end = 0; end < 2; ++end )
+    {
+        wachspress_coordinates( vertices, ends[end], lambda, grad );
+        for( size_t k = 0; k < n; ++k )
+        {
+            const size_t next = ( k + 1 ) % n;
+            const double s    = lambda[k] + lambda[next];
+            if( s <= 0.0 ) continue;
+            const double r = lambda[next] / s;
+            // tau_k(r): great circle angle from v_k to the point at chart fraction r along
+            // edge k, over the edge's whole angle, from the 3D rays c + x fx + y fy.
+            const Eigen::Vector2d& pk = reconstruction.chart_vertices[k];
+            const Eigen::Vector2d& pn = reconstruction.chart_vertices[next];
+            const CartVect qk = reconstruction.frame_center + pk.x() * reconstruction.frame_x +
+                                pk.y() * reconstruction.frame_y;
+            const CartVect qn = reconstruction.frame_center + pn.x() * reconstruction.frame_x +
+                                pn.y() * reconstruction.frame_y;
+            const double K     = ( qk * qn ).length();
+            const double alpha = qk % qk;
+            const double beta  = qk % ( qn - qk );
+            const double tau   = std::atan2( r * K, alpha + r * beta ) / std::atan2( K, alpha + beta );
+            row( static_cast< Eigen::Index >( k ) ) += ( end == 1 ? 1.0 : -1.0 ) * s * s * ( tau - r );
+        }
+    }
+    return row;
+}
+
+// Flux of the harmonic reconstruction through the chart segment a -> b.
+Eigen::RowVectorXd harmonic_segment_row( const SphericalP0Reconstruction& reconstruction,
+                                         const Eigen::Vector2d& a,
+                                         const Eigen::Vector2d& b )
 {
     const Eigen::Vector2d delta = b - a;
     const Eigen::Vector2d normal( delta.y(), -delta.x() );
@@ -439,6 +568,158 @@ Eigen::RowVectorXd edge_functional( const SphericalP0Reconstruction& reconstruct
     return basis * reconstruction.coefficients;
 }
 
+// Unit sphere point of a chart point (not relative to the centroid), and its inverse for a
+// point known to lie in the cell's hemisphere, relative to the chart centroid.
+CartVect sphere_point( const SphericalP0Reconstruction& reconstruction, const Eigen::Vector2d& xi )
+{
+    CartVect point = reconstruction.frame_center + xi.x() * reconstruction.frame_x + xi.y() * reconstruction.frame_y;
+    point.normalize();
+    return point;
+}
+
+Eigen::Vector2d centered_chart_point( const SphericalP0Reconstruction& reconstruction, const CartVect& point )
+{
+    const double scale = 1.0 / ( point % reconstruction.frame_center );
+    return Eigen::Vector2d( scale * ( point % reconstruction.frame_x ), scale * ( point % reconstruction.frame_y ) ) -
+           reconstruction.chart_centroid;
+}
+
+// Half the difference, neighbour minus own, of the two harmonic fluxes through the piece of
+// local edge k from its first vertex to the point p(r) = normalize((1 - r) v_k + r v_{k+1}),
+// v the unit vertices. p(r) is the same point from both cells. Adding this to the own flux
+// gives the average of the two traces. It vanishes at r = 0, and at r = 1 because both
+// cells reproduce the flux of the whole edge.
+Eigen::RowVectorXd edge_trace_correction( const SphericalP0Reconstruction& reconstruction, size_t k, double r )
+{
+    Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero( reconstruction.coefficients.cols() );
+    if( !reconstruction.neighbors[k] || r <= 0.0 || r >= 1.0 ) return row;
+    const SphericalP0Reconstruction& neighbor = *reconstruction.neighbors[k];
+    const size_t next                         = ( k + 1 ) % reconstruction.chart_vertices.size();
+    const CartVect start                      = sphere_point( reconstruction, reconstruction.chart_vertices[k] );
+    CartVect end = ( 1.0 - r ) * start + r * sphere_point( reconstruction, reconstruction.chart_vertices[next] );
+    end.normalize();
+    const Eigen::Vector2d own_a = centered_chart_point( reconstruction, start );
+    const Eigen::Vector2d own_b = centered_chart_point( reconstruction, end );
+    const Eigen::Vector2d nb_a  = centered_chart_point( neighbor, start );
+    const Eigen::Vector2d nb_b  = centered_chart_point( neighbor, end );
+    if( own_a == own_b || nb_a == nb_b ) return row;
+    row                               = -0.5 * harmonic_segment_row( reconstruction, own_a, own_b );
+    const Eigen::RowVectorXd opposite = harmonic_segment_row( neighbor, nb_a, nb_b );
+    for( Eigen::Index j = 0; j < opposite.size(); ++j )
+        row( reconstruction.neighbor_columns[k][static_cast< size_t >( j )] ) += 0.5 * opposite( j );
+    return row;
+}
+
+// Flux through the chart segment a -> b of the conforming harmonic reconstruction: the
+// harmonic field plus the rotated gradient of sum_k s_k^2 E_k(r_k), with E_k the trace
+// correction above, s_k = mu_k + mu_{k+1}, r_k = mu_{k+1} / s_k, and mu the Wachspress
+// coordinates of the cell with the affine chart weights turned into weights of the unit
+// vertices (mu_i ~ lambda_i / (v_i . c)). On edge k the sphere point is p(r_k), s_k = 1, and
+// every other term vanishes. The added field is divergence free and has no flux through any
+// whole edge, so the cell's divergence and edge DOFs do not change.
+Eigen::RowVectorXd conforming_harmonic_segment_row( const SphericalP0Reconstruction& reconstruction,
+                                                    const Eigen::Vector2d& a,
+                                                    const Eigen::Vector2d& b )
+{
+    const size_t n = reconstruction.chart_vertices.size();
+    std::vector< Eigen::Vector2d > vertices( n );
+    for( size_t k = 0; k < n; ++k )
+        vertices[k] = reconstruction.chart_vertices[k] - reconstruction.chart_centroid;
+
+    Eigen::RowVectorXd row        = harmonic_segment_row( reconstruction, a, b );
+    const Eigen::Vector2d ends[2] = { a, b };
+    std::vector< double > mu;
+    std::vector< Eigen::Vector2d > unused;
+    for( int end = 0; end < 2; ++end )
+    {
+        wachspress_coordinates( vertices, ends[end], mu, unused );
+        double sum = 0.0;
+        for( size_t k = 0; k < n; ++k )
+        {
+            mu[k] *= std::sqrt( 1.0 + reconstruction.chart_vertices[k].squaredNorm() );
+            sum += mu[k];
+        }
+        for( size_t k = 0; k < n; ++k )
+        {
+            const double s = ( mu[k] + mu[( k + 1 ) % n] ) / sum;
+            if( s <= 0.0 ) continue;
+            row += ( end == 1 ? 1.0 : -1.0 ) * s * s *
+                   edge_trace_correction( reconstruction, k, mu[( k + 1 ) % n] / ( sum * s ) );
+        }
+    }
+    return row;
+}
+
+Eigen::RowVectorXd edge_functional( const SphericalP0Reconstruction& reconstruction,
+                                    const Eigen::Vector2d& a,
+                                    const Eigen::Vector2d& b )
+{
+    if( reconstruction.basis == MIMETIC_WACHSPRESS_BASIS )
+    {
+        // Row 0 of `coefficients` is orientation / area with a positive chart area, so its
+        // sign is the orientation of each local column relative to the outward normal.
+        Eigen::RowVectorXd row = wachspress_segment_row( reconstruction, a, b );
+        for( Eigen::Index k = 0; k < row.size(); ++k )
+            if( reconstruction.coefficients( 0, k ) < 0.0 ) row( k ) = -row( k );
+        return row;
+    }
+    if( reconstruction.basis == MIMETIC_CONFORMING_HARMONIC_BASIS )
+        return conforming_harmonic_segment_row( reconstruction, a, b );
+    return harmonic_segment_row( reconstruction, a, b );
+}
+
+// Wachspress coordinates need a strictly convex cell: every turn must be a left turn, by
+// more than round-off relative to the two edge lengths.
+ErrorCode check_strictly_convex( EntityHandle cell, const std::vector< Eigen::Vector2d >& chart )
+{
+    const size_t n = chart.size();
+    for( size_t i = 0; i < n; ++i )
+    {
+        const Eigen::Vector2d e0 = chart[i] - chart[( i + n - 1 ) % n];
+        const Eigen::Vector2d e1 = chart[( i + 1 ) % n] - chart[i];
+        if( e0.x() * e1.y() - e0.y() * e1.x() <= 1.0e-10 * e0.norm() * e1.norm() )
+            MB_CHK_SET_ERR( MB_FAILURE, "The Wachspress and conforming harmonic bases need strictly convex cells; "
+                                        "source cell "
+                                            << cell << " is not strictly convex at vertex " << i );
+    }
+    return MB_SUCCESS;
+}
+
+// Turn a harmonic reconstruction into the conforming harmonic one. `neighbors[k]` is the
+// harmonic reconstruction of the cell across local edge k, or null where there is none.
+ErrorCode attach_neighbor_traces( const std::vector< std::shared_ptr< const SphericalP0Reconstruction > >& neighbors,
+                                  SphericalP0Reconstruction& reconstruction )
+{
+    MB_CHK_ERR( check_strictly_convex( reconstruction.cell, reconstruction.chart_vertices ) );
+    reconstruction.basis     = MIMETIC_CONFORMING_HARMONIC_BASIS;
+    reconstruction.neighbors = neighbors;
+    reconstruction.neighbor_columns.assign( neighbors.size(), std::vector< int >() );
+    std::map< int, int > local_columns;
+    for( size_t k = 0; k < reconstruction.global_columns.size(); ++k )
+        local_columns[reconstruction.global_columns[k]] = static_cast< int >( k );
+    for( size_t k = 0; k < neighbors.size(); ++k )
+    {
+        if( !neighbors[k] ) continue;
+        for( size_t j = 0; j < neighbors[k]->global_columns.size(); ++j )
+        {
+            const int column                                                 = neighbors[k]->global_columns[j];
+            const std::pair< std::map< int, int >::iterator, bool > inserted = local_columns.insert(
+                std::make_pair( column, static_cast< int >( reconstruction.global_columns.size() ) ) );
+            if( inserted.second )
+            {
+                reconstruction.global_columns.push_back( column );
+                reconstruction.source_edge_gids.push_back( neighbors[k]->source_edge_gids[j] );
+            }
+            reconstruction.neighbor_columns[k].push_back( inserted.first->second );
+        }
+    }
+    const Eigen::Index own = reconstruction.coefficients.cols();
+    const Eigen::Index all = static_cast< Eigen::Index >( reconstruction.global_columns.size() );
+    reconstruction.coefficients.conservativeResize( Eigen::NoChange, all );
+    reconstruction.coefficients.rightCols( all - own ).setZero();
+    return MB_SUCCESS;
+}
+
 bool point_in_cell( const Eigen::Vector2d& point, const std::vector< Eigen::Vector2d >& polygon, double tolerance )
 {
     for( size_t i = 0; i < polygon.size(); ++i )
@@ -454,18 +735,47 @@ bool point_in_cell( const Eigen::Vector2d& point, const std::vector< Eigen::Vect
 ErrorCode build_spherical_p0_reconstruction( Interface* mb,
                                              EntityHandle source_cell,
                                              const EdgeDofTopology& source_topology,
-                                             SphericalP0Reconstruction& reconstruction )
+                                             SphericalP0Reconstruction& reconstruction,
+                                             MimeticEdgeBasis basis )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot build spherical reconstruction with a null MOAB interface" );
+    if( basis != MIMETIC_HARMONIC_BASIS && basis != MIMETIC_WACHSPRESS_BASIS &&
+        basis != MIMETIC_CONFORMING_HARMONIC_BASIS )
+        MB_CHK_SET_ERR( MB_FAILURE, "Unknown mimetic reconstruction basis " << static_cast< int >( basis ) );
+    if( basis == MIMETIC_CONFORMING_HARMONIC_BASIS )
+    {
+        MB_CHK_ERR( build_spherical_p0_reconstruction( mb, source_cell, source_topology, reconstruction,
+                                                       MIMETIC_HARMONIC_BASIS ) );
+        std::vector< std::shared_ptr< const SphericalP0Reconstruction > > neighbors(
+            reconstruction.source_edge_gids.size() );
+        const std::vector< CellEdgeIncidence >& incidence = source_topology.incidences();
+        for( std::vector< CellEdgeIncidence >::const_iterator it = incidence.begin(); it != incidence.end(); ++it )
+        {
+            if( it->cell == source_cell ) continue;
+            for( size_t k = 0; k < neighbors.size(); ++k )
+            {
+                if( reconstruction.source_edge_gids[k] != it->edge_global_id ) continue;
+                std::shared_ptr< SphericalP0Reconstruction > neighbor = std::make_shared< SphericalP0Reconstruction >();
+                MB_CHK_ERR( build_spherical_p0_reconstruction( mb, it->cell, source_topology, *neighbor,
+                                                               MIMETIC_HARMONIC_BASIS ) );
+                neighbors[k] = neighbor;
+            }
+        }
+        return attach_neighbor_traces( neighbors, reconstruction );
+    }
     std::vector< LocalEdge > edges;
     MB_CHK_SET_ERR( cell_geometry( mb, source_cell, reconstruction.frame_center, reconstruction.frame_x,
                                    reconstruction.frame_y, reconstruction.chart_vertices,
                                    reconstruction.chart_centroid, edges ),
                     "Failed to build gnomonic geometry for source cell " << source_cell );
     const int edge_count     = static_cast< int >( edges.size() );
-    const int harmonic_count = 2 * ( edge_count / 2 );
+    const int harmonic_count = basis == MIMETIC_HARMONIC_BASIS ? 2 * ( edge_count / 2 ) : 0;
     const int system_size    = harmonic_count + edge_count - 1;
     const double area        = signed_area( reconstruction.chart_vertices );
+
+    Eigen::MatrixXd harmonic = Eigen::MatrixXd::Zero( harmonic_count, edge_count );
+    if( basis == MIMETIC_WACHSPRESS_BASIS )
+        MB_CHK_ERR( check_strictly_convex( source_cell, reconstruction.chart_vertices ) );
 
     Eigen::MatrixXd gram = Eigen::MatrixXd::Zero( harmonic_count, harmonic_count );
     Eigen::MatrixXd moment = Eigen::MatrixXd::Zero( harmonic_count, edge_count );
@@ -545,17 +855,26 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
     system.block( 0, 0, harmonic_count, harmonic_count ) = gram;
     system.block( harmonic_count, 0, edge_count - 1, harmonic_count ) = constraints;
     system.block( 0, harmonic_count, harmonic_count, edge_count - 1 ) = constraints.transpose();
-    Eigen::FullPivLU< Eigen::MatrixXd > lu( system );
-    if( !lu.isInvertible() ) MB_CHK_SET_ERR( MB_FAILURE, "Ill-conditioned spherical P0 reconstruction for cell " << source_cell );
-    Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero( system_size, edge_count );
-    rhs.block( 0, 0, harmonic_count, edge_count ) = moment;
-    rhs.block( harmonic_count, 0, edge_count - 1, edge_count ) = flux_rhs;
-    const Eigen::MatrixXd harmonic = lu.solve( rhs ).block( 0, 0, harmonic_count, edge_count );
+    // The Wachspress basis has no harmonic modes: the loops above are empty for it, and
+    // there is no system to solve.
+    if( harmonic_count > 0 )
+    {
+        Eigen::FullPivLU< Eigen::MatrixXd > lu( system );
+        if( !lu.isInvertible() )
+            MB_CHK_SET_ERR( MB_FAILURE, "Ill-conditioned spherical P0 reconstruction for cell " << source_cell );
+        Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero( system_size, edge_count );
+        rhs.block( 0, 0, harmonic_count, edge_count ) = moment;
+        rhs.block( harmonic_count, 0, edge_count - 1, edge_count ) = flux_rhs;
+        harmonic = lu.solve( rhs ).block( 0, 0, harmonic_count, edge_count );
+    }
 
     // Local storage: one column per edge of this cell, in local-edge order, plus the global
     // column index of each (EdgeDofTopology::edges() is ordered by global ID, so the lookup
     // is a binary search rather than a linear scan over every source edge).
     reconstruction.cell                = source_cell;
+    reconstruction.basis               = basis;
+    reconstruction.neighbors.clear();
+    reconstruction.neighbor_columns.clear();
     reconstruction.global_column_count = static_cast< int >( source_topology.edges().size() );
     reconstruction.coefficients        = Eigen::MatrixXd::Zero( 1 + harmonic_count, edge_count );
     reconstruction.source_edge_gids.assign( static_cast< size_t >( edge_count ), 0 );
@@ -706,7 +1025,9 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& target_topology,
                                         const std::vector< EdgeIntersectionRecord >& decompositions,
                                         RawUniqueEdgeMap& map,
-                                        double tolerance )
+                                        double tolerance,
+                                        MimeticEdgeBasis basis,
+                                        bool source_rim_is_boundary )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble raw edge map with a null MOAB interface" );
     std::map< int, EntityHandle > source_cells;
@@ -719,10 +1040,38 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
         if( cell_gid <= 0 ) MB_CHK_SET_ERR( MB_FAILURE, "Source cell has a nonpositive global ID" );
         source_cells[cell_gid] = it->cell;
     }
+    // The conforming harmonic basis is linked below, once every cell has its harmonic
+    // reconstruction, so that each one is built only once.
+    const bool link_neighbors = basis == MIMETIC_CONFORMING_HARMONIC_BASIS;
     std::map< int, SphericalP0Reconstruction > reconstructions;
     for( std::map< int, EntityHandle >::const_iterator it = source_cells.begin(); it != source_cells.end(); ++it )
-        MB_CHK_SET_ERR( build_spherical_p0_reconstruction( mb, it->second, source_topology, reconstructions[it->first] ),
+        MB_CHK_SET_ERR( build_spherical_p0_reconstruction( mb, it->second, source_topology, reconstructions[it->first],
+                                                           link_neighbors ? MIMETIC_HARMONIC_BASIS : basis ),
                         "Failed to reconstruct source cell global ID " << it->first );
+    if( link_neighbors )
+    {
+        std::map< EntityHandle, std::shared_ptr< const SphericalP0Reconstruction > > harmonic;
+        for( std::map< int, SphericalP0Reconstruction >::const_iterator it = reconstructions.begin();
+             it != reconstructions.end(); ++it )
+            harmonic[it->second.cell] = std::make_shared< const SphericalP0Reconstruction >( it->second );
+        std::map< int, std::vector< EntityHandle > > cells_by_edge;
+        for( size_t i = 0; i < source_incidence.size(); ++i )
+            cells_by_edge[source_incidence[i].edge_global_id].push_back( source_incidence[i].cell );
+        for( std::map< int, SphericalP0Reconstruction >::iterator it = reconstructions.begin();
+             it != reconstructions.end(); ++it )
+        {
+            std::vector< std::shared_ptr< const SphericalP0Reconstruction > > neighbors;
+            for( size_t k = 0; k < it->second.source_edge_gids.size(); ++k )
+            {
+                neighbors.push_back( std::shared_ptr< const SphericalP0Reconstruction >() );
+                const std::vector< EntityHandle >& cells = cells_by_edge[it->second.source_edge_gids[k]];
+                for( size_t c = 0; c < cells.size(); ++c )
+                    if( cells[c] != it->second.cell ) neighbors.back() = harmonic[cells[c]];
+            }
+            MB_CHK_SET_ERR( attach_neighbor_traces( neighbors, it->second ),
+                            "Failed to link the neighbours of source cell global ID " << it->first );
+        }
+    }
 
     std::map< EntityHandle, size_t > target_rows;
     std::map< EntityHandle, int > target_orientations;
@@ -803,6 +1152,16 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                 }
             }
             if( !selected ) MB_CHK_SET_ERR( MB_FAILURE, "No source parent owns either side of target segment" );
+            if( !source_rim_is_boundary )
+                for( size_t k = 0; k < selected->neighbors.size(); ++k )
+                    if( !selected->neighbors[k] )
+                        MB_CHK_SET_ERR(
+                            MB_FAILURE,
+                            "The conforming harmonic basis needs the neighbour of source cell global ID "
+                                << selected_gid << " across edge global ID " << selected->source_edge_gids[k]
+                                << ", which is not in this rank's covering mesh. Build the covering mesh with "
+                                   "nb_ghost_layers >= 1. If the edge is on the source mesh boundary, "
+                                   "this basis supports it only on one rank" );
             Eigen::RowVectorXd functional;
             MB_CHK_SET_ERR( segment_functional_local( mb, *selected, segment.start_vertex, segment.end_vertex,
                                                       functional ),
@@ -1273,7 +1632,7 @@ namespace
 struct ColumnStats
 {
     size_t entries;
-    double drop, reprojection, residual, compatibility;
+    double drop, reprojection, residual, compatibility, projection;
 };
 
 struct ColumnWorkspace
@@ -1643,6 +2002,8 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
 
             ColumnStats& stats  = column_stats[static_cast< size_t >( column )];
             stats.compatibility = singular_residual;
+            const double g_norm = ws.g.norm();
+            stats.projection    = g_norm > 0.0 ? ( ws.w - ws.g ).norm() / g_norm : 0.0;
             if( tau == 0.0 )
                 emit_lossless_column( incidence.A, ws.w, ws.b, static_cast< int >( column ), local, stats );
             else if( MB_SUCCESS != truncate_and_reproject_column( incidence.A, edge_cell_a, edge_cell_b, ws.w, ws.b,
@@ -1707,7 +2068,7 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     d.max_entries_per_column        = 0;
     d.min_entries_per_column        = num_source_edges > 0 ? std::numeric_limits< size_t >::max() : 0;
     d.mean_entries_per_column = d.max_truncation_drop = d.max_reprojection_correction = d.max_conservation_residual =
-        d.max_compatibility_residual = 0.0;
+        d.max_compatibility_residual = d.max_projection_correction = 0.0;
     for( size_t j = 0; j < column_stats.size(); ++j )
     {
         d.max_compatibility_residual = std::max( d.max_compatibility_residual, column_stats[j].compatibility );
@@ -1717,6 +2078,7 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
         d.max_truncation_drop         = std::max( d.max_truncation_drop, column_stats[j].drop );
         d.max_reprojection_correction = std::max( d.max_reprojection_correction, column_stats[j].reprojection );
         d.max_conservation_residual   = std::max( d.max_conservation_residual, column_stats[j].residual );
+        d.max_projection_correction   = std::max( d.max_projection_correction, column_stats[j].projection );
     }
     if( num_source_edges > 0 ) d.mean_entries_per_column /= static_cast< double >( num_source_edges );
     d.correction_seconds = materialized.assembly_seconds - factorization_seconds;

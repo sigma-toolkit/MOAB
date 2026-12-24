@@ -172,6 +172,22 @@ class TempestOnlineMap : public OfflineMap
     ///     (the Schur correction fills every column) and is rejected beyond the 32-bit index
     ///     limit; the default is the measured production value.
     ///
+    ///     basis selects the per-cell source reconstruction (moab::MimeticEdgeBasis). The
+    ///     default is the harmonic basis. MIMETIC_WACHSPRESS_BASIS uses Wachspress Whitney
+    ///     forms with great circle edge traces, whose raw map already meets the divergence
+    ///     constraint to round-off on fully covered cells, so the conforming projection
+    ///     changes it only by round-off (ConformingMapDiagnostics::max_projection_correction).
+    ///     It requires strictly convex source cells in their gnomonic charts.
+    ///     MIMETIC_CONFORMING_HARMONIC_BASIS averages the harmonic edge traces of neighbouring
+    ///     cells, with the same effect on the raw map and the same convexity requirement. On
+    ///     more than one rank it fails if a used covering cell lacks an edge neighbour, which
+    ///     includes a used cell on the real boundary of a regional source mesh. The error is
+    ///     returned only on the ranks that meet it. Call ConstructCoveringSet with
+    ///     nb_ghost_layers >= 1: the gnomonic coverage path, which that turns off, can miss a
+    ///     neighbour across a cube face. Also pass truncationTolerance <= 1e-12. Truncation is
+    ///     relative to the part of a column on the rank, so a larger value drops different
+    ///     entries on the two ranks that share a target edge. The raw map is sparse without it.
+    ///
     ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
     ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
@@ -182,7 +198,8 @@ class TempestOnlineMap : public OfflineMap
                                                 const std::string& srcDofTagName = "GLOBAL_ID",
                                                 const std::string& tgtDofTagName = "GLOBAL_ID",
                                                 double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE,
-                                                bool coastline             = false );
+                                                bool coastline             = false,
+                                                moab::MimeticEdgeBasis basis = moab::MIMETIC_HARMONIC_BASIS );
 
     ///	<summary>
     ///		Apply the materialized mimetic H(div)-conforming map built by
