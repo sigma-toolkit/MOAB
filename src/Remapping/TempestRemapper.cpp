@@ -980,14 +980,14 @@ moab::ErrorCode TempestRemapper::FindCoverageCuts( std::vector< char >& cut )
     MB_CHK_ERR( MeshHasBoundary( Remapper::SourceMesh, hasBoundary ) );
 
     // Sides of each coverage cell with nothing on the other side
-    std::vector< int > open( ncells, 0 );
+    std::vector< int > openSides( ncells, 0 );
     for( EdgeMapConstIterator it = m_covering_source->edgemap.begin(); it != m_covering_source->edgemap.end(); ++it )
-        if( it->second[1] == InvalidFace && it->second[0] != InvalidFace ) open[it->second[0]]++;
+        if( it->second[1] == InvalidFace && it->second[0] != InvalidFace ) openSides[it->second[0]]++;
 
     if( !hasBoundary )
     {
         for( size_t i = 0; i < ncells; i++ )
-            cut[i] = ( open[i] > 0 );
+            cut[i] = ( openSides[i] > 0 );
         return MB_SUCCESS;
     }
 
@@ -1018,7 +1018,7 @@ moab::ErrorCode TempestRemapper::FindCoverageCuts( std::vector< char >& cut )
     }
     for( size_t i = 0; i < ncells; i++ )
     {
-        if( !open[i] ) continue;
+        if( !openSides[i] ) continue;
         int gid;
         MB_CHK_ERR( m_interface->tag_get_data( gidTag, &m_covering_source_ordered.handles[i], 1, &gid ) );
         push( gid, (int)i );
@@ -1045,7 +1045,7 @@ moab::ErrorCode TempestRemapper::FindCoverageCuts( std::vector< char >& cut )
     for( unsigned i = 0; i < tl.get_n(); i++ )
     {
         const int position = tl.vi_wr[3 * i + 2];
-        cut[position]      = ( open[position] > tl.vi_wr[3 * i + 1] );
+        cut[position]      = ( openSides[position] > tl.vi_wr[3 * i + 1] );
     }
 #endif
     return MB_SUCCESS;
