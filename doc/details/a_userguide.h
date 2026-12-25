@@ -730,6 +730,24 @@ MOAB provides advanced remapping capabilities, particularly for climate science 
 - **Conservative Remapping**: Mass-conserving interpolation schemes
 - **Online and Offline Maps**: Support for both pre-computed and on-the-fly remapping
 
+\subsubsection overlap_recovery Automatic Repair of Incomplete Overlap Meshes
+
+Conservative maps are built from the overlap mesh of the source and the target. The usual intersection can lose parts of it between coarse meshes. Examples are the cube corners of two cubed spheres with 4 and 6 cells on a side, and the middle of the source cells from 3 to 90 cells on a side. The map is then wrong in those places.
+
+MOAB compares the area of the overlap mesh with the area of the source or target mesh. If a part is missing, it repeats the intersection with a more careful search, and prints a message that starts with `[OVERLAP REPAIRED]`. This is on by default, for scalar maps and for mimetic edge maps.
+
+| Interface | How to turn it off |
+|---|---|
+| C++ | `TempestRemapper::SetOverlapRecovery( false )` |
+| iMOAB, C and Fortran | `iMOAB_SetOverlapRecovery( pid_intersection, &zero )`, with `zero` equal to 0 |
+| Command line | `mbtempest --no-overlap-recovery` |
+
+- **Complete overlap meshes** are not touched. Their maps are the same in every bit with the repair on or off.
+- **Turned off**, the overlap mesh is never touched. A message that starts with `[WARNING]` tells if area is missing.
+- **What can't be checked**: the source or the target has to cover the whole sphere. If neither does, as from a regional mesh to an ocean mesh, missing area is not noticed. Less than 1e-8 on the unit sphere is ignored.
+- **Cost**: the check adds up the cell areas of three meshes, with three reductions. A repair takes about as long as the first intersection.
+- **Not included**: `mbtempest` with the mesh type that only computes an overlap mesh in memory, and programs that call `Intx2Mesh` directly. These can use `Intx2Mesh::set_complete_overlap( true )`.
+
 \subsection coupling 12.3. Multi-Physics Coupling
 
 MOAB provides tools for coupling multiple physics applications:

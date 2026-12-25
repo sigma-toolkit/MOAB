@@ -150,6 +150,19 @@ class Intx2Mesh
         search_margin = margin;
     }
 
+    /** Also find the overlap of coarse meshes on the sphere that is lost by default. Off by default,
+     * because maps have to stay the same in every bit for existing users. The remapper switches it on
+     * where area is missing, see TempestRemapper::SetOverlapRecovery.
+     *
+     * Two kinds of overlap are lost without it, silently. A corner on a side of the other cell can be
+     * outside of it by round-off only, as at the cube corners of two coarse cubed spheres. And the
+     * search of `intersect_meshes_kdtree` misses the middle of source cells that are much larger
+     * than the target cells, because cells bulge out of the boxes around their corners. */
+    void set_complete_overlap( bool complete )
+    {
+        complete_overlap = complete;
+    }
+
     ErrorCode create_departure_mesh_2nd_alg( EntityHandle& euler_set, EntityHandle& covering_lagr_set );
 
     // in this method, used in parallel, each departure elements are already created, and at their
@@ -277,6 +290,9 @@ class Intx2Mesh
     double coverage_box_error;
     // Extra distance to search around the target corners, see set_search_margin.
     double search_margin;
+    // See set_complete_overlap.
+    bool complete_overlap = false;
+
     // Coverage margin actually in force. Falls back to box_error when the coverage boxes were
     // never built (serial paths, in-plane intersection), so behaviour there is unchanged.
     double coverage_box_tol() const

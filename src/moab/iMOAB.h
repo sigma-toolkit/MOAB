@@ -1198,6 +1198,31 @@ ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* 
 ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic );
 
 /**
+ * @brief Turn the automatic repair of incomplete overlap meshes on or off (on by default).
+ *
+ * The usual intersection can lose overlap between coarse meshes, such as cubed spheres with 4 and 6
+ * cells on a side, or 3 and 90. The map is then wrong in those places. So the area of the overlap mesh
+ * is checked. If a part is missing, the intersection is repeated with a more careful search, and the
+ * root prints a message that says so.
+ *
+ * An overlap mesh that is complete is not touched, so its maps are the same in every bit with the
+ * repair on or off. Maps of a pair that loses area change when it is on. If it is off, the overlap
+ * mesh is never touched, and the root prints a warning if area is missing.
+ *
+ * The check needs one mesh that covers the sphere, the source or the target. Otherwise, as for a
+ * regional mesh to an ocean mesh, missing area can't be seen and nothing is done. Its cost is the sum
+ * of the cell areas of three meshes, and three reductions. A repair takes about as long as the first
+ * intersection.
+ *
+ * Call before iMOAB_ComputeMeshIntersectionOnSphere(), with the same value on all tasks.
+ *
+ * @param[in] pid (iMOAB_AppID) The unique pointer to the intersection application ID.
+ * @param[in] enabled (int*) Nonzero to repair incomplete overlap meshes, zero to only warn.
+ * @return ErrCode The error code indicating success or failure.
+ */
+ErrCode iMOAB_SetOverlapRecovery( iMOAB_AppID pid, int* enabled );
+
+/**
  * @brief Compute the source coverage mesh that completely encompasses the target surface mesh on a sphere.
  *
  * \note  This step involves communication and mesh movement such that target mesh elements are within the

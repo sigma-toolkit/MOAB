@@ -158,8 +158,8 @@ class TempestOnlineMap : public OfflineMap
     ///
     ///     The overlap mesh comes from a search for all overlapping pairs (the kd tree), because the
     ///     advancing front misses pieces of an ocean mesh that land divides within one target cell.
-    ///     If the target covers the sphere, a warning tells when the overlap mesh does not hold
-    ///     all of the source area. With any other target this can't be checked.
+    ///     If part of the overlap is missing, it is repaired or a warning tells, see
+    ///     TempestRemapper::SetOverlapRecovery().
     ///
     ///     coastline treats the source domain's boundary as a no-flux wall (a coastline): the
     ///     source rim edges are dropped from the map, since their DOFs are zero by assumption,

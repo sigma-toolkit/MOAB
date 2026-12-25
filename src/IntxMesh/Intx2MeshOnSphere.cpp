@@ -18,7 +18,9 @@
 #endif
 #include "MBTagConventions.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <limits>
 
 // #define ENABLE_DEBUG
 // #define CHECK_CONVEXITY
@@ -69,6 +71,46 @@ double Intx2MeshOnSphere::setup_tgt_cell( EntityHandle tgt, int& nsTgt )
 
     // take target coords in order and compute area in plane
     return cellArea;
+}
+
+// A cell in the gnomonic plane: the coordinates and the number of its corners
+struct PlanarCell
+{
+    const double* coords;
+    int size;
+};
+
+// Adds the corners of X that lie on a side of Y but are outside of Y by round-off, at most by the
+// distance `limit`. The other tests can lose such a corner, and a part of the overlap with it. A
+// corner that is within `merge` of one of the points found so far is not needed, so that overlap that
+// is complete already does not change.
+static void add_corners_on_sides( const PlanarCell& X,
+                                  const PlanarCell& Y,
+                                  double limit,
+                                  double merge,
+                                  double* P,
+                                  int& nP,
+                                  int* mark )
+{
+    for( int i = 0; i < X.size; i++ )
+    {
+        const double* A = X.coords + 2 * i;
+        bool keep       = true;
+        for( int j = 0; j < Y.size && keep; j++ )
+        {
+            const double *B = Y.coords + 2 * j, *C = Y.coords + 2 * ( ( j + 1 ) % Y.size );
+            const double area2 = ( B[0] - A[0] ) * ( C[1] - A[1] ) - ( C[0] - A[0] ) * ( B[1] - A[1] );
+            keep               = area2 >= -limit * std::hypot( C[0] - B[0], C[1] - B[1] );
+        }
+        for( int k = 0; k < nP && keep; k++ )
+            keep = std::hypot( P[2 * k] - A[0], P[2 * k + 1] - A[1] ) > merge;
+        if( !keep ) continue;
+        P[2 * nP]     = A[0];
+        P[2 * nP + 1] = A[1];
+        nP++;
+        // the sides that meet at this corner are intersected
+        mark[i] = mark[( i + X.size - 1 ) % X.size] = 1;
+    }
 }
 
 /* the elements are convex for sure, then do a gnomonic projection of both,
@@ -209,6 +251,21 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
         }
     }
     nP += extraPoints;
+
+    if( complete_overlap )
+    {
+        // a source cell that reaches far from the center of this plane has no usable projection
+        double reach = 0.;
+        for( int j = 0; j < 2 * nsBlue; j++ )
+            reach = std::max( reach, std::fabs( srcCoords2D[j] ) );
+        const double roundoff = 16. * std::numeric_limits< double >::epsilon() * Rdest;
+        if( reach < 10. * Rdest )
+        {
+            const PlanarCell source = { srcCoords2D, nsBlue }, target = { tgtCoords2D, nsTgt };
+            add_corners_on_sides( source, target, roundoff, epsilon_1, P, nP, markb );
+            add_corners_on_sides( target, source, roundoff, epsilon_1, P, nP, markr );
+        }
+    }
 
     // now sort and orient the points in P, such that they are forming a convex polygon
     // this will be the foundation of our new mesh

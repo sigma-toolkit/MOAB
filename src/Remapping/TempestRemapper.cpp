@@ -1927,6 +1927,124 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
 #undef MOAB_DBG
 //#define MOAB_DBG
 
+// Area on the unit sphere of the cells that take part in the intersection: not masked, and owned here.
+static ErrorCode sum_cell_areas( Interface* mb,
+#ifdef MOAB_HAVE_MPI
+                                 ParallelComm* pcomm,
+#endif
+                                 EntityHandle set,
+                                 double& area )
+{
+    Range cells;
+    MB_CHK_ERR( mb->get_entities_by_dimension( set, 2, cells ) );
+#ifdef MOAB_HAVE_MPI
+    if( pcomm && pcomm->size() > 1 && !cells.empty() )
+        MB_CHK_ERR( pcomm->filter_pstatus( cells, PSTATUS_NOT_OWNED, PSTATUS_NOT ) );
+#endif
+    Tag maskTag       = 0;
+    const bool masked = MB_SUCCESS == mb->tag_get_handle( "GRID_IMASK", maskTag );
+    IntxAreaUtils areaAdaptor( IntxAreaUtils::VanOosteromStrackee );
+    std::vector< double > coords;
+    for( Range::iterator it = cells.begin(); it != cells.end(); ++it )
+    {
+        int mask = 1;
+        if( masked && MB_SUCCESS == mb->tag_get_data( maskTag, &( *it ), 1, &mask ) && 0 == mask ) continue;
+        const EntityHandle* conn = nullptr;
+        int num_nodes            = 0;
+        MB_CHK_ERR( mb->get_connectivity( *it, conn, num_nodes ) );
+        coords.resize( 3 * num_nodes );
+        MB_CHK_ERR( mb->get_coords( conn, num_nodes, coords.data() ) );
+        area += std::fabs( areaAdaptor.area_spherical_polygon( coords.data(), num_nodes, 1.0 ) );
+    }
+    return MB_SUCCESS;
+}
+
+// Most users need the maps of complete overlap meshes to stay the same in every bit. So look at the usual
+// result first, and only intersect again if a part is missing. This is known if one of the meshes covers
+// the sphere: the overlap mesh then has the area of the other one.
+//
+// All ranks compare the same sums, so all of them repeat the intersection or none does.
+ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandle overlap_set, bool kdtree_search )
+{
+    const double sphere = 4. * M_PI, slack = 1.e-8;  // far above round-off, far below a lost cell
+
+    auto global_area = [&]( EntityHandle set, double& area ) -> ErrorCode {
+        area = 0.;
+#ifdef MOAB_HAVE_MPI
+        MB_CHK_ERR( sum_cell_areas( m_interface, m_pcomm, set, area ) );
+        const double local = area;
+        if( is_parallel ) MPI_Allreduce( &local, &area, 1, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
+#else
+        MB_CHK_ERR( sum_cell_areas( m_interface, set, area ) );
+#endif
+        return MB_SUCCESS;
+    };
+
+    // not inside of the checks, which would repeat a collective call after an error
+    double source = 0., target = 0., overlap = 0., found = 0.;
+    ErrorCode rval = global_area( m_source_set, source );MB_CHK_ERR( rval );
+    rval           = global_area( m_target_set, target );MB_CHK_ERR( rval );
+    rval           = global_area( overlap_set, overlap );MB_CHK_ERR( rval );
+    if( std::fabs( source - sphere ) > slack && std::fabs( target - sphere ) > slack ) return MB_SUCCESS;
+    const double missing = std::min( source, target ) - overlap;
+    if( missing <= slack ) return MB_SUCCESS;
+
+    if( !m_overlap_recovery )
+    {
+        if( 0 == this->rank )
+            std::cout << "[WARNING] The overlap mesh misses an area of " << missing
+                      << " on the unit sphere, so the map is wrong in places. The automatic repair is turned off.\n";
+        return MB_SUCCESS;
+    }
+
+    // Removes the overlap mesh and the points that only it has, then intersects again.
+    auto intersect_again = [&]( bool complete ) -> ErrorCode {
+        Range cells, points, used;
+        MB_CHK_ERR( m_interface->get_entities_by_dimension( overlap_set, 2, cells ) );
+        MB_CHK_ERR( m_interface->get_entities_by_dimension( overlap_set, 0, points ) );
+        MB_CHK_ERR( m_interface->get_connectivity( cells, used ) );
+        points.merge( used );
+        const EntityHandle sets[3] = { m_source_set, m_covering_source_set, m_target_set };
+        for( int i = 0; i < 3; i++ )
+        {
+            Range faces, corners;
+            MB_CHK_ERR( m_interface->get_entities_by_dimension( sets[i], 2, faces ) );
+            MB_CHK_ERR( m_interface->get_connectivity( faces, corners ) );
+            points = subtract( points, corners );
+        }
+        MB_CHK_ERR( m_interface->clear_meshset( &overlap_set, 1 ) );
+        MB_CHK_ERR( m_interface->delete_entities( cells ) );
+        MB_CHK_ERR( m_interface->delete_entities( points ) );
+
+        // the kd-tree search looks at all pairs, so use it for the repair in any case
+        worker.set_complete_overlap( complete );
+        return kdtree_search || complete
+                   ? worker.intersect_meshes_kdtree( m_covering_source_set, m_target_set, overlap_set )
+                   : worker.intersect_meshes( m_covering_source_set, m_target_set, overlap_set );
+    };
+
+    rval = intersect_again( true );MB_CHK_ERR( rval );
+    rval = global_area( overlap_set, found );MB_CHK_ERR( rval );
+    const bool better = std::fabs( overlap + missing - found ) < missing - slack;
+    // no better: go back to the usual result
+    if( !better ) rval = intersect_again( false );
+    MB_CHK_ERR( rval );
+
+    if( 0 == this->rank )
+    {
+        if( better )
+            std::cout << "[OVERLAP REPAIRED] The overlap mesh missed an area of " << missing
+                      << " on the unit sphere. The intersection was repeated and found " << found - overlap
+                      << " of it. This changes the map. To turn the repair off, use mbtempest --no-overlap-recovery, "
+                         "iMOAB_SetOverlapRecovery or TempestRemapper::SetOverlapRecovery.\n";
+        else
+            std::cout << "[WARNING] The overlap mesh misses an area of " << missing
+                      << " on the unit sphere, so the map is wrong in places. Repeating the intersection did not "
+                         "find it, so the overlap mesh is unchanged.\n";
+    }
+    return MB_SUCCESS;
+}
+
 ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_tempest )
 {
     const bool outputEnabled = ( this->rank == 0 );
@@ -1979,6 +2097,9 @@ ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_temp
             MB_CHK_SET_ERR( mbintx->intersect_meshes( m_covering_source_set, m_target_set, m_overlap_set ),
                             "Can't compute the intersection of meshes on the sphere" );
         }
+        // not inside of the check, which would call it a second time after an error
+        const ErrorCode recovered = RecoverMissingOverlap( *mbintx, m_overlap_set, kdtree_search );
+        MB_CHK_SET_ERR( recovered, "Can't complete the overlap mesh" );
 
 #ifdef MOAB_HAVE_MPI
         if( is_parallel )
