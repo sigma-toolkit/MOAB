@@ -19,6 +19,9 @@
  *   2. The repaired mesh integrates to the exact surface area of the sphere.
  *   3. The negative-area diagnostic still fires for a genuinely inverted element,
  *      and stays silent for a correctly wound one.
+ *
+ * The last test checks that the intersection of two cubed spheres keeps all of the
+ * area, also at the cube corners, where the cells of both meshes share a cube edge.
  */
 
 #include <iostream>
@@ -28,6 +31,7 @@
 
 #include "moab/Core.hpp"
 #include "moab/IntxMesh/IntxUtils.hpp"
+#include "moab/IntxMesh/Intx2MeshOnSphere.hpp"
 #include "TestUtil.hpp"
 
 using namespace moab;
@@ -330,6 +334,90 @@ void test_cleanup_order_converges_on_rll_mesh()
     }
 }
 
+// Adds quads to a new set, four corners each.
+static EntityHandle add_quads( Interface* mb, const std::vector< CartVect >& corners )
+{
+    EntityHandle set;
+    CHECK_ERR( mb->create_meshset( MESHSET_SET, set ) );
+    for( size_t c = 0; c < corners.size(); c += 4 )
+    {
+        EntityHandle conn[4], quad;
+        for( int k = 0; k < 4; ++k )
+            CHECK_ERR( mb->create_vertex( corners[c + k].array(), conn[k] ) );
+        CHECK_ERR( mb->create_element( MBQUAD, conn, 4, quad ) );
+        const int id = static_cast< int >( c / 4 ) + 1;
+        CHECK_ERR( mb->tag_set_data( mb->globalId_tag(), &quad, 1, &id ) );
+        CHECK_ERR( mb->add_entities( set, &quad, 1 ) );
+    }
+    return set;
+}
+
+// An equiangular cubed sphere with n by n cells on each face.
+static std::vector< CartVect > cubed_sphere( int n )
+{
+    std::vector< CartVect > corners;
+    for( int face = 0; face < 6; ++face )
+        for( int i = 0; i < n; ++i )
+            for( int j = 0; j < n; ++j )
+                for( int k = 0; k < 4; ++k )
+                {
+                    const int axis    = face / 2;
+                    const double sign = face % 2 ? -1.0 : 1.0;
+                    const double a    = tan( M_PI / 4 * ( 2.0 * ( i + ( k == 1 || k == 2 ) ) / n - 1.0 ) );
+                    const double b    = tan( M_PI / 4 * ( 2.0 * ( j + ( k >= 2 ) ) / n - 1.0 ) );
+                    CartVect p;
+                    p[axis]             = sign;
+                    p[( axis + 1 ) % 3] = sign * a;  // keeps the cell counter-clockwise from outside
+                    p[( axis + 2 ) % 3] = b;
+                    p.normalize();
+                    corners.push_back( p );
+                }
+    return corners;
+}
+
+static double overlap_area( const std::vector< CartVect >& source, const std::vector< CartVect >& target )
+{
+    Core core;
+    Interface* mb                = &core;
+    const EntityHandle sourceSet = add_quads( mb, source ), targetSet = add_quads( mb, target );
+    EntityHandle overlapSet;
+    CHECK_ERR( mb->create_meshset( MESHSET_SET, overlapSet ) );
+    Intx2MeshOnSphere worker( mb );
+    worker.set_error_tolerance( 1.0e-12 );
+    worker.set_box_error( 1.0e-4 );
+    worker.set_radius_source_mesh( 1.0 );
+    worker.set_radius_destination_mesh( 1.0 );
+    CHECK_ERR( worker.FindMaxEdges( sourceSet, targetSet ) );
+    CHECK_ERR( worker.intersect_meshes_kdtree( sourceSet, targetSet, overlapSet ) );
+    return IntxAreaUtils().area_on_sphere( mb, overlapSet, 1.0 );
+}
+
+// A source corner that lies on a target side, but is outside of it by the last digit. The limit in
+// the point in cell test was below round-off, so the corner was lost, and half of the overlap.
+void test_intersection_keeps_corners_on_a_side()
+{
+    // The cells at a cube corner of TempestRemap's cubed spheres with 4 and with 6 cells on a side.
+    const double cells[2][12] = {
+        { 0.86285620946101693, 0.35740674433659314, 0.35740674433659309, 0.67859834454584711, 0.67859834454584711,
+          0.28108463771482012, 0.57735026918962584, 0.57735026918962584, 0.57735026918962584, 0.67859834454584711,
+          0.28108463771482012, 0.67859834454584711 },
+        { 0.84361002296195076, 0.48705847384814871, 0.22604462437945547, 0.69474659060686583, 0.69474659060686583,
+          0.18615678789738541, 0.6546536707079772, 0.6546536707079772, 0.3779644730092272, 0.7745966692414834,
+          0.44721359549995793, 0.44721359549995793 } };
+    std::vector< CartVect > corners[2];
+    for( int m = 0; m < 2; ++m )
+        for( int k = 0; k < 4; ++k )
+            corners[m].push_back( CartVect( &cells[m][3 * k] ) );
+    CHECK_REAL_EQUAL( 0.027201602906211667, overlap_area( corners[0], corners[1] ), 1.0e-13 );
+    CHECK_REAL_EQUAL( 0.027201602906211667, overlap_area( corners[1], corners[0] ), 1.0e-13 );
+
+    // No pair of whole meshes may lose any area.
+    const int sides[6] = { 3, 4, 6, 8, 10, 15 };
+    for( int s = 0; s < 6; ++s )
+        for( int t = 0; t < 6; ++t )
+            CHECK_REAL_EQUAL( 4.0 * M_PI, overlap_area( cubed_sphere( sides[s] ), cubed_sphere( sides[t] ) ), 1.0e-10 );
+}
+
 int main( int /*argc*/, char** /*argv*/ )
 {
     int failures = 0;
@@ -338,6 +426,7 @@ int main( int /*argc*/, char** /*argv*/ )
     failures += RUN_TEST( test_negative_area_reported_only_for_inverted_elements );
     failures += RUN_TEST( test_orientation_probe_handles_degenerate_cells );
     failures += RUN_TEST( test_cleanup_order_converges_on_rll_mesh );
+    failures += RUN_TEST( test_intersection_keeps_corners_on_a_side );
 
     if( failures ) std::cout << failures << " tests failed\n";
 

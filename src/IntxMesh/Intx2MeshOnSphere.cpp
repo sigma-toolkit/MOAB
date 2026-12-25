@@ -18,7 +18,9 @@
 #endif
 #include "MBTagConventions.hpp"
 
+#include <algorithm>
 #include <cassert>
+#include <limits>
 
 // #define ENABLE_DEBUG
 // #define CHECK_CONVEXITY
@@ -167,9 +169,18 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
 
     MB_CHK_ERR( IntxUtils::EdgeIntersections2( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, markb, markr, P, nP ) );
 
+    // Rounding of the projected coordinates can put a corner that lies on a side of the other cell
+    // just outside of it. epsilon_area can be smaller than that. The corner would then be lost, and
+    // with it a part of the overlap, as at the cube corners of two coarse cubed spheres. A source
+    // cell that reaches far from this plane's center has no usable projection, so leave it as it is.
+    double reach = 0.;
+    for( int j = 0; j < 2 * nsBlue; j++ )
+        reach = std::max( reach, fabs( srcCoords2D[j] ) );
+    const double epsilon_side = reach < 10. * Rdest ? 16. * std::numeric_limits< double >::epsilon() * Rdest : 0.;
+
     int side[MAXEDGES] = { 0 };  // this refers to what side? source or tgt?
-    int extraPoints =
-        IntxUtils::borderPointsOfXinY2( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, &( P[2 * nP] ), side, epsilon_area );
+    int extraPoints    = IntxUtils::borderPointsOfXinY2( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, &( P[2 * nP] ), side,
+                                                         epsilon_area, epsilon_side );
     if( extraPoints >= 1 )
     {
         for( int k = 0; k < nsBlue; k++ )
@@ -191,8 +202,8 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
     }
     nP += extraPoints;
 
-    extraPoints =
-        IntxUtils::borderPointsOfXinY2( tgtCoords2D, nsTgt, srcCoords2D, nsBlue, &( P[2 * nP] ), side, epsilon_area );
+    extraPoints = IntxUtils::borderPointsOfXinY2( tgtCoords2D, nsTgt, srcCoords2D, nsBlue, &( P[2 * nP] ), side,
+                                                  epsilon_area, epsilon_side );
     if( extraPoints >= 1 )
     {
         for( int k = 0; k < nsTgt; k++ )
