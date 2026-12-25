@@ -122,8 +122,8 @@ struct TempestMapAppData
     int num_tgt_ghost_layers;  // number of ghost layers
     // Covering-set membership test: a single 3D bounding box per rank (a poor fit around a curved
     // patch, so it over-selects), or also gnomonic 2D boxes, one per cube panel, which leave out
-    // cells that cannot overlap. The maps are the same. Mirrors mbtempest's --gnomonic.
-    // Ghost layers force the 3D path regardless.
+    // cells that cannot overlap. The maps are the same. Mirrors mbtempest's --gnomonic, which
+    // defaults the other way. Ghost layers force the 3D path regardless.
     bool use_gnomonic_coverage;
 };
 #endif
@@ -479,7 +479,7 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
     app_data.tempestData.remapper             = nullptr;  // Only allocate as needed
     app_data.tempestData.num_src_ghost_layers = 0;
     app_data.tempestData.num_tgt_ghost_layers = 0;
-    app_data.tempestData.use_gnomonic_coverage = false;  // see iMOAB_SetCoverageMethod
+    app_data.tempestData.use_gnomonic_coverage = true;  // historical iMOAB default
 #endif
 
     // set some default values
@@ -6266,8 +6266,7 @@ ErrCode iMOAB_ComputePointDoFIntersection( iMOAB_AppID pid_src, iMOAB_AppID pid_
     MB_CHK_ERR( tdata.remapper->ConvertMeshToTempest( moab::Remapper::TargetMesh ) );
 
     // First, compute the covering source set.
-    // Point clouds need the gnomonic boxes, the 3D ones are for cells only.
-    MB_CHK_ERR( tdata.remapper->ConstructCoveringSet( epsrel, 1.0, 1.0, boxeps, false, true ) );
+    MB_CHK_ERR( tdata.remapper->ConstructCoveringSet( epsrel, 1.0, 1.0, boxeps, false ) );
 
 #ifdef MOAB_HAVE_MPI
     /* VSM: This context should be set on the data_src but it would overwrite the source
