@@ -985,12 +985,23 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             }
         }
 
-        // The reconstruction in a source cell reads the cells around it, where the inverse distance, Delaunay
-        // and bilinear kernels check their stencils by themselves.
-        const bool reconstructs = m_eInputType == DiscretizationType_FV && mapOptions.nPin > 1 &&
-                                  !( mapOptions.fMonotone && m_eOutputType == DiscretizationType_FV ) &&
-                                  ( strMapAlgorithm.empty() || strMapAlgorithm == "volumetric" );
-        if( reconstructs ) MB_CHK_ERR( this->CheckCoverageHasNeighbors( "a finite volume source of order 2 or more" ) );
+        // Source ghost layers that the stencils of each method reach into, checked before any work so that every
+        // rank stops, and at any number of ranks. A reconstruction of order p in a cell takes rings of neighbors
+        // until it has p * p cells: p - 1 rings or less, triangles need the most. A bilinear map takes the cells around the
+        // corners of the source cell. The inverse distance also takes the neighbors of these.
+        if( m_eInputType == DiscretizationType_FV && m_eOutputType != DiscretizationType_PCLOUD )
+        {
+            const bool reconstructs = strMapAlgorithm.empty() || strMapAlgorithm == "volumetric";
+            const bool constant     = mapOptions.fMonotone && m_eOutputType == DiscretizationType_FV;
+            if( reconstructs && !constant && mapOptions.nPin > 1 )
+                MB_CHK_ERR( this->CheckCoverageGhostLayers(
+                    "a finite volume source of order " + std::to_string( mapOptions.nPin ), mapOptions.nPin - 1 ) );
+            else if( strMapAlgorithm == "invdist" )
+                MB_CHK_ERR( this->CheckCoverageGhostLayers( "an inverse distance map", 2 ) );
+            else if( strMapAlgorithm == "fvbilin" || strMapAlgorithm == "fvintbilin" ||
+                     strMapAlgorithm == "fvintbilingb" || strMapAlgorithm == "delaunay" )
+                MB_CHK_ERR( this->CheckCoverageGhostLayers( "a bilinear or Delaunay map", 1 ) );
+        }
 
         m_nDofsPEl_Src =
             ( m_eInputType == DiscretizationType_FV || m_eInputType == DiscretizationType_PCLOUD ? 1
@@ -1408,6 +1419,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             else
             {
                 if( is_root ) dbgprint.printf( 0, "Calculating conservative FV-FV map\n" );
+                if( !mapOptions.fMonotone && mapOptions.nPin > 1 )
+                    MB_CHK_ERR( this->CheckReconstructionStencils( mapOptions.nPin * mapOptions.nPin ) );
                 if( m_meshInputCov->faces.size() )
                 {
 #ifdef USE_NATIVE_TEMPESTREMAP_ROUTINES
@@ -1469,6 +1482,9 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             if( eOutputType == DiscretizationType_CGLL && m_gllAssembly == GllRowAssembly::Exchange )
                 MB_CHK_ERR( this->AssembleNodalAreas( Remapper::TargetMesh, dataGLLNodesDest, dataGLLJacobian,
                                                       row_gdofmap, this->GetTargetAreas() ) );
+
+            if( mapOptions.nPin > 1 )
+                MB_CHK_ERR( this->CheckReconstructionStencils( mapOptions.nPin * mapOptions.nPin ) );
 
             // Generate remap weights
             if( strMapAlgorithm == "volumetric" )
@@ -2399,13 +2415,71 @@ moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEn
     return moab::MB_SUCCESS;
 }
 
-moab::ErrorCode moab::TempestOnlineMap::CheckCoverageHasNeighbors( const char* what ) const
+moab::ErrorCode moab::TempestOnlineMap::CheckCoverageGhostLayers( const std::string& what, int needed ) const
 {
-    if( !m_remapper->CoverageHasNeighbors() )
-        MB_SET_ERR( MB_FAILURE, "The gnomonic coverage mesh has no neighbors of the overlapping source cells, and "
-                                    << what
-                                    << " needs them. Ask for source ghost layers (iMOAB_SetMapGhostLayers, or --ghost "
-                                       "in mbtempest), or for the 3D coverage boxes (iMOAB_SetCoverageMethod)." );
+    const int layers = m_remapper->GetCoverageGhostLayers();
+    if( layers < needed )
+        MB_SET_ERR( MB_FAILURE, "In parallel, " << what << " needs " << needed
+                                                << " or more source ghost layers, and the coverage mesh was made with "
+                                                << layers
+                                                << ". Ask for them with iMOAB_SetMapGhostLayers, or --ghost in mbtempest." );
+    return moab::MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::CheckReconstructionStencils( int nRequired )
+{
+    // Near a coast it takes more rings to find the cells, so also the ghost layers asked for can be too few.
+    // Follow GetAdjacentFaceVectorByEdge() in each source cell whose weights are used here.
+    const Mesh& mesh = *m_meshInputCov;
+    std::vector< char > cut, used( mesh.faces.size(), 0 );
+    MB_CHK_ERR( m_remapper->FindCoverageCuts( cut ) );
+    for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
+        if( m_meshOverlap->vecTargetFaceIx[i] >= 0 ) used[m_meshOverlap->vecSourceFaceIx[i]] = 1;
+
+    enum { COMPLETE = 0, TOO_SMALL = 1, CUT = 2 };
+    int status = COMPLETE;
+    std::vector< int > seenBy( mesh.faces.size(), -1 ), cells;
+    for( size_t i = 0; i < used.size() && status != CUT; i++ )
+    {
+        if( !used[i] ) continue;
+        cells.assign( 1, (int)i );
+        seenBy[i]    = (int)i;
+        size_t first = 0;
+        while( (int)cells.size() < nRequired && status != CUT )
+        {
+            const size_t last = cells.size();
+            for( size_t c = first; c < last; c++ )
+            {
+                if( cut[cells[c]] ) status = CUT;
+                const Face& face = mesh.faces[cells[c]];
+                for( size_t e = 0; e < face.edges.size(); e++ )
+                {
+                    const FacePair& pair = mesh.edgemap.find( face.edges[e] )->second;
+                    const int next       = ( pair[0] == cells[c] ? pair[1] : pair[0] );
+                    if( next == InvalidFace || seenBy[next] == (int)i ) continue;
+                    seenBy[next] = (int)i;
+                    cells.push_back( next );
+                }
+            }
+            if( cells.size() == last )  // no more cells to find
+            {
+                status = std::max( status, (int)TOO_SMALL );
+                break;
+            }
+            first = last;
+        }
+    }
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm ) MPI_Allreduce( MPI_IN_PLACE, &status, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+#endif
+    if( status == CUT )
+        MB_SET_ERR( MB_FAILURE, "The coverage mesh ends inside a reconstruction stencil that needs "
+                                    << nRequired << " source cells. More than " << m_remapper->GetCoverageGhostLayers()
+                                    << " source ghost layers are needed here (iMOAB_SetMapGhostLayers, or --ghost in "
+                                       "mbtempest). -2 gives every rank the whole source mesh." );
+    if( status == TOO_SMALL )
+        MB_SET_ERR( MB_FAILURE, "The source mesh has a separate part, such as a lake, with fewer than the "
+                                    << nRequired << " cells that a reconstruction of this order needs." );
     return moab::MB_SUCCESS;
 }
 
@@ -2415,8 +2489,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       CAASType caasType,
                                                       double default_projection )
 {
-    if( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT )
-        MB_CHK_ERR( CheckCoverageHasNeighbors( "a limiter with bounds from the adjacent cells" ) );
+    const bool adjacentBounds = ( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT );
+    if( adjacentBounds )
+        MB_CHK_ERR( CheckCoverageGhostLayers( "a limiter with bounds from the adjacent cells", 1 ) );
 
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
@@ -2510,6 +2585,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
             dMassDiffPostGlobal = mDefect.second;
 #endif
             if( caasIteration == 1 ) initialMismatch = mDefect.first;
+            // Iteration k takes the bounds from k rings of source cells
+            if( is_root && adjacentBounds && caasIteration == m_remapper->GetCoverageGhostLayers() + 1 )
+                std::cout << "[TempestOnlineMap] WARNING: iteration " << caasIteration
+                          << " of the limiter reads more rings of source cells than the "
+                          << m_remapper->GetCoverageGhostLayers()
+                          << " ghost layers of the coverage mesh, so the field can depend on the partition.\n";
             if( m_remapper->verbose && is_root )
             {
                 printf( "Field {%s} -> CAAS iteration: %d, mass defect: %3.4e, post-CAAS: %3.4e\n",

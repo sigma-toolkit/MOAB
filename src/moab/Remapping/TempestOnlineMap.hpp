@@ -568,9 +568,17 @@ class TempestOnlineMap : public OfflineMap
     inline int GetIndexOfColGlobalDoF( int globalColDoF ) const;
 
     ///	<summary>
-    ///		Return an error if the coverage mesh lacks the neighbors that \p what needs.
+    ///		Return an error on more than one rank if the coverage mesh was made with fewer source ghost layers
+    /// than \p what needs. The answer is the same on every rank.
     ///	</summary>
-    moab::ErrorCode CheckCoverageHasNeighbors( const char* what ) const;
+    moab::ErrorCode CheckCoverageGhostLayers( const std::string& what, int needed ) const;
+
+    ///	<summary>
+    ///		Return an error if the search for the \p nRequired cells around a source cell, which a reconstruction of
+    /// higher order fits, meets the end of the coverage mesh where the source mesh goes on, or cannot find enough
+    /// cells. Collective, and the answer is the same on every rank.
+    ///	</summary>
+    moab::ErrorCode CheckReconstructionStencils( int nRequired );
 
     ///	<summary>
     ///		Apply the weight matrix onto the source vector (tag) provided as input, and return the

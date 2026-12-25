@@ -11,6 +11,7 @@
 #include "MBTagConventions.hpp"
 #include "moab_mpi.h"
 #include "TestUtil.hpp"
+#include "covering_test_meshes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -22,115 +23,7 @@
 
 using namespace moab;
 
-static int rank = 0, ranks = 1;
-
-struct Mesh
-{
-    std::vector< CartVect > vertices;
-    std::vector< std::vector< int > > cells;
-};
-
-// n x n cells on each panel of a cube, turned by `angle` around an axis that is not special in any way.
-static Mesh cubed_sphere( int n, double angle )
-{
-    CartVect axis( 0.36, 0.48, 0.8 );
-    std::map< std::vector< long >, int > known;  // corners by position on the cube
-    Mesh mesh;
-    for( int panel = 0; panel < 6; panel++ )
-        for( int i = 0; i < n * n; i++ )
-        {
-            std::vector< int > cell;
-            for( int corner = 0; corner < 4; corner++ )
-            {
-                const int a = i % n + ( corner == 1 || corner == 2 ), b = i / n + ( corner > 1 );
-                const int d = panel / 2, side = panel % 2 ? n : -n;
-                std::vector< long > on( 3 );
-                on[d]               = side;
-                on[( d + 1 ) % 3]   = side > 0 ? 2 * a - n : n - 2 * a;
-                on[( d + 2 ) % 3]   = 2 * b - n;
-                const int next      = (int)mesh.vertices.size();
-                const auto inserted = known.insert( std::make_pair( on, next ) );
-                if( inserted.second )
-                {
-                    CartVect x;
-                    for( int k = 0; k < 3; k++ )
-                        x[k] = std::tan( M_PI / 4 * on[k] / n );
-                    x.normalize();
-                    x = x * std::cos( angle ) + ( axis * x ) * std::sin( angle ) +
-                        axis * ( ( axis % x ) * ( 1. - std::cos( angle ) ) );
-                    mesh.vertices.push_back( x );
-                }
-                cell.push_back( inserted.first->second );
-            }
-            mesh.cells.push_back( cell );
-        }
-    return mesh;
-}
-
-static CartVect center( const Mesh& mesh, size_t cell )
-{
-    CartVect x( 0. );
-    for( int j : mesh.cells[cell] )
-        x += mesh.vertices[j];
-    x.normalize();
-    return x;
-}
-
-// takes out the cells around `x`
-static void make_hole( Mesh& mesh, const CartVect& x, double radius )
-{
-    std::vector< std::vector< int > > kept;
-    for( size_t i = 0; i < mesh.cells.size(); i++ )
-        if( ( center( mesh, i ) - x ).length() > radius ) kept.push_back( mesh.cells[i] );
-    mesh.cells.swap( kept );
-}
-
-enum Partition
-{
-    BLOCKS,     // of cell numbers
-    SCATTERED,  // neighbors on different ranks
-    EMPTY,      // slices, and nothing on the last rank
-    PARTITIONS
-};
-
-static int owner( const Mesh& mesh, size_t cell, Partition partition )
-{
-    if( BLOCKS == partition ) return (int)( cell * ranks / mesh.cells.size() );
-    if( SCATTERED == partition ) return (int)( ( cell * 7919 ) % ranks );
-    const CartVect x = center( mesh, cell );
-    const double t   = std::atan2( x[1] + 0.3 * x[2], x[0] ) / ( 2 * M_PI ) + 0.5;
-    return std::min( std::max( ranks - 2, 0 ), (int)( t * std::max( ranks - 1, 1 ) ) );
-}
-
-static ErrorCode create( Core& mb, ParallelComm& pc, const Mesh& mesh, Partition partition, EntityHandle& set )
-{
-    std::map< int, EntityHandle > handles;
-    Range cells;
-    Tag gid = mb.globalId_tag();
-    for( size_t i = 0; i < mesh.cells.size(); i++ )
-    {
-        if( owner( mesh, i, partition ) != rank ) continue;
-        std::vector< EntityHandle > conn;
-        for( int j : mesh.cells[i] )
-        {
-            if( !handles.count( j ) )
-            {
-                MB_CHK_ERR( mb.create_vertex( mesh.vertices[j].array(), handles[j] ) );
-                const int id = j + 1;
-                MB_CHK_ERR( mb.tag_set_data( gid, &handles[j], 1, &id ) );
-            }
-            conn.push_back( handles[j] );
-        }
-        EntityHandle cell;
-        MB_CHK_ERR( mb.create_element( MBQUAD, conn.data(), (int)conn.size(), cell ) );
-        const int id = (int)i + 1;
-        MB_CHK_ERR( mb.tag_set_data( gid, &cell, 1, &id ) );
-        cells.insert( cell );
-    }
-    MB_CHK_ERR( mb.create_meshset( MESHSET_SET, set ) );
-    MB_CHK_ERR( mb.add_entities( set, cells ) );
-    return pc.resolve_shared_ents( set, cells, 2, 1, nullptr, &gid );
-}
+static int ranks = 1;
 
 class Worker : public Intx2MeshOnSphere
 {
@@ -149,8 +42,8 @@ struct Overlap
     std::map< std::pair< int, int >, std::vector< double > > cells;  // corners, by target and source cell
 };
 
-static ErrorCode intersect( const Mesh& source,
-                            const Mesh& target,
+static ErrorCode intersect( const TestMesh& source,
+                            const TestMesh& target,
                             Partition partition,
                             bool gnomonic,
                             Overlap& result )
@@ -203,7 +96,7 @@ static ErrorCode intersect( const Mesh& source,
     return MB_SUCCESS;
 }
 
-static void compare( const Mesh& source, const Mesh& target, long* total = nullptr )
+static void compare( const TestMesh& source, const TestMesh& target, long* total = nullptr )
 {
     for( int p = 0; p < PARTITIONS; p++ )
     {
@@ -262,7 +155,7 @@ void test_holes()
 {
     for( int turn = 0; turn < 4; turn++ )
     {
-        Mesh source = cubed_sphere( 14, 0.3 + 0.4 * turn ), target = cubed_sphere( 9, 0. );
+        TestMesh source = cubed_sphere( 14, 0.3 + 0.4 * turn ), target = cubed_sphere( 9, 0. );
         make_hole( source, target.vertices[0], 0.5 );
         make_hole( source, CartVect( 0., 0., 1. ), 0.3 );
         compare( source, target );
@@ -270,7 +163,7 @@ void test_holes()
         make_hole( target, CartVect( 0.6, 0., 0.8 ), 1.1 );
         compare( source, target );
         // only cells within 23 degrees of a point
-        Mesh patch = cubed_sphere( 24, 0. );
+        TestMesh patch = cubed_sphere( 24, 0. );
         CartVect x( std::cos( turn ), std::sin( turn ), 0.6 );
         x.normalize();
         make_hole( patch, -x, 1.96 );
@@ -287,7 +180,6 @@ void test_holes()
 int main( int argc, char** argv )
 {
     MPI_Init( &argc, &argv );
-    MPI_Comm_rank( MPI_COMM_WORLD, &rank );
     MPI_Comm_size( MPI_COMM_WORLD, &ranks );
 
     int fail = 0;
