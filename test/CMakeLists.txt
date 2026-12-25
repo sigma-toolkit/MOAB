@@ -187,6 +187,21 @@ add_test( xform_test ${EXECUTABLE_OUTPUT_PATH}/xform_test )
 
 if ( MOAB_HAVE_MPI AND MPI_FOUND )
 
+  if( MOAB_HAVE_HDF5_PARALLEL )
+    # Writes a subset of a distributed mesh in which the owner of a shared vertex does not use it.
+    add_executable( parallel_write_subset_test parallel/parallel_write_subset_test.cpp )
+    target_link_libraries( parallel_write_subset_test MOAB )
+    set_source_files_properties( parallel/parallel_write_subset_test.cpp
+      COMPILE_FLAGS "${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+    foreach( np 2 3 4 )
+      add_test( NAME parallel_write_subset_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/parallel_write_subset_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( parallel_write_subset_test_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 60 LABELS "parallel"
+                            RUN_SERIAL TRUE )
+    endforeach()
+  endif()
+
   add_executable ( mbparallelcomm_test parallel/mbparallelcomm_test.cpp )
   target_link_libraries( mbparallelcomm_test MOAB  )
   set_source_files_properties( parallel/mbparallelcomm_test.cpp
