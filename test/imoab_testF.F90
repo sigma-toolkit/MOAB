@@ -253,7 +253,8 @@ program fdriver
             ifree = elID + nebl
 
             do j = 1, nebl
-                  write (*, 102) j, IWORK(eOWN + j - 1), IWORK(egID + j - 1), IWORK(elID + j - 1), (IWORK(eCO - 1 + (j - 1)*vpere + k), k=1, vpere)
+                  write (*, 102) j, IWORK(eOWN + j - 1), IWORK(egID + j - 1), IWORK(elID + j - 1), &
+                      (IWORK(eCO - 1 + (j - 1)*vpere + k), k=1, vpere)
 102               format(' elem ', I3, ' owned by', I3, ' gid:', I3, ' lid:', I3, ' : ', 10I5)
             end do
 
