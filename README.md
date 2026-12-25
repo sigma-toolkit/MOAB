@@ -23,15 +23,42 @@ MOAB was developed originally as part of the CUBIT project at Sandia National La
 
 MOAB is distributed under an open-source, GNU LGPL licensing agreement. [![LGPL-version3 License](https://img.shields.io/badge/license-LGPLv3-green)](LICENSE)
 
+## Repository Location
+
+MOAB development happens on GitHub at [sigma-toolkit/MOAB](https://github.com/sigma-toolkit/MOAB), with `main` as the default branch. The former Bitbucket repository (`fathomteam/moab`) is archived and read-only as of MOAB 5.7.0; please open all issues and pull requests on GitHub. [MIGRATION.md](MIGRATION.md) explains how the Bitbucket history, issues and pull requests were carried over.
+
+To point an existing Bitbucket clone at the new location:
+
+```bash
+# Update repo location
+git remote set-url origin https://github.com/sigma-toolkit/MOAB.git
+# Rename master to main
+git branch -m master main
+git fetch origin
+git branch -u origin/main main
+git remote set-head origin -a
+```
+
 ## Continuous Integration
 
-There are several hooks to online continuous integration systems, nightly and commit-based Buildbot/Bitbucket builds that are constantly run during a development day to check the integrity and robustness of the library.
+Every push to `main` and every pull request is built and tested with [GitHub Actions](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml). The workflow in [.github/workflows/ci.yml](.github/workflows/ci.yml) concentrates on the CMake build system:
 
-[![Bitbucket Pipelines Status](https://img.shields.io/bitbucket/pipelines/fathomteam/moab/master?label=bitbucket&style=plastic)](https://bitbucket.org/fathomteam/moab/addon/pipelines/home#!/results/branch/master/page/1)
+| Job | Build system | What it covers |
+|---|---|---|
+| `cmake-serial` | CMake | Serial builds: GCC Debug and Clang Release without HDF5, NetCDF or TempestRemap, and Clang Debug with Eigen3 and TempestRemap; unit tests; downstream consumer check |
+| `cmake-mpi` | CMake | MPI build with HDF5, NetCDF, PnetCDF, Zoltan, Metis, Eigen3 and TempestRemap; full test suite, including the mbtempest regression matrix |
+| `cmake-pymoab` | CMake | MPI build with PyMOAB, the `pip install .` workflow and the Python tests |
+| `coverage` | CMake | C++ coverage of the core library, uploaded to Codecov (`cmake-pymoab` uploads the Python coverage) |
+| `autotools-bootstrap` | Autotools (deprecated) | The one remaining Autotools build: installs MOAB with `install-bootstrap.sh --autotools --download-all`, which builds every dependency from source and enables Eigen3 and TempestRemap |
+
+In addition, Buildbot runs scheduled builds of `main` and `develop` on a wider set of compilers and configurations. Results that are submitted to CDash can be browsed on the [MOAB CDash dashboard](https://my.cdash.org/index.php?project=MOAB).
+
+[![CDash Dashboard](https://img.shields.io/badge/CDash-dashboard-blue)](https://my.cdash.org/index.php?project=MOAB)
+[![GitHub Actions CI Status](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sigma-toolkit/MOAB/actions/workflows/ci.yml)
 [![CircleCI Status](https://circleci.com/bb/fathomteam/moab/tree/master.svg?style=shield)](https://circleci.com/bb/fathomteam/moab)
 [![Coverity Scan Build Status](https://scan.coverity.com/projects/6201/badge.svg)](https://scan.coverity.com/projects/moab)
-[![codcov](https://codecov.io/bb/fathomteam/moab/branch/master/graph/badge.svg)](https://codecov.io/bb/fathomteam/moab)
-[![Codacy grade](https://app.codacy.com/project/badge/Grade/a796f9d9f5f44d628de15ab95717b1d1)](https://www.codacy.com/bb/fathomteam/moab/dashboard?utm_source=vijaysm@bitbucket.org&amp;utm_medium=referral&amp;utm_content=fathomteam/moab&amp;utm_campaign=Badge_Grade)
+[![codecov](https://codecov.io/gh/sigma-toolkit/MOAB/graph/badge.svg?token=0UV2156Q4Y)](https://codecov.io/gh/sigma-toolkit/MOAB)
+[![Codacy Badge](https://app.codacy.com/project/badge/Grade/e9bfd1c9ed064dfbb5a64a7e6bfdccca)](https://app.codacy.com/gh/sigma-toolkit/MOAB/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade)
 
 ### Dashboard submissions (CDash)
 
@@ -112,7 +139,7 @@ ctest -D Experimental
 
 Detailed API documentation and user/development guides are available for the following repository branches, updated daily.
 
-- [master](https://web.cels.anl.gov/projects/sigma/docs/moab/index.html)
+- [main](https://web.cels.anl.gov/projects/sigma/docs/moab/index.html)
 - [develop](https://web.cels.anl.gov/projects/sigma/docs/moab-develop/index.html)
 
 ### Building Documentation Locally
@@ -193,7 +220,7 @@ HDF5_DIR=/opt/hdf5 NETCDF_DIR=/opt/netcdf ./install/install-moab.sh --download-m
 Without a MOAB checkout, the bootstrap fetches the script and clones MOAB:
 
 ```bash
-curl -fsSL https://bitbucket.org/fathomteam/moab/raw/master/install/install-bootstrap.sh \
+curl -fsSL https://raw.githubusercontent.com/sigma-toolkit/MOAB/refs/heads/main/install/install-bootstrap.sh \
     | bash -s -- --download-all --prefix=$HOME/install/moab
 ```
 
@@ -344,9 +371,9 @@ Even though the MOAB library is written in C++ language (conforming to the C++14
 
 ## Bugs, Correspondence, Contributing
 
-MOAB is distributed under LGPL(v3) licensing, and we encourage users to submit bug reports (and, if possible, fixes) directly on the Bitbucket interface. Optionally, users can email and discuss the issue with developers at [moab-dev@mcs.anl.gov](mailto:moab-dev@mcs.anl.gov). Also refer to [FAQ](FAQ.md) for some commonly asked questions and their resolutions.
+MOAB is distributed under LGPL(v3) licensing, and we encourage users to submit bug reports (and, if possible, fixes) directly on the [GitHub issue tracker](https://github.com/sigma-toolkit/MOAB/issues). Optionally, users can email and discuss the issue with developers at [moab-dev@mcs.anl.gov](mailto:moab-dev@mcs.anl.gov). Also refer to [FAQ](FAQ.md) for some commonly asked questions and their resolutions.
 
-MOAB follows a fully transparent, open-source development workflow (refer to our [Code of Conduct](CODE_OF_CONDUCT.md) for further information), and we welcome all contributions that enhance the feature sets provided by MOAB. If you would like to contribute to MOAB, please submit your changes through pull request (PR) using a Bitbucket fork of MOAB (refer to [CONTRIBUTING.md](CONTRIBUTING.md) for more details), or send us patches that you would like merged upstream. Users are also encouraged to check [SIGMA-MOAB] documentation pages for news and updates.
+MOAB follows a fully transparent, open-source development workflow (refer to our [Code of Conduct](CODE_OF_CONDUCT.md) for further information), and we welcome all contributions that enhance the feature sets provided by MOAB. If you would like to contribute to MOAB, please submit your changes through pull request (PR) using a GitHub fork of [MOAB](https://github.com/sigma-toolkit/MOAB) (refer to [CONTRIBUTING.md](CONTRIBUTING.md) for more details), or send us patches that you would like merged upstream. Users are also encouraged to check [SIGMA-MOAB] documentation pages for news and updates.
 
 ## Citing MOAB
 

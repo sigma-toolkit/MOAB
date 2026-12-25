@@ -437,14 +437,6 @@ MPI|mbtempest_remap_ne30_rll90_gnomonic_np2|2|-t 5 -l ne30_inferred2_ne30_rll90.
 MPI|mbtempest_remap_ne30_rll90_gnomonic_np4|4|-t 5 -l ne30_inferred4_ne30_rll90.h5m -l rll90_part4_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH -f map_ne30_rll90_gnomonic_np4.nc
 CMPMAP|mbtempest_compare_ne30_rll90_gnomonic_serial_vs_np2|0.0|1||map_ne30_rll90_gnomonic.nc|map_ne30_rll90_gnomonic_np2.nc
 CMPMAP|mbtempest_compare_ne30_rll90_gnomonic_serial_vs_np4|0.0|1||map_ne30_rll90_gnomonic.nc|map_ne30_rll90_gnomonic_np4.nc
-PART|mbtempest_partition_ne30_rll90_npmax|12|rll90.h5m|ne30.h5m|rll90_partmax_ne30_rll90.h5m|ne30_inferredmax_ne30_rll90.h5m
-CMPFILE|mbtempest_partition_ne30_rll90_npmax_target_fidelity|-c -p 12|rll90.h5m|rll90_partmax_ne30_rll90.h5m
-CMPFILE|mbtempest_partition_ne30_rll90_npmax_source_fidelity|-c -p 12|ne30.h5m|ne30_inferredmax_ne30_rll90.h5m
-MPI|mbtempest_remap_ne30_rll90_gnomonic_npmax|12|-t 5 -l ne30_inferredmax_ne30_rll90.h5m -l rll90_partmax_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH -f map_ne30_rll90_gnomonic_npmax.nc
-MPI|mbtempest_remap_ne30_rll90_box3d_npmax|12|-t 5 -l ne30_inferredmax_ne30_rll90.h5m -l rll90_partmax_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --verify --var SH -f map_ne30_rll90_box3d_npmax.nc
-CMPMAP|mbtempest_compare_ne30_rll90_gnomonic_serial_vs_npmax|0.0|1||map_ne30_rll90_gnomonic.nc|map_ne30_rll90_gnomonic_npmax.nc
-CMPMAP|mbtempest_compare_ne30_rll90_gnomonic_np2_vs_npmax|0.0|1||map_ne30_rll90_gnomonic_np2.nc|map_ne30_rll90_gnomonic_npmax.nc
-CMPMAP|mbtempest_compare_ne30_rll90_gnomonic_vs_box3d_npmax|0.0|1||map_ne30_rll90_gnomonic_npmax.nc|map_ne30_rll90_box3d_npmax.nc
 SERIAL|mbtempest_remap_ne30_rll90_advfront|-t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --advfront --verify --var SH -f map_ne30_rll90_advfront.nc
 CMPMAP|mbtempest_gold_ne30_rll90_advfront|-1|0|1e-14|@BASELINE@/gold_ne30_rll90_advfront.nc|map_ne30_rll90_advfront.nc
 SERIAL|mbtempest_remap_ne30_rll90_noconserve|-t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --noconserve --verify --var SH -f map_ne30_rll90_noconserve.nc

@@ -51,8 +51,8 @@ test = ["pytest"]
 [project.urls]
 "Homepage" = "https://sigma.mcs.anl.gov"
 "Documentation" = "https://web.cels.anl.gov/projects/sigma/docs/moab/index.html"
-"Bug Tracker" = "https://bitbucket.org/fathomteam/moab/issues"
-"Source Code" = "https://bitbucket.org/fathomteam/moab/"
+"Bug Tracker" = "https://github.com/sigma-toolkit/MOAB/issues"
+"Source Code" = "https://github.com/sigma-toolkit/MOAB"
 
 # Scikit-Build Configuration
 [tool.scikit-build]

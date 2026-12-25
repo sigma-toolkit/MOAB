@@ -3,11 +3,10 @@ version: 2.1
 
 orbs:
   docker: circleci/docker@2.1.2
-  codecov: codecov/codecov@6.1.0
 
 jobs:
   build:
-    working_directory: ~/fathomteam/moab
+    working_directory: ~/sigma-toolkit/MOAB
     parallelism: 1
     shell: /bin/bash -eo pipefail
     environment:
@@ -47,7 +46,7 @@ jobs:
     - store_artifacts:
         path: ci-logs
   cmakebuild:
-    working_directory: ~/fathomteam/moab-cmake
+    working_directory: ~/sigma-toolkit/MOAB-cmake
     parallelism: 1
     shell: /bin/bash -eo pipefail
     environment:
@@ -104,7 +103,7 @@ jobs:
     - store_artifacts:
         path: ci-logs
   coverage-job:
-    working_directory: ~/fathomteam/moab-cov
+    working_directory: ~/sigma-toolkit/MOAB-cov
     parallelism: 1
     shell: /bin/bash -eo pipefail
     environment:
@@ -137,17 +136,16 @@ jobs:
     - run:
         name: Generate coverage report
         command: bash config/ci/coverage.sh report
-    - codecov/upload:
-        files: coverage.xml
-        disable_search: true
-        # The CLI cannot infer the git host from CircleCI's SSH checkout remote,
-        # and without it every upload is rejected ("Upload service is missing").
-        git_service: bitbucket
-        # coverage.xml is already the gcovr report; do not let the CLI run gcov again.
-        plugins: noop
-        # Note: codecov/codecov@6.1.0 resets CODECOV_FAIL_ON_ERROR in its setup
-        # step, so an upload error still does not fail this job.
-        fail_on_error: true
+    # The Codecov CLI is called directly: the codecov orb needs the organization
+    # to allow uncertified orbs. CODECOV_TOKEN is a CircleCI project variable.
+    - run:
+        name: Upload coverage to Codecov
+        command: |
+          curl -fsSL -o /tmp/codecov https://cli.codecov.io/v11.3.2/linux/codecov
+          echo "8e1bfb71661378530f6ea21e82b414095899e565cbb4cf555c613064be17b973  /tmp/codecov" | sha256sum -c -
+          chmod +x /tmp/codecov
+          /tmp/codecov upload-process --git-service github --file coverage.xml \
+            --disable-search --plugin noop --fail-on-error
 
   dockerbuild:
     docker:
@@ -172,7 +170,7 @@ workflows:
           filters:
               branches:
                 only:
-                  - master
+                  - main
                   - develop
   docker_build:
     jobs:

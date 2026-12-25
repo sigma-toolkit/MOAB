@@ -104,7 +104,7 @@ if(MOAB_USE_SKBUILD)
         "that modifies the shared libraries, which may cause problems.\n"
         "MOAB_EXTRA_LIBRARIES is not empty: ${MOAB_EXTRA_LIBRARIES}.\n"
         "To resolve this, please build MOAB from scratch. "
-        "For more information, visit: https://github.com/sigma-toolkit/moab\n"
+        "For more information, visit: https://github.com/sigma-toolkit/MOAB\n"
       )
   endif()
 
