@@ -366,15 +366,16 @@ ErrorCode Intx2Mesh::intersect_all_targets( EntityHandle mbset1,
     AdaptiveKDTree kd( mb );
     kd.parse_options( kdOpts );
     EntityHandle tree_root = 0;
-    SourceSearch search;
+    std::unique_ptr< SourceSearch > search;
     if( use_kdtree )
     {
         MB_CHK_SET_ERR( kd.build_tree( rs1, &tree_root ), "can't build Kd-tree on source cells" );
     }
     else
     {
-        MB_CHK_SET_ERR( search.build( mb, rs1, rs2, epsilon_1,
-                                      SearchMethod::GRID == method ? SourceSearch::GRID : SourceSearch::FRONT ),
+        MB_CHK_SET_ERR( SourceSearch::create( mb, rs1, rs2, epsilon_1,
+                                              SearchMethod::GRID == method ? SourceSearch::GRID : SourceSearch::FRONT,
+                                              search ),
                         "can't search for source cells" );
     }
 
@@ -426,7 +427,7 @@ ErrorCode Intx2Mesh::intersect_all_targets( EntityHandle mbset1,
         std::vector< EntityHandle > leaves;
         // The other searches have compared boxes already. The box test also keeps cells apart that are too
         // large for the gnomonic projection.
-        const bool check_boxes = use_kdtree || search.near( target, close_source_cells );
+        const bool check_boxes = use_kdtree || search->near( target, close_source_cells );
         for( int i = 0; i < nnodes && use_kdtree; i++ )
         {
             leaves.clear();

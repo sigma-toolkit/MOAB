@@ -2,14 +2,106 @@
  * SourceSearch.cpp
  */
 #include "SourceSearch.hpp"
+#include "moab/CartVect.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace moab
 {
+namespace
+{
+
+// A box that holds all of a cell, also where a cell on a sphere bulges out of the box of its corners
+struct CellBox
+{
+    CartVect low, high;
+    double angle;  // from the center to the farthest corner, seen from the center of the sphere
+
+    double size() const;
+    bool meets( const CellBox& other ) const;
+};
+
+/** Table of regular bins, which lists source cells by position.
+ *
+ * Bins are at least as large as the boxes that they list, so a box is in 8 bins at most. Two boxes that
+ * meet have a point in common, and so a bin, which makes the search complete. It uses neither neighbors
+ * nor other target cells, so holes and pieces of a partitioned mesh make no difference.
+ *
+ * Meshes of variable resolution need bins of several sizes, each twice the one before. A source cell is
+ * listed at its own size, for the smaller target cells, and at the size of every group of larger target
+ * cells. Building takes O( cells ), and a target cell reads O( 1 ) bins of each size, unless the cells
+ * are extremely long and thin. */
+class CellGrid
+{
+  public:
+    // `use` selects the source cells to list, all if it is empty
+    void build( const std::vector< CellBox >& sources,
+                const std::vector< char >& use,
+                const std::vector< CellBox >& targets );
+
+    // Calls visit( source ) for all listed cells whose box meets `box`, some more than once and others too.
+    template < class Visit >
+    void near( const CellBox& box, Visit visit ) const;
+
+  private:
+    enum List
+    {
+        SAME_SIZE,  // cells of the size of the bin
+        UP_TO_SIZE  // these and all smaller ones
+    };
+    int level( const CellBox& box ) const;
+    template < class Visit >
+    void for_bins( const CellBox& box, int l, List list, Visit visit ) const;
+    template < class Visit >
+    void for_listing_bins( const CellBox& box, Visit visit ) const;
+
+    double smallest    = 0.;                         // size of the bins of level 0
+    int smallestTarget = 0;                          // lowest level with a target cell
+    std::vector< char > sourceLevels, targetLevels;  // levels that have cells
+    std::vector< size_t > start;                     // where the list of each bin starts in `listed`
+    std::vector< unsigned > listed;
+};
+
+// Both methods of SourceSearch
+class BoxSearch : public SourceSearch
+{
+  public:
+    ErrorCode build( Interface* mb, const Range& sources, const Range& targets, double tolerance, Method method );
+    bool near( size_t target, Range& cells ) override;
+
+  private:
+    // Corners of the cells of a mesh, and cells at each corner
+    struct Neighbors
+    {
+        std::vector< size_t > firstCorner, firstCell;
+        std::vector< size_t > corners;
+        std::vector< unsigned > cells;
+        std::vector< size_t > lastRound;  // for each corner
+
+        ErrorCode build( Interface* mb, const Range& elements );
+        // Marks the cells that have a corner on an edge that does not belong to exactly two cells.
+        void find_boundary( std::vector< char >& atBoundary ) const;
+        // Calls visit( neighbor ) for the cells at each corner of `cell`, once for a corner in each round
+        template < class Visit >
+        void for_neighbors( size_t cell, size_t round, Visit visit );
+    };
+    void take( unsigned source, size_t target );  // into `found`, if it is new and the boxes meet
+    void look_up( const CellGrid& grid, size_t target );
+    ErrorCode advance_front( Interface* mb, const Range& sources, const Range& targets );
+
+    Method searchMethod = GRID;
+    std::vector< EntityHandle > handles;  // of the source cells; below, a source cell is its position here
+    std::vector< CellBox > sourceBoxes, targetBoxes;
+    CellGrid grid;                   // of all source cells
+    std::vector< size_t > lastSeen;  // last target cell that looked at this source cell
+    std::vector< unsigned > found;
+    std::vector< size_t > firstFound, endFound;  // result of FRONT for each target cell, in allFound
+    std::vector< unsigned > allFound;
+};
 
 double CellBox::size() const
 {
@@ -24,7 +116,7 @@ bool CellBox::meets( const CellBox& other ) const
     return true;
 }
 
-static ErrorCode measure( Interface* mb, const Range& cells, double tolerance, std::vector< CellBox >& boxes )
+ErrorCode measure( Interface* mb, const Range& cells, double tolerance, std::vector< CellBox >& boxes )
 {
     boxes.reserve( cells.size() );
     std::vector< CartVect > corners;
@@ -177,7 +269,7 @@ void CellGrid::near( const CellBox& box, Visit visit ) const
         if( sourceLevels[l] ) for_bins( box, (int)l, SAME_SIZE, read );
 }
 
-ErrorCode SourceSearch::Neighbors::build( Interface* mb, const Range& elements )
+ErrorCode BoxSearch::Neighbors::build( Interface* mb, const Range& elements )
 {
     EntityHandle lowest = std::numeric_limits< EntityHandle >::max(), highest = 0;
     firstCorner.assign( 1, 0 );
@@ -214,7 +306,7 @@ ErrorCode SourceSearch::Neighbors::build( Interface* mb, const Range& elements )
 }
 
 template < class Visit >
-void SourceSearch::Neighbors::for_neighbors( size_t cell, size_t round, Visit visit )
+void BoxSearch::Neighbors::for_neighbors( size_t cell, size_t round, Visit visit )
 {
     for( size_t i = firstCorner[cell]; i < firstCorner[cell + 1]; i++ )
     {
@@ -225,7 +317,7 @@ void SourceSearch::Neighbors::for_neighbors( size_t cell, size_t round, Visit vi
     }
 }
 
-void SourceSearch::Neighbors::find_boundary( std::vector< char >& atBoundary ) const
+void BoxSearch::Neighbors::find_boundary( std::vector< char >& atBoundary ) const
 {
     const size_t number = firstCorner.size() - 1;
     std::vector< char > onBoundary( firstCell.size(), 0 );
@@ -247,19 +339,19 @@ void SourceSearch::Neighbors::find_boundary( std::vector< char >& atBoundary ) c
             if( onBoundary[corners[i]] ) atBoundary[c] = 1;
 }
 
-void SourceSearch::take( unsigned source, size_t target )
+void BoxSearch::take( unsigned source, size_t target )
 {
     if( lastSeen[source] == target ) return;
     lastSeen[source] = target;
     if( sourceBoxes[source].meets( targetBoxes[target] ) ) found.push_back( source );
 }
 
-void SourceSearch::look_up( const CellGrid& table, size_t target )
+void BoxSearch::look_up( const CellGrid& table, size_t target )
 {
     table.near( targetBoxes[target], [&]( unsigned source ) { take( source, target ); } );
 }
 
-ErrorCode SourceSearch::advance_front( Interface* mb, const Range& sources, const Range& targets )
+ErrorCode BoxSearch::advance_front( Interface* mb, const Range& sources, const Range& targets )
 {
     Neighbors source, target;
     MB_CHK_ERR( source.build( mb, sources ) );
@@ -324,7 +416,7 @@ ErrorCode SourceSearch::advance_front( Interface* mb, const Range& sources, cons
     return MB_SUCCESS;
 }
 
-ErrorCode SourceSearch::build( Interface* mb,
+ErrorCode BoxSearch::build( Interface* mb,
                                const Range& sources,
                                const Range& targets,
                                double tolerance,
@@ -340,7 +432,7 @@ ErrorCode SourceSearch::build( Interface* mb,
     return MB_SUCCESS;
 }
 
-bool SourceSearch::near( size_t target, Range& cells )
+bool BoxSearch::near( size_t target, Range& cells )
 {
     if( GRID == searchMethod )
     {
@@ -360,6 +452,21 @@ bool SourceSearch::near( size_t target, Range& cells )
     // The center of the target cell is at most 54.7 degrees from the center of its gnomonic plane, and
     // source corners have to stay below 90 degrees.
     return targetBoxes[target].angle + 2. * angle > 0.61;  // 35 degrees
+}
+
+}  // namespace
+
+ErrorCode SourceSearch::create( Interface* mb,
+                                const Range& sources,
+                                const Range& targets,
+                                double tolerance,
+                                Method method,
+                                std::unique_ptr< SourceSearch >& search )
+{
+    std::unique_ptr< BoxSearch > created( new BoxSearch );
+    MB_CHK_ERR( created->build( mb, sources, targets, tolerance, method ) );
+    search = std::move( created );
+    return MB_SUCCESS;
 }
 
 }  // namespace moab
