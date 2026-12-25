@@ -213,6 +213,7 @@ struct TargetIncidenceOperator
     std::vector< int > target_cell_gids;
     /** A point near each cell's center (x, y, z per row), or empty. Used only to group nearby
      * cells in `materialize_hdiv_conforming_map_tiled`. */
+    // cppcheck-suppress unusedStructMember
     std::vector< double > target_cell_centers;
 };
 

@@ -10,6 +10,8 @@
 
 #include <algorithm>
 
+// Members are used in the MimeticTile sources, which cppcheck does not see from this header.
+// cppcheck-suppress-begin unusedStructMember
 namespace moab
 {
 namespace mimetic_tiles
@@ -75,6 +77,7 @@ namespace mimetic_tiles
     }
 }  // namespace mimetic_tiles
 }  // namespace moab
+// cppcheck-suppress-end unusedStructMember
 
 #endif
 #endif

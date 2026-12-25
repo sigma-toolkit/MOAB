@@ -166,12 +166,12 @@ namespace mimetic_tiles
     // box only if part of it lies in the tile's own margin.
     void HarmonicTileSolver::find_parts( std::vector< TileJob >& jobs )
     {
-        std::vector< std::vector< Key > > open( jobs.size() );
+        std::vector< std::vector< Key > > pending( jobs.size() );
         for( size_t i = 0; i < jobs.size(); ++i )
         {
             jobs[i].margin = margin_of( jobs[i].box );
-            open[i]        = jobs[i].parent_margin;
-            if( jobs[i].sibling ) open[i].push_back( jobs[i].sibling );
+            pending[i]     = jobs[i].parent_margin;
+            if( jobs[i].sibling ) pending[i].push_back( jobs[i].sibling );
         }
         for( ;; )
         {
@@ -180,27 +180,27 @@ namespace mimetic_tiles
             for( size_t i = 0; i < jobs.size(); ++i )
             {
                 const std::set< Key >& margin = jobs[i].margin;
-                for( size_t k = 0; k < open[i].size(); ++k )
+                for( size_t k = 0; k < pending[i].size(); ++k )
                 {
-                    if( margin.count( open[i][k] ) ) continue;
+                    if( margin.count( pending[i][k] ) ) continue;
                     bool mixed = false;
                     for( std::set< Key >::const_iterator m = margin.begin(); m != margin.end() && !mixed; ++m )
-                        mixed = inside( *m, open[i][k] );
+                        mixed = inside( *m, pending[i][k] );
                     if( mixed )
                     {
-                        split.push_back( open[i][k] );
+                        split.push_back( pending[i][k] );
                         job.push_back( i );
                     }
                     else
-                        jobs[i].parts.push_back( open[i][k] );
+                        jobs[i].parts.push_back( pending[i][k] );
                 }
-                open[i].clear();
+                pending[i].clear();
             }
             if( !comm_.any( !split.empty() ) ) break;
             const std::vector< BoxInfo > info = describe( split );
             for( size_t s = 0; s < split.size(); ++s )
                 for( int c = 0; c < 2; ++c )
-                    if( info[s].child[c] ) open[job[s]].push_back( info[s].child[c] );
+                    if( info[s].child[c] ) pending[job[s]].push_back( info[s].child[c] );
         }
         for( size_t i = 0; i < jobs.size(); ++i )
             std::sort( jobs[i].parts.begin(), jobs[i].parts.end() );

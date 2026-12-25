@@ -48,14 +48,14 @@ namespace mimetic_tiles
             {
                 if( is_spread[i] ) continue;
                 const Front& front = fronts[i];
-                Network system( front.size() );
-                if( front.edges.n ) system = front.edges;
+                Network dense( front.size() );
+                if( front.edges.n ) dense = front.edges;
                 for( size_t k = 0; k < front.networks.size(); ++k )
-                    system.add( network( front.networks[k], found ).network, front.at[k] );
-                stats_.setup_bytes = std::max( stats_.setup_bytes, held + system.coupling.size() * sizeof( double ) );
+                    dense.add( network( front.networks[k], found ).network, front.at[k] );
+                stats_.setup_bytes = std::max( stats_.setup_bytes, held + dense.coupling.size() * sizeof( double ) );
                 std::vector< double > inverse;
-                eliminate( system, front.inner, inverse );
-                store_result( front, result, system, inverse );
+                eliminate( dense, front.inner, inverse );
+                store_result( front, result, dense, inverse );
             }
         }
         const std::vector< std::uint64_t > all = comm_.gather( spread );

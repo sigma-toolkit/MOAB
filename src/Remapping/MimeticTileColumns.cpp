@@ -232,7 +232,7 @@ namespace mimetic_tiles
 
         tile.n        = static_cast< int >( all.size() );
         tile.grounded = outside.network.grounded();
-        Network system( tile.n );
+        Network dense( tile.n );
         for( size_t k = 0; k < boxes.size(); ++k )
         {
             const RimNetwork& s = network( Name( BOX_NETWORK, boxes[k] ), found );
@@ -241,7 +241,7 @@ namespace mimetic_tiles
             part.grounded = s.network.grounded();
             for( size_t i = 0; i < s.cells.size(); ++i )
                 part.at.push_back( where.at( s.cells[i].gid ) );
-            system.add( s.network, part.at );
+            dense.add( s.network, part.at );
             tile.parts.push_back( part );
         }
         for( size_t i = 0; i < outside.cells.size(); ++i )
@@ -249,10 +249,10 @@ namespace mimetic_tiles
             tile.rim_at.push_back( where.at( outside.cells[i].gid ) );
             tile.rim.push_back( outside.cells[i].gid );
         }
-        system.add( outside.network, tile.rim_at );
+        dense.add( outside.network, tile.rim_at );
         std::sort( tile.rim.begin(), tile.rim.end() );
-        eliminate( system, tile.n, tile.inverse );
-        tile.rows.swap( system.coupling );
+        eliminate( dense, tile.n, tile.inverse );
+        tile.rows.swap( dense.coupling );
         ++stats_.tiles;
         stats_.largest_system = std::max( stats_.largest_system, tile.n );
         closed_bytes_ += tile.bytes();
