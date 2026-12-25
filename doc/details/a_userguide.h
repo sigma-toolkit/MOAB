@@ -748,6 +748,22 @@ MOAB compares the area of the overlap mesh with the area of the source or target
 - **Cost**: the check adds up the cell areas of three meshes, with three reductions. A repair takes about as long as the first intersection.
 - **Not included**: `mbtempest` with the mesh type that only computes an overlap mesh in memory, and programs that call `Intx2Mesh` directly. These can use `Intx2Mesh::set_complete_overlap( true )`.
 
+\subsubsection intersection_search Choosing the Intersection Search
+
+The intersection clips each target cell with the source cells near it. There are three ways to find these source cells. The clipping and the order of the overlap mesh are the same for all of them. So the overlap mesh and the map are the same in every bit, if the k-d tree finds everything.
+
+| Search | `mbtempest --search` | `iMOAB_SetIntersectionSearch` | C++, `Intx2Mesh` | Time for N cells |
+|---|---|---|---|---|
+| k-d tree (default) | `kdtree` | 0 | `intersect_meshes_kdtree` | N log N |
+| Advancing front | `front`, or `--advfront` | 1 | `intersect_meshes` | N |
+| Grid table | `grid` | 2 | `intersect_meshes_grid` | N, unless cells are extremely thin |
+
+- **Holes and partitions**: all three work if the source or the target has holes, and for any partition.
+- **What the k-d tree misses**: overlap of very coarse meshes, which can also depend on the partition, and a small source patch that lies inside of one target cell. The other two find it. The tree is the default because existing maps must not change in any bit.
+- **Advancing front**: walks from one target cell to its neighbors, and inside of a target cell from one source cell to its neighbors. Each connected part of the target needs one start. The source cells at the boundary of the source are further starts. With a scattered partition, where most target cells have no neighbor, it works like the grid table and also needs the lists of neighbors.
+- **Grid table**: lists the source cells by position, and uses no neighbors.
+- **Not included**: mimetic edge maps, which always use the k-d tree.
+
 \subsection coupling 12.3. Multi-Physics Coupling
 
 MOAB provides tools for coupling multiple physics applications:

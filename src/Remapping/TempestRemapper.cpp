@@ -1964,7 +1964,9 @@ static ErrorCode sum_cell_areas( Interface* mb,
 // the sphere: the overlap mesh then has the area of the other one.
 //
 // All ranks compare the same sums, so all of them repeat the intersection or none does.
-ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandle overlap_set, bool kdtree_search )
+ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker,
+                                                  EntityHandle overlap_set,
+                                                  Intx2Mesh::SearchMethod search )
 {
     const double sphere = 4. * M_PI, slack = 1.e-8;  // far above round-off, far below a lost cell
 
@@ -2016,11 +2018,8 @@ ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandl
         MB_CHK_ERR( m_interface->delete_entities( cells ) );
         MB_CHK_ERR( m_interface->delete_entities( points ) );
 
-        // the kd-tree search looks at all pairs, so use it for the repair in any case
         worker.set_complete_overlap( complete );
-        return kdtree_search || complete
-                   ? worker.intersect_meshes_kdtree( m_covering_source_set, m_target_set, overlap_set )
-                   : worker.intersect_meshes( m_covering_source_set, m_target_set, overlap_set );
+        return worker.intersect_all_targets( m_covering_source_set, m_target_set, overlap_set, search );
     };
 
     rval = intersect_again( true );MB_CHK_ERR( rval );
@@ -2045,7 +2044,7 @@ ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandl
     return MB_SUCCESS;
 }
 
-ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_tempest )
+ErrorCode TempestRemapper::ComputeOverlapMesh( Intx2Mesh::SearchMethod search, bool use_tempest )
 {
     const bool outputEnabled = ( this->rank == 0 );
     moab::DebugOutput dbgprint( std::cout, this->rank, 0 );
@@ -2084,21 +2083,15 @@ ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_temp
     else
     {
         // Now perform the actual parallel intersection between the source and the target meshes
-        if( kdtree_search )
-        {
-            if( outputEnabled ) dbgprint.printf( 0, "Computing intersection mesh with the Kd-tree search algorithm" );
-            MB_CHK_SET_ERR( mbintx->intersect_meshes_kdtree( m_covering_source_set, m_target_set, m_overlap_set ),
-                            "Can't compute the intersection of meshes on the sphere with kd-tree" );
-        }
-        else
-        {
-            if( outputEnabled )
-                dbgprint.printf( 0, "Computing intersection mesh with the advancing-front propagation algorithm" );
-            MB_CHK_SET_ERR( mbintx->intersect_meshes( m_covering_source_set, m_target_set, m_overlap_set ),
-                            "Can't compute the intersection of meshes on the sphere" );
-        }
+        if( outputEnabled )
+            dbgprint.printf( 0, "Computing intersection mesh with the %s",
+                             Intx2Mesh::SearchMethod::KDTREE == search  ? "Kd-tree search algorithm"
+                             : Intx2Mesh::SearchMethod::FRONT == search ? "advancing-front propagation algorithm"
+                                                                        : "grid search algorithm" );
+        MB_CHK_SET_ERR( mbintx->intersect_all_targets( m_covering_source_set, m_target_set, m_overlap_set, search ),
+                        "Can't compute the intersection of meshes on the sphere" );
         // not inside of the check, which would call it a second time after an error
-        const ErrorCode recovered = RecoverMissingOverlap( *mbintx, m_overlap_set, kdtree_search );
+        const ErrorCode recovered = RecoverMissingOverlap( *mbintx, m_overlap_set, search );
         MB_CHK_SET_ERR( recovered, "Can't complete the overlap mesh" );
 
 #ifdef MOAB_HAVE_MPI

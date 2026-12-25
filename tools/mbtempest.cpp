@@ -142,8 +142,9 @@ class ToolContext
         moab::TempestOnlineMap::CAAS_NONE };  ///< Conservative and accurate advection scheme type
     int ensureMonotonicity{ 0 };              ///< Monotonicity enforcement level (0=none, 1=basic, 2=full, 3=strict)
     bool rrmGrids{ false };                   ///< Flag to use RRM (Regional Refinement Meshes)
-    bool kdtreeSearch{ true };                ///< Enable KD-tree for spatial searches
-    bool advFrontSearch{ false };             ///< Set by "--advfront/-a"; disables kdtreeSearch after parsing
+    std::string searchName;                   ///< --search: kdtree (default), front or grid
+    moab::Intx2Mesh::SearchMethod search{ moab::Intx2Mesh::SearchMethod::KDTREE };  ///< Set from searchName
+    bool advFrontSearch{ false };             ///< Set by "--advfront/-a", the same as "--search front"
     bool noOverlapRecovery{ false };          ///< Set by "--no-overlap-recovery"; only warn about missing overlap
     bool fCheck{ false };                     ///< Enable additional checking during remapping
     bool fListDiagnostics{ false };           ///< --diagnostics: list the debugging dumps and exit
@@ -314,14 +315,17 @@ class ToolContext
             "load,l", "Input mesh filenames for source and target meshes. (relevant only when computing weights)",
             &expectedFName );
 
-        // NOTE: addOpt<void> sets the target bool to true when the flag is present.
-        // Pointing it at kdtreeSearch (which already defaults to true) made "-a" a no-op,
-        // so the advancing-front algorithm could never be selected.  Use a separate flag
-        // and invert it after parsing instead.
         opts.addOpt< void >( "advfront,a",
                              "Use the advancing front intersection instead of the Kd-tree based algorithm to compute "
-                             "mesh intersections.",
+                             "mesh intersections. Same as --search front.",
                              &advFrontSearch );
+
+        opts.addOpt< std::string >( "search",
+                                    "How to find the source cells near each target cell: kdtree (default), front or "
+                                    "grid. The overlap mesh is the same in every bit where the Kd-tree finds "
+                                    "everything. The other two take linear time, and find what the Kd-tree misses "
+                                    "between very coarse meshes and in small source patches.",
+                                    &searchName );
 
         opts.addOpt< void >( "no-overlap-recovery",
                              "Do not repair the overlap mesh if some of its area is missing, only print a warning. "
@@ -468,8 +472,18 @@ class ToolContext
             exit( 0 );
         }
 
-        // "--advfront/-a" requests the advancing-front algorithm, i.e. NOT the Kd-tree search.
-        if( advFrontSearch ) kdtreeSearch = false;
+        if( advFrontSearch && searchName.empty() ) searchName = "front";
+        if( searchName == "front" )
+            search = moab::Intx2Mesh::SearchMethod::FRONT;
+        else if( searchName == "grid" && !advFrontSearch )
+            search = moab::Intx2Mesh::SearchMethod::GRID;
+        else if( !searchName.empty() && ( searchName != "kdtree" || advFrontSearch ) )
+        {
+            if( !proc_id )
+                std::cerr << "Unknown --search \"" << searchName
+                          << "\", or one that contradicts --advfront; expected one of: kdtree, front, grid" << std::endl;
+            exit( 1 );
+        }
 
         if( !moab::IntxAreaUtils::area_method_from_name( areaMethodName, areaMethod ) )
         {
@@ -930,7 +944,9 @@ class ToolContext
         if( computeWeights )
         {
             std::cout << "\n  Gnomonic projection:    " << ( this->useGnomonicProjection ? "Yes" : "No" );
-            std::cout << "\n  Intersection algorithm: " << ( this->kdtreeSearch ? "KdTree search" : "Advancing front" );
+            std::cout << "\n  Intersection algorithm: " << ( this->search == moab::Intx2Mesh::SearchMethod::KDTREE  ? "KdTree search"
+                          : this->search == moab::Intx2Mesh::SearchMethod::FRONT ? "Advancing front"
+                                                                                 : "Grid search" );
         std::cout << "\n  Area computation:       " << moab::IntxAreaUtils::area_method_name( this->areaMethod );
 
             // Discretization settings
@@ -1451,7 +1467,11 @@ int main( int argc, char* argv[] )
             // source and target mesh set representing two different decompositions
             runCtx->timer_push( "compute intersections with MOAB" );
             MB_CHK_SET_ERR( mbCore->create_meshset( moab::MESHSET_SET, intxset ), "Can't create new set" );
-            MB_CHK_SET_ERR( mbintx->intersect_meshes( covering_set, runCtx->meshsets[1], intxset ),
+            // this mode has always used the advancing front by default
+            MB_CHK_SET_ERR( mbintx->intersect_all_targets( covering_set, runCtx->meshsets[1], intxset,
+                                                           runCtx->searchName.empty()
+                                                               ? moab::Intx2Mesh::SearchMethod::FRONT
+                                                               : runCtx->search ),
                             "Can't compute the intersection of meshes on the sphere" );
             runCtx->timer_pop();
 
@@ -1643,9 +1663,9 @@ int main( int argc, char* argv[] )
         }
         else
         {
-            // Compute intersections with MOAB with either the Kd-tree or the advancing front algorithm
+            // Compute intersections with MOAB with the search that was chosen
             runCtx->timer_push( "setup and compute mesh intersections" );
-            MB_CHK_SET_ERR( remapper.ComputeOverlapMesh( runCtx->kdtreeSearch, false ),
+            MB_CHK_SET_ERR( remapper.ComputeOverlapMesh( runCtx->search ),
                             "Failed to compute mesh intersections" );
             runCtx->timer_pop();
         }
