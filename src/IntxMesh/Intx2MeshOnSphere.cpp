@@ -1526,7 +1526,11 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
 
     if( include_edges )
     {
-        for( Range::iterator it = local_e.begin(); it != local_e.end(); ++it )
+        // Register every source edge of this rank, also those of its cells that stay out of the
+        // covering set, so that a received copy resolves to it instead of doubling the edge.
+        Range own_e;
+        MB_CHK_SET_ERR( mb->get_adjacencies( meshCells, 1, false, own_e, Interface::UNION ), "can't get source edges" );
+        for( Range::iterator it = own_e.begin(); it != own_e.end(); ++it )
         {
             EntityHandle q = *it;  // these are from source edge cells, local
             int gid_el;
@@ -1536,6 +1540,7 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
             // the edges might be shared, but set this anyway; I do not think we need it TODO: investigate if we need this
             MB_CHK_SET_ERR( mb->tag_set_data( sendProcTag, &q, 1, &my_rank ), "can't set sender for cell" );
         }
+        local_q.merge( local_e );  // the covering set needs the edges of the local cells too
     }
     // now look at all elements received through; we do not want to duplicate them
     n = TLq.get_n();  // number of elements received by this processor
@@ -1552,7 +1557,11 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         // do we already have a cell with this global ID, represented?
         // yes, it could happen for extraWork !
         if( ( globalID_to_eh.find( globalIdEl ) != globalID_to_eh.end() ) && ( !isEdge ) ) continue;
-        if( ( globalID_to_edgeh.find( globalIdEl ) != globalID_to_edgeh.end() ) && ( isEdge ) ) continue;
+        if( ( globalID_to_edgeh.find( globalIdEl ) != globalID_to_edgeh.end() ) && ( isEdge ) )
+        {
+            local_q.insert( globalID_to_edgeh[globalIdEl] );
+            continue;
+        }
         // construct the conn edge, triangle , quad or polygon
         EntityHandle new_conn[MAXEDGES];  // we should use std::vector with max_edges_1
         int nnodes = -1;

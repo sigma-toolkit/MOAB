@@ -1851,6 +1851,42 @@ void test_truncated_conforming_map_conserves_exactly_and_reports_drop()
     CHECK( ( Wc - We ).norm() / We.norm() < 1.5e-1 );
 }
 
+void test_tiled_conforming_map_matches_factored_one()
+{
+    Core core;  // initializes MOAB's error handler
+    TargetIncidenceOperator incidence;
+    Eigen::VectorXd multiplicity;
+    torus_incidence_operator( incidence, multiplicity );
+    RawUniqueEdgeMap raw_map;
+    Eigen::SparseMatrix< double, Eigen::RowMajor > divergence;
+    build_torus_materialize_fixtures( raw_map, divergence );
+    ConformingMapOptions options;
+    options.leaf_cells = 4;
+    for( int k = 0; k < 6; ++k )
+    {
+        options.tile_cells                    = k % 2 ? 1000 : 10;
+        options.relative_truncation_tolerance = k < 2 ? 0.0 : 1.0e-2;
+        // The divergence of a source edge inside one target cell is only the round-off of 1 - 1. It must not
+        // count as inconsistent (the factored solver refuses this one).
+        if( k == 4 )
+        {
+            std::vector< Eigen::Triplet< double > > round_off;
+            for( int j = 0; j < 3; ++j ) round_off.push_back( Eigen::Triplet< double >( 9 * j, j, 1.0e-17 ) );
+            divergence.setFromTriplets( round_off.begin(), round_off.end() );
+        }
+        MaterializedConformingMap factored, tiled;
+        CHECK_ERR( materialize_hdiv_conforming_map_tiled( NULL, raw_map, std::vector< char >(), incidence, divergence,
+                                                          incidence.target_cell_gids, options, tiled ) );
+        CHECK( tiled.diagnostics.max_conservation_residual <= 1.0e-14 );
+        if( k >= 4 ) continue;
+        CHECK_ERR( materialize_hdiv_conforming_map( raw_map, incidence, multiplicity, divergence, incidence.target_cell_gids,
+                                                    options, factored ) );
+        CHECK( ( Eigen::MatrixXd( factored.matrix ) - Eigen::MatrixXd( tiled.matrix ) ).cwiseAbs().maxCoeff() <= 1.0e-14 );
+        CHECK_EQUAL( factored.diagnostics.schur_components, tiled.diagnostics.schur_components );
+        CHECK_EQUAL( factored.diagnostics.schur_singular_components, tiled.diagnostics.schur_singular_components );
+    }
+}
+
 void test_truncated_conforming_map_diagnostics_monotone_in_tau()
 {
     TargetIncidenceOperator incidence;
@@ -2678,6 +2714,7 @@ int main()
     failures += RUN_TEST( test_materialized_conforming_map_options_overload_lossless_matches_legacy );
     failures += RUN_TEST( test_materialized_conforming_map_rejects_invalid_truncation_tolerance );
     failures += RUN_TEST( test_truncated_conforming_map_conserves_exactly_and_reports_drop );
+    failures += RUN_TEST( test_tiled_conforming_map_matches_factored_one );
     failures += RUN_TEST( test_truncated_conforming_map_diagnostics_monotone_in_tau );
     failures += RUN_TEST( test_truncated_conforming_map_rejects_infeasible_patch );
     failures += RUN_TEST( test_truncated_conforming_map_absorbs_roundoff_patch_inconsistency );

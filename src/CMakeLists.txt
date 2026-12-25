@@ -96,7 +96,15 @@ set(MOAB_LIB_SOURCES
         ReadUtil.hpp              ReadUtil.cpp
         ReaderWriterSet.cpp
         Remapping/MimeticEdgeMap.cpp
+        Remapping/MimeticEdgeMapParallel.cpp
         Remapping/MimeticSchurSolver.cpp
+        Remapping/MimeticTileColumns.cpp
+        Remapping/MimeticTileFronts.cpp
+        Remapping/MimeticTileMap.cpp
+        Remapping/MimeticTileNetwork.cpp
+        Remapping/MimeticTileOutside.cpp
+        Remapping/MimeticTileSolve.cpp
+        Remapping/MimeticTileTree.cpp
         ReorderTool.cpp
         ScdElementData.hpp        ScdElementData.cpp
         ScdInterface.cpp
