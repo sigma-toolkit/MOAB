@@ -61,6 +61,7 @@ void test_mimetic_truncation_sweep();
 void test_mimetic_partial_coverage();
 void test_mimetic_coastline();
 void test_mimetic_wachspress_basis_study();
+void test_mimetic_bit_for_bit_option();
 
 int main( int argc, char** argv )
 {
@@ -82,6 +83,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_mimetic_partial_coverage );
     REGISTER_TEST( test_mimetic_coastline );
     REGISTER_TEST( test_mimetic_wachspress_basis_study );
+    REGISTER_TEST( test_mimetic_bit_for_bit_option );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -1036,4 +1038,50 @@ void test_mimetic_wachspress_basis_study()
         CHECK( results[2][level].edgeFluxL2Rel < 1.02 * results[0][level].edgeFluxL2Rel );
         CHECK( results[2][level].rotationFluxL2Rel < 1.02 * results[0][level].rotationFluxL2Rel );
     }
+}
+
+// The bit for bit option on one rank, on a whole and on a regional source mesh: the map is the
+// projected one to round-off and meets the divergence constraint without the projection. The
+// harmonic basis and coastline mode need the projection and must be refused.
+void test_mimetic_bit_for_bit_option()
+{
+    CartVect center( 1.0, 0.6, 0.35 );
+    center.normalize();
+    const MimeticEdgeBasis bases[2] = { MIMETIC_WACHSPRESS_BASIS, MIMETIC_CONFORMING_HARMONIC_BASIS };
+    for( int regional = 0; regional < 2; ++regional )
+        for( int b = 0; b < 2; ++b )
+        {
+            Core core;
+#ifdef MOAB_HAVE_MPI
+            ParallelComm pcomm( &core, MPI_COMM_SELF );
+            TempestRemapper remapper( &core, &pcomm );
+#else
+            TempestRemapper remapper( &core );
+#endif
+            remapper.meshValidate = true;
+            CHECK_ERR( remapper.initialize() );
+            Range srcCells, srcEdges, tgtCells, tgtEdges;
+            CHECK_ERR( build_tagged_mesh( &core, &remapper, generate_cs_mesh, 6, Remapper::SourceMesh, srcCells,
+                                          srcEdges, regional ? &center : NULL, 0.9 ) );
+            CHECK_ERR( build_tagged_mesh( &core, &remapper, generate_cs_mesh, 8, Remapper::TargetMesh, tgtCells,
+                                          tgtEdges ) );
+            CHECK_ERR( remapper.ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true ) );
+            TempestOnlineMap map( &remapper );
+            CHECK_ERR( map.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", 0.0, false, bases[b] ) );
+            const Eigen::MatrixXd projected( map.GetMimeticEdgeMap().matrix );
+            CHECK_ERR( map.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", 0.0, false, bases[b],
+                                                       /*bitForBit=*/true ) );
+            CHECK( map.GetMimeticConstrainedCellCount() > 0 );
+            const Eigen::MatrixXd raw( map.GetMimeticEdgeMap().matrix );
+            const double difference = ( raw - projected ).cwiseAbs().maxCoeff();
+            const double residual   = map.GetMimeticEdgeMap().diagnostics.max_conservation_residual;
+            std::cout << "[mimetic-bfb] basis " << bases[b] << " regional " << regional << " difference " << difference
+                      << " residual " << residual << "\n";
+            CHECK( difference < 1.0e-12 );
+            CHECK( residual < 1.0e-12 );
+            CHECK_EQUAL( MB_FAILURE, map.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", 0.0, false,
+                                                                     MIMETIC_HARMONIC_BASIS, true ) );
+            CHECK_EQUAL( MB_FAILURE, map.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", 0.0, true,
+                                                                     bases[b], true ) );
+        }
 }

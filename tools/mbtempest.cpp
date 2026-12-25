@@ -156,6 +156,7 @@ class ToolContext
     double mimeticTruncation{ moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE };  ///< relative truncation of the
                                                                              ///< mimetic conforming map (0 = lossless)
     bool mimeticCoastline{ false };  ///< --method mimetic_coastline: source boundary is a no-flux coastline
+    bool mimeticBfB{ false };        ///< --mimetic_bfb: map with the same bits on any number of ranks
     std::string mimeticBasis{ "harmonic" };   ///< --mimetic_basis: harmonic | wachspress | conforming_harmonic
     double epsrel{ ReferenceTolerance };      ///< Tolerance for merging/matching intersection points (--tolerance)
     std::string areaMethodName{ "vos" };      ///< Spherical area formula (see --area_method)
@@ -449,6 +450,12 @@ class ToolContext
                                     "conforming_harmonic (harmonic with edge traces averaged between neighbouring "
                                     "cells). The last two need strictly convex source cells",
                                     &mimeticBasis );
+
+        opts.addOpt< void >( "mimetic_bfb",
+                             "Build the mimetic edge map from GLOBAL_IDs and coordinates only, with no projection or "
+                             "truncation, so that it has the same bits on any number of ranks. Needs mimetic_basis "
+                             "wachspress or conforming_harmonic",
+                             &mimeticBfB );
 
         opts.addOpt< int >( "limiter", "Apply nonlinear filter after linear map application", &useCAAS );
 
@@ -863,6 +870,9 @@ class ToolContext
             if( mimeticBasis != "harmonic" && mimeticBasis != "wachspress" && mimeticBasis != "conforming_harmonic" )
                 throw std::runtime_error( "Invalid mimetic_basis '" + mimeticBasis +
                                           "'. Must be one of: harmonic, wachspress, conforming_harmonic" );
+            if( mimeticBfB && ( mimeticBasis == "harmonic" || mimeticCoastline ) )
+                throw std::runtime_error( "mimetic_bfb needs mimetic_basis wachspress or conforming_harmonic, and does "
+                                          "not support mimetic_coastline" );
         }
 
         // Process DOF tag names
@@ -1842,7 +1852,8 @@ int main( int argc, char* argv[] )
                                     runCtx->mimeticBasis == "wachspress" ? moab::MIMETIC_WACHSPRESS_BASIS
                                     : runCtx->mimeticBasis == "conforming_harmonic"
                                         ? moab::MIMETIC_CONFORMING_HARMONIC_BASIS
-                                        : moab::MIMETIC_HARMONIC_BASIS ),
+                                        : moab::MIMETIC_HARMONIC_BASIS,
+                                    runCtx->mimeticBfB ),
                                 "Failed to generate mimetic edge-flux weights" );
                 const moab::MaterializedConformingMap& map     = weightMap->GetMimeticEdgeMap();
                 const moab::ConformingMapDiagnostics& d        = map.diagnostics;

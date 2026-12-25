@@ -188,6 +188,18 @@ class TempestOnlineMap : public OfflineMap
     ///     relative to the part of a column on the rank, so a larger value drops different
     ///     entries on the two ranks that share a target edge. The raw map is sparse without it.
     ///
+    ///     bitForBit builds a map whose every entry is the same in every bit on any number of
+    ///     ranks. The raw map is assembled in GLOBAL_ID order (`id_ordered` of
+    ///     moab::assemble_raw_unique_edge_map) and used as it is, without the conforming
+    ///     projection or truncation, so truncationTolerance is ignored. It needs a conforming basis
+    ///     (MIMETIC_WACHSPRESS_BASIS or MIMETIC_CONFORMING_HARMONIC_BASIS), whose raw map
+    ///     already meets the divergence constraint, and that is checked rather than corrected:
+    ///     the call fails if a constrained cell misses it by more than 1e-10. It does not support
+    ///     coastline mode. On more than one rank it also fails if a target edge lies along a source
+    ///     edge with only one cell in the covering mesh, so build that with nb_ghost_layers >= 1.
+    ///     The result also depends on every rank reading the same coordinates, connectivity and
+    ///     GLOBAL_IDs, and on one compiler and instruction set.
+    ///
     ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
     ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
@@ -199,7 +211,8 @@ class TempestOnlineMap : public OfflineMap
                                                 const std::string& tgtDofTagName = "GLOBAL_ID",
                                                 double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE,
                                                 bool coastline             = false,
-                                                moab::MimeticEdgeBasis basis = moab::MIMETIC_HARMONIC_BASIS );
+                                                moab::MimeticEdgeBasis basis = moab::MIMETIC_HARMONIC_BASIS,
+                                                bool bitForBit               = false );
 
     ///	<summary>
     ///		Apply the materialized mimetic H(div)-conforming map built by

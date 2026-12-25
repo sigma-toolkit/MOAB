@@ -1020,6 +1020,77 @@ ErrorCode overlap_area_in_source_chart( const SphericalP0Reconstruction& source_
     return MB_SUCCESS;
 }
 
+namespace
+{
+// Global ID of the source cell that supplies a segment's flux in an id ordered raw map (rule 2
+// of assemble_raw_unique_edge_map), 0 if there is none. The tests use only vertex coordinates,
+// always in the same order, so every rank that holds the cells makes the same choice.
+ErrorCode id_ordered_segment_owner( Interface* mb,
+                                    const EdgeIntersectionSegment& segment,
+                                    const std::map< int, SphericalP0Reconstruction >& reconstructions,
+                                    const std::map< int, const EdgeDof* >& source_edges,
+                                    const std::map< int, std::vector< int > >& cells_by_edge,
+                                    bool source_rim_is_boundary,
+                                    int& owner )
+{
+    owner = 0;
+    CartVect ends[2];
+    const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
+    MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, ends[0].array() ), "Failed to get target segment coordinates" );
+    ends[0].normalize();
+    ends[1].normalize();
+    CartVect middle = ends[0] + ends[1];
+    middle.normalize();
+
+    std::set< int > parents, edges;
+    for( size_t i = 0; i < segment.source_parent_gids.size(); ++i )
+    {
+        const std::map< int, SphericalP0Reconstruction >::const_iterator cell =
+            reconstructions.find( segment.source_parent_gids[i] );
+        if( cell == reconstructions.end() ) continue;
+        parents.insert( cell->first );
+        // The cell's own edges come first, before any of its neighbours'.
+        const std::vector< int >& gids = cell->second.source_edge_gids;
+        edges.insert( gids.begin(), gids.begin() + cell->second.chart_vertices.size() );
+    }
+    for( std::set< int >::const_iterator it = edges.begin(); it != edges.end(); ++it )
+    {
+        const EdgeDof& edge             = *source_edges.at( *it );
+        const EntityHandle edge_ends[2] = { edge.low_vertex, edge.high_vertex };
+        CartVect corner[2];
+        MB_CHK_SET_ERR( mb->get_coords( edge_ends, 2, corner[0].array() ), "Failed to get source edge coordinates" );
+        corner[0].normalize();
+        corner[1].normalize();
+        CartVect normal = corner[0] * corner[1];
+        normal.normalize();
+        CartVect center = corner[0] + corner[1];
+        center.normalize();
+        if( std::abs( normal % ends[0] ) > 1.0e-10 || std::abs( normal % ends[1] ) > 1.0e-10 ||
+            middle % center < corner[0] % center - 1.0e-12 )
+            continue;  // not along this edge
+        const std::vector< int >& cells = cells_by_edge.at( *it );
+        if( cells.size() < 2 && !source_rim_is_boundary )
+            MB_CHK_SET_ERR( MB_FAILURE, "An id ordered map needs both cells of source edge global ID "
+                                            << *it << ", but one is not in this rank's covering mesh. Build the "
+                                            << "covering mesh with nb_ghost_layers >= 1. If the edge is on the source "
+                                               "mesh boundary, this is supported only on one rank" );
+        owner = *std::min_element( cells.begin(), cells.end() );
+        return MB_SUCCESS;
+    }
+    for( std::set< int >::const_iterator it = parents.begin(); it != parents.end(); ++it )
+    {
+        const SphericalP0Reconstruction& cell = reconstructions.at( *it );
+        Eigen::Vector2d point;
+        MB_CHK_SET_ERR( project_point( middle, cell.frame_center, cell.frame_x, cell.frame_y, point ),
+                        "Failed to project target segment" );
+        if( !point_in_cell( point, cell.chart_vertices, 1.0e-9 ) ) continue;
+        owner = *it;
+        return MB_SUCCESS;
+    }
+    return MB_SUCCESS;
+}
+}  // namespace
+
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
@@ -1027,7 +1098,8 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         RawUniqueEdgeMap& map,
                                         double tolerance,
                                         MimeticEdgeBasis basis,
-                                        bool source_rim_is_boundary )
+                                        bool source_rim_is_boundary,
+                                        bool id_ordered )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble raw edge map with a null MOAB interface" );
     std::map< int, EntityHandle > source_cells;
@@ -1091,6 +1163,17 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
     }
     for( size_t i = 0; i < source_topology.edges().size(); ++i )
         map.source_edge_gids.push_back( source_topology.edges()[i].global_id );
+    std::map< int, const EdgeDof* > source_edges;         // these two only for an id ordered map
+    std::map< int, std::vector< int > > cell_gids_by_edge;
+    if( id_ordered )
+    {
+        for( size_t i = 0; i < source_topology.edges().size(); ++i )
+            source_edges[source_topology.edges()[i].global_id] = &source_topology.edges()[i];
+        for( std::map< int, SphericalP0Reconstruction >::const_iterator it = reconstructions.begin();
+             it != reconstructions.end(); ++it )
+            for( size_t k = 0; k < it->second.chart_vertices.size(); ++k )
+                cell_gids_by_edge[it->second.source_edge_gids[k]].push_back( it->first );
+    }
     std::map< std::pair< int, int >, double > entries;
     std::set< EntityHandle > covered;
     map.target_edge_fractions.assign( target_topology.edges().size(), 0.0 );
@@ -1110,12 +1193,27 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                                                          << " is outside [0, 1] for edge "
                                                                          << record.target_edge );
         double recovered_length = 0.0;
-        for( size_t segment_index = 0; segment_index < record.segments.size(); ++segment_index )
+        int orientation         = target_orientations[record.target_edge];
+        // An id ordered map walks the edge from its low to its high vertex global ID.
+        const bool backwards = id_ordered && orientation < 0;
+        if( backwards ) orientation = 1;
+        for( size_t step = 0; step < record.segments.size(); ++step )
         {
-            const EdgeIntersectionSegment& segment = record.segments[segment_index];
+            EdgeIntersectionSegment segment = record.segments[backwards ? record.segments.size() - 1 - step : step];
+            if( backwards ) std::swap( segment.start_vertex, segment.end_vertex );
             if( segment.source_parent_gids.empty() ) MB_CHK_SET_ERR( MB_FAILURE, "Target segment has no source parent" );
             int selected_gid = 0;
             SphericalP0Reconstruction* selected = NULL;
+            if( id_ordered )
+            {
+                MB_CHK_SET_ERR( id_ordered_segment_owner( mb, segment, reconstructions, source_edges, cell_gids_by_edge,
+                                                          source_rim_is_boundary, selected_gid ),
+                                "Failed to choose the source cell of a segment of target edge " << record.target_edge );
+                if( !selected_gid )
+                    MB_CHK_SET_ERR( MB_FAILURE,
+                                    "No source parent holds a segment of target edge " << record.target_edge );
+                selected = &reconstructions[selected_gid];
+            }
             // Probe the left side of the segment first (the coincident-edge ownership rule);
             // if no candidate owns it, the segment lies on the source domain's rim with source
             // only on the right, so take the flux from the side that exists.
@@ -1169,7 +1267,7 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
             for( Eigen::Index k = 0; k < functional.size(); ++k )
                 entries[std::make_pair( static_cast< int >( row_it->second ),
                                         selected->global_columns[static_cast< size_t >( k )] )] +=
-                    target_orientations[record.target_edge] * functional( k );
+                    orientation * functional( k );
             double xyz[6];
             const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
             MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, xyz ), "Failed to get segment coordinates for coverage" );
@@ -2083,6 +2181,59 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     if( num_source_edges > 0 ) d.mean_entries_per_column /= static_cast< double >( num_source_edges );
     d.correction_seconds = materialized.assembly_seconds - factorization_seconds;
 
+    return MB_SUCCESS;
+}
+
+ErrorCode materialize_raw_edge_map( const RawUniqueEdgeMap& raw_map,
+                                    const TargetIncidenceOperator& incidence,
+                                    const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                    const std::vector< int >& divergence_target_cell_gids,
+                                    MaterializedConformingMap& materialized,
+                                    double residual_tolerance )
+{
+    if( raw_map.weights.rows() != incidence.A.cols() || raw_map.weights.cols() != divergence_operator.cols() ||
+        incidence.A.rows() != divergence_operator.rows() || divergence_target_cell_gids != incidence.target_cell_gids )
+        MB_CHK_SET_ERR( MB_FAILURE, "Raw map, incidence operator and divergence operator do not match" );
+
+    materialized                  = MaterializedConformingMap();
+    materialized.matrix           = raw_map.weights;
+    materialized.target_edge_gids = raw_map.target_edge_gids;
+    materialized.source_edge_gids = raw_map.source_edge_gids;
+    materialized.raw_nonzeros = materialized.corrected_nonzeros = static_cast< size_t >( raw_map.weights.nonZeros() );
+    materialized.fill_ratio      = materialized.raw_nonzeros > 0 ? 1.0 : 0.0;
+    materialized.estimated_bytes =
+        static_cast< double >( materialized.raw_nonzeros ) * ( sizeof( double ) + sizeof( int ) ) +
+        static_cast< double >( raw_map.weights.rows() + 1 ) * sizeof( int );
+    materialized.assembly_seconds = 0.0;
+
+    ConformingMapDiagnostics& d = materialized.diagnostics;
+    std::vector< size_t > per_column( static_cast< size_t >( raw_map.weights.cols() ), 0 );
+    for( Eigen::Index row = 0; row < raw_map.weights.outerSize(); ++row )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( raw_map.weights, row ); it; ++it )
+            ++per_column[static_cast< size_t >( it.col() )];
+    if( !per_column.empty() )
+    {
+        d.max_entries_per_column  = *std::max_element( per_column.begin(), per_column.end() );
+        d.min_entries_per_column  = *std::min_element( per_column.begin(), per_column.end() );
+        d.mean_entries_per_column = static_cast< double >( materialized.raw_nonzeros ) / per_column.size();
+    }
+
+    const Eigen::SparseMatrix< double, Eigen::RowMajor > divergence = incidence.A * raw_map.weights;
+    const Eigen::SparseMatrix< double, Eigen::RowMajor > residual   = divergence - divergence_operator;
+    int worst_cell                                                  = 0;
+    for( Eigen::Index row = 0; row < residual.outerSize(); ++row )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( residual, row ); it; ++it )
+        {
+            const double size = std::isfinite( it.value() ) ? std::abs( it.value() )
+                                                            : std::numeric_limits< double >::infinity();
+            if( size <= d.max_conservation_residual ) continue;
+            d.max_conservation_residual = size;
+            worst_cell                  = incidence.target_cell_gids[static_cast< size_t >( row )];
+        }
+    if( d.max_conservation_residual > residual_tolerance )
+        MB_CHK_SET_ERR( MB_FAILURE, "The raw map misses the divergence of target cell global ID "
+                                        << worst_cell << " by " << d.max_conservation_residual << ", more than "
+                                        << residual_tolerance << ", so it cannot be used without the projection" );
     return MB_SUCCESS;
 }
 

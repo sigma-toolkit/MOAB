@@ -29,8 +29,12 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
                                                                      const std::string& tgtDofTagName,
                                                                      double truncationTolerance,
                                                                      bool coastline,
-                                                                     moab::MimeticEdgeBasis basis )
+                                                                     moab::MimeticEdgeBasis basis,
+                                                                     bool bitForBit )
 {
+    if( bitForBit && ( coastline || basis == moab::MIMETIC_HARMONIC_BASIS ) )
+        MB_CHK_SET_ERR( moab::MB_FAILURE, "A bit for bit mimetic map skips the conforming projection, which the "
+                                          "harmonic basis and coastline mode need" );
 #ifdef MOAB_HAVE_MPI
     // The no-flux edges are the source mesh's own boundary; a rank's covering mesh has
     // artificial boundaries that would be mistaken for coastline.
@@ -206,7 +210,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
     moab::RawUniqueEdgeMap rawMap;
     MB_CHK_SET_ERR( moab::assemble_raw_unique_edge_map( m_interface, m_mimeticSourceTopology, m_mimeticTargetTopology,
                                                         worker.edge_decompositions(), rawMap, areaTolerance, basis,
-                                                        rimIsBoundary ),
+                                                        rimIsBoundary, bitForBit ),
                     "Failed to assemble mimetic raw unique-edge map" );
 
     // Incidence (A), metric (M), and divergence (D) operators.
@@ -306,6 +310,14 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
 
     // Materialize the H(div)-conforming map W_c (sparse Schur solve, optional truncation
     // with exact local re-projection; see ConformingMapOptions).
+    if( bitForBit )
+    {
+        MB_CHK_SET_ERR( moab::materialize_raw_edge_map( rawMap, incidence, divergenceOperator, divergenceTargetCellGids,
+                                                        m_mimeticEdgeMap ),
+                        "Failed to use the raw mimetic edge map as the final map" );
+        m_mimeticEdgeMapGenerated = true;
+        return moab::MB_SUCCESS;
+    }
     moab::ConformingMapOptions options;
     options.apply_closed_sphere_projection = closedSphereTarget;
     options.relative_truncation_tolerance  = truncationTolerance;

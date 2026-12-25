@@ -202,7 +202,17 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
  * that a source edge with one incident cell is on the source mesh boundary, so the cell
  * keeps its own trace there. Pass false when the source is one rank's part of a distributed
  * mesh: such an edge may then have its other cell on another rank, and the call fails on
- * this rank if a segment uses a cell that has one. */
+ * this rank if a segment uses a cell that has one.
+ *
+ * `id_ordered` makes every entry depend only on coordinates and GLOBAL_IDs, so that it is the
+ * same in every bit on whichever rank it is computed. Two choices otherwise follow from local
+ * handles and connectivity. (1) The segments of a target edge are integrated and summed from
+ * its low to its high vertex GLOBAL_ID, whatever the edge's connectivity. (2) A segment that
+ * lies along a source edge takes its flux from the cell with the lower GLOBAL_ID of the two
+ * that share the edge. For the conforming bases, whose edge traces agree from both cells,
+ * this changes entries by round-off only. For MIMETIC_HARMONIC_BASIS the two traces differ,
+ * so rule 2 changes the rows of target edges that lie along source edges by more than that.
+ * With `source_rim_is_boundary` false, it is an error if such a source edge has one cell. */
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
@@ -210,7 +220,8 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         RawUniqueEdgeMap& map,
                                         double tolerance            = 5.0e-13,
                                         MimeticEdgeBasis basis      = MIMETIC_HARMONIC_BASIS,
-                                        bool source_rim_is_boundary = true );
+                                        bool source_rim_is_boundary = true,
+                                        bool id_ordered             = false );
 
 /** One target-cell/source-cell geometric overlap, with area measured in the
  * source cell's own gnomonic chart (the same chart/area convention used by
@@ -570,6 +581,18 @@ struct MaterializedConformingMap
     double assembly_seconds;
     ConformingMapDiagnostics diagnostics;
 };
+
+/** Use the raw map itself as the final map, with no projection and no truncation. Only for a
+ * raw map that already satisfies `A W = D` to round-off, as the raw maps of the conforming
+ * bases do. Nothing here corrects a violation, so the largest entry of `A W - D` is checked
+ * and the call fails if it exceeds `residual_tolerance`. It is reported in
+ * `max_conservation_residual`. The other arguments are as in `materialize_hdiv_conforming_map`. */
+ErrorCode materialize_raw_edge_map( const RawUniqueEdgeMap& raw_map,
+                                    const TargetIncidenceOperator& incidence,
+                                    const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                    const std::vector< int >& divergence_target_cell_gids,
+                                    MaterializedConformingMap& materialized,
+                                    double residual_tolerance = 1.0e-10 );
 
 /** Materialize `W_c` by solving `solve_hdiv_conforming_projection` once for
  * every unit column of `raw_map`, deterministically in column order.
