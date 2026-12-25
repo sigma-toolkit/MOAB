@@ -95,8 +95,9 @@ moab::TempestOnlineMap::TempestOnlineMap( moab::TempestRemapper* remapper ) : Of
     // set default order
     m_input_order = m_output_order = 1;
 
-    // unknown until a map file is read (ReadParallelMap sets it to n_a)
-    m_nTotDofs_SrcGlobal = -1;
+    // unknown until a map file is read (ReadParallelMap sets them to n_a and n_b)
+    m_nTotDofs_SrcGlobal  = -1;
+    m_nTotDofs_DestGlobal = -1;
 
     m_mimeticEdgeMapGenerated = false;
     m_mimeticConstrainedCells  = 0;
@@ -432,6 +433,7 @@ moab::ErrorCode moab::TempestOnlineMap::SetDOFmapAssociation( DiscretizationType
     m_destDiscType = destType;
     m_input_order  = srcOrder;
     m_output_order = destOrder;
+    m_nTotDofs_DestGlobal = -1;  // these weights are generated, not read from a file
 
     bool vprint = is_root && false;
 

@@ -48,6 +48,9 @@ static const std::string outFilenames[5] = { "outTempestCS.g", "outTempestRLL.g"
 
 void test_tempest_cs_create();
 void test_tempest_rll_create();
+#ifdef MOAB_HAVE_HDF5
+void test_write_loaded_map();
+#endif
 void test_tempest_ico_create();
 void test_tempest_mpas_create();
 void test_tempest_overlap_combinations();
@@ -69,6 +72,9 @@ int main( int argc, char** argv )
 #ifdef MOAB_HAVE_NETCDF
     REGISTER_TEST( test_tempest_cs_create );
     REGISTER_TEST( test_tempest_rll_create );
+#ifdef MOAB_HAVE_HDF5
+    REGISTER_TEST( test_write_loaded_map );
+#endif
     REGISTER_TEST( test_tempest_ico_create );
     REGISTER_TEST( test_tempest_mpas_create );
     REGISTER_TEST( test_tempest_overlap_combinations );
@@ -132,6 +138,132 @@ void test_tempest_rll_create()
     const double sphere_area = tempest_mesh.CalculateFaceAreas( false );
     CHECK_REAL_EQUAL( sphere_area, surface_area, 1e-10 );
 }
+
+#ifdef MOAB_HAVE_HDF5
+// Reads a SCRIP map with ReadParallelMap and writes it again. With the two meshes in a new
+// remapper, the .nc and .h5m files must hold the original weights and cell data. Without the
+// meshes, the write must return an error.
+void test_write_loaded_map()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    const std::string prefix   = "loaded_map_" + std::to_string( wrank );
+    const std::string files[3] = { prefix + "_original.nc", prefix + "_again.nc", prefix + "_again.h5m" };
+    const std::map< std::string, std::string > attributes;
+
+    moab::TempestOnlineMap::WeightMatrix weights[2];
+    std::vector< double > areaA[2], areaB[2];
+    // 0: generate and write. 1: read and write. 2: read the second file. 3: read without the meshes.
+    for( int step = 0; step < 4; ++step )
+    {
+        moab::Core* mb = new moab::Core;
+#ifdef MOAB_HAVE_MPI
+        moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+        moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+        moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+        remapper->meshValidate = true;
+        CHECK_ERR( remapper->initialize() );
+        if( step < 2 )
+        {
+            Mesh* source = new Mesh();  // owned by the remapper
+            Mesh* target = new Mesh();
+            CHECK_EQUAL( 0, GenerateCSMesh( *source, 4, "", "NetCDF4" ) );
+            CHECK_EQUAL( 0, GenerateICOMesh( *target, 4, true, "", "NetCDF4" ) );
+            remapper->SetMesh( moab::Remapper::SourceMesh, source );
+            CHECK_ERR( remapper->ConvertTempestMesh( moab::Remapper::SourceMesh ) );
+            remapper->SetMesh( moab::Remapper::TargetMesh, target );
+            CHECK_ERR( remapper->ConvertTempestMesh( moab::Remapper::TargetMesh ) );
+        }
+        if( step == 0 )
+        {
+            CHECK_ERR( remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 ) );
+            CHECK_ERR( remapper->ComputeOverlapMesh( true, false ) );
+        }
+
+        moab::TempestOnlineMap* map = new moab::TempestOnlineMap( remapper );
+        if( step == 0 )
+        {
+            GenerateOfflineMapAlgorithmOptions options;
+            options.nPin     = 1;
+            options.nPout    = 1;
+            options.fNoCheck = true;
+            CHECK_ERR( map->GenerateRemappingWeights( "fv", "fv", options ) );
+            CHECK_ERR( map->WriteParallelMap( files[0], attributes ) );
+        }
+        else
+        {
+            const int k = ( step == 2 ? 1 : 0 );
+            std::vector< int > owned;
+            int nA = 0, nB = 0;
+            CHECK_ERR( map->ReadParallelMap( files[k].c_str(), owned, 3, areaA[k], nA, areaB[k], nB ) );
+            weights[k] = map->GetWeightMatrix();
+            CHECK_EQUAL( 96, nA );
+            CHECK_EQUAL( 162, nB );
+        }
+        if( step == 1 )
+        {
+            CHECK_ERR( map->WriteParallelMap( files[1], attributes ) );
+            CHECK_ERR( map->WriteParallelMap( files[2], attributes ) );
+        }
+        if( step == 3 )
+        {
+            CHECK_EQUAL( moab::MB_FAILURE, map->WriteParallelMap( files[1], attributes ) );
+            CHECK_EQUAL( moab::MB_FAILURE, map->WriteParallelMap( files[2], attributes ) );
+        }
+        delete map;
+        delete remapper;
+#ifdef MOAB_HAVE_MPI
+        delete pcomm;
+#endif
+        delete mb;
+    }
+
+    const int nnz = weights[0].nonZeros();
+    CHECK( nnz > 0 );
+    CHECK_EQUAL( nnz, (int)weights[1].nonZeros() );
+    const std::vector< double > expectedValues( weights[0].valuePtr(), weights[0].valuePtr() + nnz );
+    const std::vector< int > expectedColumns( weights[0].innerIndexPtr(), weights[0].innerIndexPtr() + nnz );
+    CHECK( expectedValues == std::vector< double >( weights[1].valuePtr(), weights[1].valuePtr() + nnz ) );
+    CHECK( expectedColumns == std::vector< int >( weights[1].innerIndexPtr(), weights[1].innerIndexPtr() + nnz ) );
+    CHECK_EQUAL( 96, (int)areaA[0].size() );
+    CHECK_EQUAL( 162, (int)areaB[0].size() );
+    CHECK( areaA[0] == areaA[1] );
+    CHECK( areaB[0] == areaB[1] );
+
+    moab::Core reader;
+    CHECK_ERR( reader.load_file( files[2].c_str() ) );
+    moab::Tag metadata, values, gids;
+    int sizes[13];
+    const moab::EntityHandle root = 0;
+    CHECK_ERR( reader.tag_get_handle( "SMAT_DATA", 13, moab::MB_TYPE_INTEGER, metadata ) );
+    CHECK_ERR( reader.tag_get_data( metadata, &root, 1, sizes ) );
+    const int expected[13] = { 96, 162, 4, 6, 162, 96, nnz, 1, 1, 0, 0, 0, 0 };
+    for( int i = 0; i < 13; ++i )
+        CHECK_EQUAL( expected[i], sizes[i] );
+    CHECK_ERR( reader.tag_get_handle( "SMAT_VALS", 0, moab::MB_TYPE_DOUBLE, values, moab::MB_TAG_ANY ) );
+    CHECK_ERR( reader.tag_get_handle( "SourceGIDS", 0, moab::MB_TYPE_INTEGER, gids, moab::MB_TAG_ANY ) );
+    moab::Range sets;
+    CHECK_ERR( reader.get_entities_by_type_and_tag( 0, moab::MBENTITYSET, &values, nullptr, 1, sets ) );
+    CHECK_EQUAL( (size_t)1, sets.size() );
+    const moab::EntityHandle set = sets.front();
+    const void* data             = nullptr;
+    int length                   = 0;
+    CHECK_ERR( reader.tag_get_by_ptr( values, &set, 1, &data, &length ) );
+    CHECK_EQUAL( nnz, length );
+    const double* fileValues = static_cast< const double* >( data );
+    CHECK( expectedValues == std::vector< double >( fileValues, fileValues + nnz ) );
+    CHECK_ERR( reader.tag_get_by_ptr( gids, &set, 1, &data, &length ) );
+    CHECK_EQUAL( 96, length );
+    for( int i = 0; i < length; ++i )
+        CHECK_EQUAL( i, static_cast< const int* >( data )[i] );
+    for( const std::string& file : files )
+        remove( file.c_str() );
+}
+#endif  // MOAB_HAVE_HDF5
 
 void test_tempest_ico_create()
 {
