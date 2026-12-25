@@ -153,8 +153,13 @@ class TempestOnlineMap : public OfflineMap
     ///     GetMimeticSourceEdgeFractions /
     ///     GetMimeticTargetEdgeFractions and is also stored on the edges in the dense double tag
     ///     MIMETIC_COVERAGE_FRACTION. Target cells carry their covered area fraction in the
-    ///     same tag, exactly 1 only for the constrained cells. Fails only if no target cell is
+    ///     same tag, exactly 1 only for the constrained cells. Fails if no target cell is
     ///     covered completely.
+    ///
+    ///     The overlap mesh comes from a search for all overlapping pairs (the kd tree), because the
+    ///     advancing front misses pieces of an ocean mesh that land divides within one target cell.
+    ///     If the target covers the sphere, a warning tells when the overlap mesh does not hold
+    ///     all of the source area. With any other target this can't be checked.
     ///
     ///     coastline treats the source domain's boundary as a no-flux wall (a coastline): the
     ///     source rim edges are dropped from the map, since their DOFs are zero by assumption,

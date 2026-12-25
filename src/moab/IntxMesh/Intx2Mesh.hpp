@@ -141,6 +141,15 @@ class Intx2Mesh
         box_error = berror;
     }
 
+    /** Extra distance for `intersect_meshes_kdtree` to search around each target corner, 0 by
+     * default. The search radius is the mean side of the target cell. That can miss a source
+     * cell that is much larger, because the tree has the flat cell and not its bulge. A target
+     * corner outside the box around the whole tree by more than the margin finds nothing. */
+    void set_search_margin( double margin )
+    {
+        search_margin = margin;
+    }
+
     ErrorCode create_departure_mesh_2nd_alg( EntityHandle& euler_set, EntityHandle& covering_lagr_set );
 
     // in this method, used in parallel, each departure elements are already created, and at their
@@ -266,6 +275,8 @@ class Intx2Mesh
     // here silently loses a real overlap near a partition boundary. It is kept separate from
     // box_error on purpose: widening the coverage margin must not widen the correctness filter.
     double coverage_box_error;
+    // Extra distance to search around the target corners, see set_search_margin.
+    double search_margin;
     // Coverage margin actually in force. Falls back to box_error when the coverage boxes were
     // never built (serial paths, in-plane intersection), so behaviour there is unchanged.
     double coverage_box_tol() const

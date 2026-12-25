@@ -44,7 +44,7 @@ Intx2Mesh::Intx2Mesh( Interface* mbimpl )
     : mb( mbimpl ), mbs1( 0 ), mbs2( 0 ), outSet( 0 ), gid( 0 ), TgtFlagTag( 0 ), tgtParentTag( 0 ), srcParentTag( 0 ),
       countTag( 0 ), srcNeighTag( 0 ), tgtNeighTag( 0 ), neighTgtEdgeTag( 0 ), orgSendProcTag( 0 ), imaskTag( 0 ),
       tgtConn( nullptr ), srcConn( nullptr ), epsilon_1( 0.0 ), epsilon_area( 0.0 ), box_error( 0.0 ),
-      coverage_box_error( 0.0 ), localRoot( 0 ), my_rank( 0 )
+      coverage_box_error( 0.0 ), search_margin( 0.0 ), localRoot( 0 ), my_rank( 0 )
 #ifdef MOAB_HAVE_MPI
       ,
       parcomm( nullptr ), remote_cells( nullptr ), remote_cells_with_tracers( nullptr )
@@ -512,7 +512,8 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
         for( int i = 0; i < nnodes; i++ )
         {
             leaves.clear();
-            MB_CHK_SET_ERR( kd.distance_search( &positions[3 * i], av_len, leaves, tolerance, epsilon_1 ),
+            MB_CHK_SET_ERR( kd.distance_search( &positions[3 * i], av_len + search_margin, leaves,
+                                                tolerance + search_margin, epsilon_1 ),
                             "can't search for leaves" );
 
             for( std::vector< EntityHandle >::iterator j = leaves.begin(); j != leaves.end(); ++j )
