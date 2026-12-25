@@ -143,7 +143,7 @@ class TempestRemapper : public Remapper
      * @param radius_tgt Radius of the target mesh (default: 1.0)
      * @param boxeps Box epsilon value (default: 0.1)
      * @param regional_mesh Flag to indicate if the mesh is regional (default: false)
-     * @param gnomonic Flag to indicate if the mesh is gnomonic (default: true)
+     * @param gnomonic Use the gnomonic boxes, see CoverageHasNeighbors() (default: false)
      * @param nb_ghost_layers Number of ghost layers (default: 0)
      * @return ErrorCode indicating the status of the covering mesh construction
      */
@@ -162,7 +162,7 @@ class TempestRemapper : public Remapper
                                           double radius_tgt   = 1.0,
                                           double boxeps       = 0.1,
                                           bool regional_mesh  = false,
-                                          bool gnomonic       = true,
+                                          bool gnomonic       = false,
                                           int nb_ghost_layers = 0 );
 
     /**

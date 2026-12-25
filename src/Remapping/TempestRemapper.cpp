@@ -1866,7 +1866,10 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
 
         mbintx->set_coverage_dof_tag_name( m_srcDofTagName );
         MB_CHK_ERR( mbintx->construct_covering_set( m_source_set, m_covering_source_set, gnomonic, nb_ghost_layers ) );
-        m_overlap_only_coverage = gnomonic && size > 1;
+        // The gnomonic boxes of point clouds keep a margin. A rank without points cannot tell that it is one.
+        int cloud = point_cloud_target;
+        if( gnomonic ) MPI_Allreduce( MPI_IN_PLACE, &cloud, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+        m_overlap_only_coverage = gnomonic && size > 1 && !cloud;
 #ifdef MOAB_DBG
         std::stringstream filename;
         filename << "covering" << rank << ".h5m";

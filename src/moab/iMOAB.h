@@ -1132,11 +1132,12 @@ ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* 
  * cell. It is a poor fit on a sphere, so it over-selects. The gnomonic method also keeps one 2D
  * bounding box per cube panel, and leaves out the cells of the 3D method that cannot overlap the
  * target cells of the rank. So fewer source cells are migrated, and the map is the same in every
- * bit. The order of the cells in the overlap mesh can differ. A finite volume source of order 2 or
- * more, and the limiters with bounds from adjacent cells, read the neighbors of the overlapping
- * cells. Without ghost layers they need the 3D method, and return an error with the gnomonic one.
- * This mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
- * defaults to gnomonic.
+ * bit. The order of the cells in the overlap mesh can differ. Bilinear, Delaunay and inverse
+ * distance maps, a finite volume source of order 2 or more, and the limiters with bounds from
+ * adjacent cells read the neighbors of the overlapping cells. Without ghost layers they need the
+ * 3D method, and can return an error with the gnomonic one. The default is the 3D method, as in
+ * mbtempest without --gnomonic. It was the gnomonic one from 5.6.0 on, when the gnomonic boxes
+ * still had the margin that brings these neighbors.
  *
  * Requesting one or more source ghost layers forces the 3D method regardless of this setting.
  * Call before iMOAB_ComputeCoverageMesh() / iMOAB_ComputeMeshIntersectionOnSphere().
