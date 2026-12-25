@@ -18,6 +18,7 @@
 #include "moab/Remapping/Remapper.hpp"
 #include "moab/IntxMesh/Intx2MeshOnSphere.hpp"
 #include "moab/IntxMesh/IntxUtils.hpp"
+#include <limits>
 
 // Tempest includes
 #ifdef MOAB_HAVE_TEMPESTREMAP
@@ -397,6 +398,22 @@ class TempestRemapper : public Remapper
     moab::ErrorCode MeshHasBoundary( Remapper::IntersectionContext ctx, bool& hasBoundary );
 
     /**
+     * @brief Source ghost layers that the coverage set was made with. INT_MAX if no source cell can be
+     *        missing: on one rank, and with Intx2MeshOnSphere::FULL_COVERAGE.
+     */
+    int GetCoverageGhostLayers() const
+    {
+        return m_coverage_ghost_layers;
+    }
+
+    /**
+     * @brief Mark the coverage cells with a side where the coverage set ends and the source mesh does not.
+     *        What is on the other side is missing on this rank. Collective.
+     * @param[out] cut 1 or 0 for each cell, in TempestRemap face order
+     */
+    moab::ErrorCode FindCoverageCuts( std::vector< char >& cut );
+
+    /**
      * @brief Counts every change to the coverage set's contents. A communication graph built
      *        from the coverage (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) records the value
      *        it saw, so a receive through a graph older than the coverage can be refused
@@ -712,6 +729,7 @@ class TempestRemapper : public Remapper
     // cppcheck-suppress unusedStructMember
     OrderedEntities m_source_ordered, m_target_ordered, m_covering_source_ordered, m_overlap_ordered;
     int m_coverage_generation = 0;  // see GetCoverageGeneration()
+    int m_coverage_ghost_layers = std::numeric_limits< int >::max();  // see GetCoverageGhostLayers()
     int m_source_boundary_state = -1;  // see MeshHasBoundary(): -1 unknown, 0 closed, 1 boundary
     int m_target_boundary_state = -1;
 

@@ -800,6 +800,126 @@ moab::ErrorCode TempestRemapper::AppendCoverageEntities( const std::vector< moab
     return MB_SUCCESS;
 }
 
+// A side of one cell of this rank that no other cell of this rank uses
+struct SkinEdge
+{
+    EntityHandle vertices[2];
+    EntityHandle cell;
+};
+
+// This rank's skin: the mesh boundary plus the partition cuts
+static ErrorCode find_skin_edges( Interface* mb, const Range& cells, std::vector< SkinEdge >& skin )
+{
+    typedef std::map< std::pair< EntityHandle, EntityHandle >, std::pair< int, EntityHandle > > EdgeUse;
+    EdgeUse edgeUse;
+    std::vector< EntityHandle > storage;
+    for( Range::const_iterator it = cells.begin(); it != cells.end(); ++it )
+    {
+        const EntityHandle* conn = nullptr;
+        int nconn                = 0;
+        MB_CHK_ERR( mb->get_connectivity( *it, conn, nconn, true, &storage ) );
+        for( int j = 0; j < nconn; j++ )
+        {
+            EntityHandle a = conn[j], b = conn[( j + 1 ) % nconn];
+            if( a == b ) continue;  // degenerate (pole) edge of a collapsed quad
+            if( a > b ) std::swap( a, b );
+            std::pair< int, EntityHandle >& use = edgeUse[std::make_pair( a, b )];
+            use.first++;
+            use.second = *it;
+        }
+    }
+    for( EdgeUse::const_iterator kv = edgeUse.begin(); kv != edgeUse.end(); ++kv )
+    {
+        if( kv->second.first != 1 ) continue;
+        const SkinEdge edge = { { kv->first.first, kv->first.second }, kv->second.second };
+        // Two distinct vertices at one position (an unmerged pole) close the mesh geometrically.
+        double xyz[6];
+        MB_CHK_ERR( mb->get_coords( edge.vertices, 2, xyz ) );
+        if( xyz[0] == xyz[3] && xyz[1] == xyz[4] && xyz[2] == xyz[5] ) continue;
+        skin.push_back( edge );
+    }
+    return MB_SUCCESS;
+}
+
+#ifdef MOAB_HAVE_MPI
+// Keep the skin edges that no cell of another rank uses either, which are the boundary of the mesh
+static ErrorCode remove_partition_cuts( ParallelComm* pcomm, std::vector< SkinEdge >& skin )
+{
+    // An edge the partition cut in two carries one face on each of the two ranks that meet
+    // there, so a rank cannot tell it from a boundary edge by looking at its own share, nor
+    // at which ranks share its vertices: a hole whose rim lies along the cut has both
+    // endpoints shared and still has no second face anywhere. Sum the uses of each edge
+    // over the ranks instead. An edge is keyed by the (owning rank, owning handle) pair of
+    // each of its vertices, which every rank sharing that vertex agrees on; each rank sends
+    // its once-used edges to a rank derived from the key, and a key that arrives exactly
+    // once is used once in the whole mesh. Collective: every rank takes part, including one
+    // with no candidate edges at all.
+    moab::TupleList tl;
+    tl.initialize( 4, 0, 2, 0, std::max< size_t >( 1, skin.size() ) );
+    tl.enableWriteAccess();
+    tl.set_n( 0 );
+    for( size_t e = 0; e < skin.size(); e++ )
+    {
+        int pa = 0, pb = 0;
+        EntityHandle ha = 0, hb = 0;
+        MB_CHK_ERR( pcomm->get_owner_handle( skin[e].vertices[0], pa, ha ) );
+        MB_CHK_ERR( pcomm->get_owner_handle( skin[e].vertices[1], pb, hb ) );
+        if( pb < pa || ( pb == pa && hb < ha ) )
+        {
+            std::swap( pa, pb );
+            std::swap( ha, hb );
+        }
+        unsigned long long hash = 1469598103934665603ULL;
+        const unsigned long long parts[4] = { (unsigned long long)pa, (unsigned long long)ha,
+                                              (unsigned long long)pb, (unsigned long long)hb };
+        for( int q = 0; q < 4; q++ )
+        {
+            hash ^= parts[q];
+            hash *= 1099511628211ULL;
+        }
+        const unsigned n       = tl.get_n();
+        tl.vi_wr[4 * n]        = (int)( hash % (unsigned long long)pcomm->size() );
+        tl.vi_wr[4 * n + 1]    = pa;
+        tl.vi_wr[4 * n + 2]    = pb;
+        tl.vi_wr[4 * n + 3]    = (int)e;
+        tl.vul_wr[2 * n]       = ha;
+        tl.vul_wr[2 * n + 1]   = hb;
+        tl.inc_n();
+    }
+    ( pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+    // tuple to the key of its edge
+    auto key = [&tl]( unsigned i ) {
+        const std::array< unsigned long long, 4 > k = {
+            { (unsigned long long)tl.vi_wr[4 * i + 1], (unsigned long long)tl.vi_wr[4 * i + 2],
+              (unsigned long long)tl.vul_wr[2 * i], (unsigned long long)tl.vul_wr[2 * i + 1] } };
+        return k;
+    };
+    std::map< std::array< unsigned long long, 4 >, int > uses;
+    for( unsigned i = 0; i < tl.get_n(); i++ )
+        uses[key( i )]++;
+    // Send the boundary edges back to the ranks they came from
+    unsigned kept = 0;
+    for( unsigned i = 0; i < tl.get_n(); i++ )
+    {
+        if( uses[key( i )] != 1 ) continue;
+        for( int q = 0; q < 4; q++ )
+            tl.vi_wr[4 * kept + q] = tl.vi_wr[4 * i + q];
+        for( int q = 0; q < 2; q++ )
+            tl.vul_wr[2 * kept + q] = tl.vul_wr[2 * i + q];
+        kept++;
+    }
+    tl.set_n( kept );
+    ( pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+
+    std::vector< SkinEdge > boundary;
+    boundary.reserve( tl.get_n() );
+    for( unsigned i = 0; i < tl.get_n(); i++ )
+        boundary.push_back( skin[tl.vi_wr[4 * i + 3]] );
+    skin.swap( boundary );
+    return MB_SUCCESS;
+}
+#endif
+
 moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext ctx, bool& hasBoundary )
 {
     int* state                  = nullptr;
@@ -826,104 +946,15 @@ moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext 
         return MB_SUCCESS;
     }
 
-    // Edges used by exactly one local cell: this rank's skin, which is the mesh boundary plus
-    // the partition cuts.
-    std::vector< std::pair< EntityHandle, EntityHandle > > skin;
-    if( !pointCloud && !entities->empty() )
-    {
-        std::map< std::pair< EntityHandle, EntityHandle >, int > edgeUse;
-        std::vector< EntityHandle > storage;
-        for( Range::const_iterator it = entities->begin(); it != entities->end(); ++it )
-        {
-            const EntityHandle* conn = nullptr;
-            int nconn                = 0;
-            MB_CHK_ERR( m_interface->get_connectivity( *it, conn, nconn, true, &storage ) );
-            for( int j = 0; j < nconn; j++ )
-            {
-                EntityHandle a = conn[j], b = conn[( j + 1 ) % nconn];
-                if( a == b ) continue;  // degenerate (pole) edge of a collapsed quad
-                if( a > b ) std::swap( a, b );
-                edgeUse[std::make_pair( a, b )]++;
-            }
-        }
-        for( std::map< std::pair< EntityHandle, EntityHandle >, int >::const_iterator kv = edgeUse.begin();
-             kv != edgeUse.end(); ++kv )
-        {
-            if( kv->second != 1 ) continue;
-            const EntityHandle ev[2] = { kv->first.first, kv->first.second };
-            // Two distinct vertices at one position (an unmerged pole) close the mesh geometrically.
-            double xyz[6];
-            MB_CHK_ERR( m_interface->get_coords( ev, 2, xyz ) );
-            if( xyz[0] == xyz[3] && xyz[1] == xyz[4] && xyz[2] == xyz[5] ) continue;
-            skin.push_back( kv->first );
-        }
-    }
+    // This rank's skin, which is the mesh boundary plus the partition cuts.
+    std::vector< SkinEdge > skin;
+    if( !pointCloud ) MB_CHK_ERR( find_skin_edges( m_interface, *entities, skin ) );
 
-    int local = 0;
 #ifdef MOAB_HAVE_MPI
     if( is_parallel && m_pcomm )
-    {
-        // An edge the partition cut in two carries one face on each of the two ranks that meet
-        // there, so a rank cannot tell it from a boundary edge by looking at its own share, nor
-        // at which ranks share its vertices: a hole whose rim lies along the cut has both
-        // endpoints shared and still has no second face anywhere. Sum the uses of each edge
-        // over the ranks instead. An edge is keyed by the (owning rank, owning handle) pair of
-        // each of its vertices, which every rank sharing that vertex agrees on; each rank sends
-        // its once-used edges to a rank derived from the key, and a key that arrives exactly
-        // once is used once in the whole mesh. Collective: every rank takes part, including one
-        // with no candidate edges at all.
-        moab::TupleList tl;
-        tl.initialize( 3, 0, 2, 0, std::max< size_t >( 1, skin.size() ) );
-        tl.enableWriteAccess();
-        tl.set_n( 0 );
-        for( size_t e = 0; e < skin.size(); e++ )
-        {
-            int pa = 0, pb = 0;
-            EntityHandle ha = 0, hb = 0;
-            MB_CHK_ERR( m_pcomm->get_owner_handle( skin[e].first, pa, ha ) );
-            MB_CHK_ERR( m_pcomm->get_owner_handle( skin[e].second, pb, hb ) );
-            if( pb < pa || ( pb == pa && hb < ha ) )
-            {
-                std::swap( pa, pb );
-                std::swap( ha, hb );
-            }
-            unsigned long long hash = 1469598103934665603ULL;
-            const unsigned long long parts[4] = { (unsigned long long)pa, (unsigned long long)ha,
-                                                  (unsigned long long)pb, (unsigned long long)hb };
-            for( int q = 0; q < 4; q++ )
-            {
-                hash ^= parts[q];
-                hash *= 1099511628211ULL;
-            }
-            const unsigned n       = tl.get_n();
-            tl.vi_wr[3 * n]        = (int)( hash % (unsigned long long)size );
-            tl.vi_wr[3 * n + 1]    = pa;
-            tl.vi_wr[3 * n + 2]    = pb;
-            tl.vul_wr[2 * n]       = ha;
-            tl.vul_wr[2 * n + 1]   = hb;
-            tl.inc_n();
-        }
-        ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
-        std::map< std::array< unsigned long long, 4 >, int > uses;
-        for( unsigned i = 0; i < tl.get_n(); i++ )
-        {
-            const std::array< unsigned long long, 4 > key = { { (unsigned long long)tl.vi_wr[3 * i + 1],
-                                                                (unsigned long long)tl.vi_wr[3 * i + 2],
-                                                                (unsigned long long)tl.vul_wr[2 * i],
-                                                                (unsigned long long)tl.vul_wr[2 * i + 1] } };
-            uses[key]++;
-        }
-        for( std::map< std::array< unsigned long long, 4 >, int >::const_iterator kv = uses.begin();
-             kv != uses.end(); ++kv )
-            if( kv->second == 1 )
-            {
-                local = 1;
-                break;
-            }
-    }
-    else
+        MB_CHK_ERR( remove_partition_cuts( m_pcomm, skin ) );
 #endif
-        local = ( skin.empty() ? 0 : 1 );
+    const int local = ( skin.empty() ? 0 : 1 );
 
     int global = local;
 #ifdef MOAB_HAVE_MPI
@@ -932,6 +963,91 @@ moab::ErrorCode TempestRemapper::MeshHasBoundary( Remapper::IntersectionContext 
 #endif
     *state      = global;
     hasBoundary = ( global == 1 );
+    return MB_SUCCESS;
+}
+
+moab::ErrorCode TempestRemapper::FindCoverageCuts( std::vector< char >& cut )
+{
+    if( !m_covering_source ) MB_SET_ERR( MB_FAILURE, "FindCoverageCuts: there is no coverage mesh" );
+    const size_t ncells = m_covering_source->faces.size();
+    cut.assign( ncells, 0 );
+#ifdef MOAB_HAVE_MPI
+    if( m_coverage_ghost_layers == std::numeric_limits< int >::max() ) return MB_SUCCESS;  // it has every cell
+    if( ncells && m_covering_source->edgemap.empty() )
+        MB_SET_ERR( MB_FAILURE, "FindCoverageCuts: the coverage mesh needs its edge map" );
+
+    bool hasBoundary = false;
+    MB_CHK_ERR( MeshHasBoundary( Remapper::SourceMesh, hasBoundary ) );
+
+    // Sides of each coverage cell with nothing on the other side
+    std::vector< int > openSides( ncells, 0 );
+    for( EdgeMapConstIterator it = m_covering_source->edgemap.begin(); it != m_covering_source->edgemap.end(); ++it )
+        if( it->second[1] == InvalidFace && it->second[0] != InvalidFace ) openSides[it->second[0]]++;
+
+    if( !hasBoundary )
+    {
+        for( size_t i = 0; i < ncells; i++ )
+            cut[i] = ( openSides[i] > 0 );
+        return MB_SUCCESS;
+    }
+
+    // A side can also be open because the source mesh ends there. Count these sides for each source cell, and
+    // meet the coverage cells at a rank given by the global id: tuples hold that rank, the id, and a position in
+    // the coverage, or -1 for a boundary side.
+    std::vector< SkinEdge > skin;
+    MB_CHK_ERR( find_skin_edges( m_interface, m_source_entities, skin ) );
+    MB_CHK_ERR( remove_partition_cuts( m_pcomm, skin ) );
+
+    moab::TupleList tl;
+    tl.initialize( 3, 0, 0, 0, std::max< size_t >( 1, skin.size() + ncells ) );
+    tl.enableWriteAccess();
+    tl.set_n( 0 );
+    auto push = [&tl, this]( int gid, int position ) {
+        const unsigned n     = tl.get_n();
+        tl.vi_wr[3 * n]     = (int)( (unsigned)gid % (unsigned)size );
+        tl.vi_wr[3 * n + 1] = gid;
+        tl.vi_wr[3 * n + 2] = position;
+        tl.inc_n();
+    };
+    const Tag gidTag = m_interface->globalId_tag();
+    for( size_t e = 0; e < skin.size(); e++ )
+    {
+        int gid;
+        MB_CHK_ERR( m_interface->tag_get_data( gidTag, &skin[e].cell, 1, &gid ) );
+        push( gid, -1 );
+    }
+    for( size_t i = 0; i < ncells; i++ )
+    {
+        if( !openSides[i] ) continue;
+        int gid;
+        MB_CHK_ERR( m_interface->tag_get_data( gidTag, &m_covering_source_ordered.handles[i], 1, &gid ) );
+        push( gid, (int)i );
+    }
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+
+    // Answer each coverage cell with its number of boundary sides
+    std::map< int, int > boundarySides;
+    for( unsigned i = 0; i < tl.get_n(); i++ )
+        if( tl.vi_wr[3 * i + 2] < 0 ) boundarySides[tl.vi_wr[3 * i + 1]]++;
+    unsigned kept = 0;
+    for( unsigned i = 0; i < tl.get_n(); i++ )
+    {
+        if( tl.vi_wr[3 * i + 2] < 0 ) continue;
+        const std::map< int, int >::const_iterator sides = boundarySides.find( tl.vi_wr[3 * i + 1] );
+        const int from = tl.vi_wr[3 * i], position = tl.vi_wr[3 * i + 2];
+        tl.vi_wr[3 * kept]     = from;
+        tl.vi_wr[3 * kept + 1] = ( sides == boundarySides.end() ? 0 : sides->second );
+        tl.vi_wr[3 * kept + 2] = position;
+        kept++;
+    }
+    tl.set_n( kept );
+    ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+    for( unsigned i = 0; i < tl.get_n(); i++ )
+    {
+        const int position = tl.vi_wr[3 * i + 2];
+        cut[position]      = ( openSides[position] > tl.vi_wr[3 * i + 1] );
+    }
+#endif
     return MB_SUCCESS;
 }
 
@@ -1477,6 +1593,8 @@ void TempestRemapper::SetMeshSet( Remapper::IntersectionContext ctx /* Remapper:
     else if( ctx == Remapper::CoveringMesh )
     {
         m_covering_source_set = mset;
+        // It can hold as little as the source cells of a map that was read from a file
+        m_coverage_ghost_layers = size > 1 ? 0 : std::numeric_limits< int >::max();
         if( entities )
         {
             m_covering_source_entities = *entities;
@@ -1866,6 +1984,9 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
 
         mbintx->set_coverage_dof_tag_name( m_srcDofTagName );
         MB_CHK_ERR( mbintx->construct_covering_set( m_source_set, m_covering_source_set, gnomonic, nb_ghost_layers ) );
+        m_coverage_ghost_layers = size > 1 && nb_ghost_layers != Intx2MeshOnSphere::FULL_COVERAGE
+                                      ? nb_ghost_layers
+                                      : std::numeric_limits< int >::max();
 #ifdef MOAB_DBG
         std::stringstream filename;
         filename << "covering" << rank << ".h5m";

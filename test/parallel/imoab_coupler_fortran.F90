@@ -186,6 +186,9 @@ program imoab_coupler_fortran
    end if
 
    if (cplComm .NE. MPI_COMM_NULL) then
+      ! the bilinear map reads the neighbors of the source cells
+      ierr = iMOAB_SetMapGhostLayers(cplAtmOcnPID, 1, 0)
+      call errorout(ierr, 'cannot set the ghost layers of the map')
       ierr = iMOAB_ComputeMeshIntersectionOnSphere(cplAtmPID, cplOcnPID, cplAtmOcnPID)
       ! coverage mesh was computed here, for cplAtmPID, atm on coupler pes
       ! basically, atm was redistributed according to target (ocean) partition, to "cover" the

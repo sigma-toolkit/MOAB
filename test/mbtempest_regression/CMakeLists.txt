@@ -1546,23 +1546,22 @@ foreach( fvmeth bilin delaunay intbilin invdist )
     DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np4")
 endforeach()
 
-# For this mesh pair, box-based coverage supplies enough source cells even with
-# zero ghost layers. Check the resulting map against serial; this is not a
-# fixture with a deliberately truncated stencil and must not use WILL_FAIL.
+# One ghost layer is the least that a bilinear map accepts on more than one rank, and fewer is an
+# error (map_ghost_layers_test). Check that it gives the serial map.
 foreach( fvmeth bilin )
-  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost
+  add_mbtempest_mpi_test(NAME mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_ghost1
     NPROCS 2
     ARGS -t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --fvmethod ${fvmeth}
-         --ghost 0 --verify --var SH -f map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+         --ghost 1 --verify --var SH -f map_ne30_rll90_fv_fv_${fvmeth}_np2_ghost1.nc
     LABELS "mbtempest_fvmethod"
     DEPENDS "mbtempest_partition_ne30_rll90_np2")
   add_map_compare_test(CHECK_FIELDS
-    NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np2_noghost
+    NAME mbtempest_compare_ne30_rll90_fv_fv_${fvmeth}_serial_vs_np2_ghost1
     MAP1 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}.nc
-    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}_np2_noghost.nc
+    MAP2 ${MBTEMPEST_TEST_DIR}/map_ne30_rll90_fv_fv_${fvmeth}_np2_ghost1.nc
     TOL 0.0
     LABELS "mbtempest_parallel"
-    DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_noghost")
+    DEPENDS "mbtempest_remap_ne30_rll90_fv_fv_${fvmeth};mbtempest_remap_ne30_rll90_fv_fv_${fvmeth}_np2_ghost1")
 endforeach()
 
 # Order-1 FV-FV at 4 ranks for the remaining mesh pairs that only had np2, so every FV-FV

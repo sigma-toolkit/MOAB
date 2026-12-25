@@ -1111,12 +1111,15 @@ ErrCode iMOAB_MergeVertices( iMOAB_AppID pid );
  * @brief Set the number of ghost layers for the map.
  *
  * Call before iMOAB_ComputeMeshIntersectionOnSphere(), which builds the coverage mesh with this
- * many layers of source cells around each rank's share (none unless called). The conservative
- * FV and SE maps need none. The FV methods whose stencils read the coverage mesh (bilin,
- * intbilin, delaunay, invdist) may need a halo on more than one rank: when the coverage is cut
- * inside a stencil, iMOAB_ComputeScalarProjectionWeights() fails and names this call with the
- * halo mbtempest selects (2 layers for bilin and intbilin, 3 for delaunay and invdist). A value
- * of -2 gives every rank the whole source mesh.
+ * many layers of source cells around each rank's share (none unless called). An FV source of order
+ * 1 and an SE source need none. On more than one rank the other maps from an FV source need
+ *   - bilin, intbilin, intbilingb and delaunay: 1 layer or more
+ *   - invdist: 2 layers or more
+ *   - order p above 1: p - 1 layers or more
+ * With fewer layers iMOAB_ComputeScalarProjectionWeights() returns an error on every rank. It also
+ * does if a stencil still meets the end of the coverage mesh, which can happen near a coast. More
+ * layers never change a map that is complete. The limiters with bounds from adjacent cells need 1
+ * layer, and 1 more for each further iteration. A value of -2 gives every rank the whole source mesh.
  *
  * @param[in] pid (iMOAB_AppID) The unique pointer to the map application ID.
  * @param[in] n_src_ghost_layers (int*) The number of ghost layers for source.
@@ -1128,10 +1131,13 @@ ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* 
 /**
  * @brief Choose how covering-set membership is decided for the next coverage computation.
  *
- * The gnomonic method keeps one 2D bounding box per cube panel: tighter around a curved
- * patch, so fewer source cells are migrated. The 3D method keeps a single axis-aligned box
- * per rank: simpler, but a poor fit on a sphere, so it over-selects and migrates more. This
- * mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
+ * The 3D method keeps a single axis-aligned box per rank, with a margin of the largest source
+ * cell. It is a poor fit on a sphere, so it over-selects. The gnomonic method also keeps one 2D
+ * bounding box per cube panel, and leaves out the cells of the 3D method that cannot overlap the
+ * target cells of the rank. So fewer source cells are migrated, and the map is the same in every
+ * bit. The order of the cells in the overlap mesh can differ. Maps that read the neighbors of the
+ * overlapping cells need ghost layers with both methods, see iMOAB_SetMapGhostLayers().
+ * This mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
  * defaults to gnomonic.
  *
  * Requesting one or more source ghost layers forces the 3D method regardless of this setting.
