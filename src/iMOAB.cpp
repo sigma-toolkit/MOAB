@@ -7120,7 +7120,7 @@ static ErrCode ComputeRowBounds( iMOAB_AppID pid_intersection,
                                  const iMOAB_String upper_bound_tag_name )
 {
     assert( solution_weights_identifier && strlen( solution_weights_identifier ) );
-    assert( source_solution_tag_name && strlen( source_solution_tag_name ) );
+    assert( srcTag );
     assert( lower_bound_tag_name && strlen( lower_bound_tag_name ) );
     assert( upper_bound_tag_name && strlen( upper_bound_tag_name ) );
 
