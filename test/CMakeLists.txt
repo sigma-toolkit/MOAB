@@ -97,6 +97,10 @@ if(MOAB_HAVE_TEMPESTREMAP)
     target_link_libraries( ${base} MOAB ${TEMPESTREMAP_LIBRARIES} )
     add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
   endforeach()
+  if( MOAB_HAVE_MPI AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 4 )
+    add_test( test_overlap_recovery_np4 ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 4 ${MPIEXEC_PREFLAGS}
+              ${EXECUTABLE_OUTPUT_PATH}/test_remapping ${MPIEXEC_POSTFLAGS} test_overlap_recovery )
+  endif()
 
 endif()
 

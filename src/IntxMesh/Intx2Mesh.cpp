@@ -285,6 +285,27 @@ ErrorCode Intx2Mesh::DetermineOrderedNeighbors( EntityHandle inputSet, int max_e
     return MB_SUCCESS;
 }
 
+// The most that a cell on the sphere bulges above its flat corners: R * ( 1 - cos( r ) ), with r the
+// angle from the center of the corners to the farthest one.
+static ErrorCode largest_bulge( Interface* mb, const Range& cells, double& bulge )
+{
+    for( Range::const_iterator it = cells.begin(); it != cells.end(); ++it )
+    {
+        const EntityHandle* conn = nullptr;
+        int nnodes               = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( *it, conn, nnodes ), "can't get connectivity" );
+        std::vector< CartVect > corners( nnodes );
+        MB_CHK_SET_ERR( mb->get_coords( conn, nnodes, corners[0].array() ), "can't get coordinates" );
+        CartVect center( 0. );
+        for( int j = 0; j < nnodes; j++ )
+            center += corners[j];
+        center.normalize();
+        for( int j = 0; j < nnodes; j++ )
+            bulge = std::max( bulge, corners[j].length() - center % corners[j] );
+    }
+    return MB_SUCCESS;
+}
+
 /**
  * Slow KD-tree-based mesh intersection routine (no advancing-front).
  *
@@ -467,6 +488,24 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
     box_error = min_box_eps;
 #endif
 
+    // The boxes that select pairs of cells are around the corners, and a cell on the sphere bulges out
+    // of its box. The boxes of two cells that overlap are at most the sum of their bulges apart. The
+    // sag of the longest side is less than that, and the search below does not use it at all.
+    double bulge = 0.;
+    if( complete_overlap )
+    {
+        double bulges[2] = { 0., 0. };  // largest of the source and of the target cells
+        MB_CHK_SET_ERR( largest_bulge( mb, rs1, bulges[0] ), "can't measure source cells" );
+        MB_CHK_SET_ERR( largest_bulge( mb, rs2, bulges[1] ), "can't measure target cells" );
+#ifdef MOAB_HAVE_MPI
+        const double local[2] = { bulges[0], bulges[1] };
+        if( nullptr != parcomm ) MPI_Allreduce( local, bulges, 2, MPI_DOUBLE, MPI_MAX, parcomm->comm() );
+#endif
+        bulge     = bulges[0] + bulges[1];
+        box_error = std::max( box_error, bulge );
+        tolerance = std::numeric_limits< double >::max();  // only the distance limits the search
+    }
+
     // create the kd tree on source cells, and intersect all targets in an expensive loop
     // build a kd tree with the rs1 (source) cells
     FileOptions kdOpts( "PLANE_SET=1;SPLITS_PER_DIR=2;SPHERICAL;RADIUS=1.0;" );
@@ -505,6 +544,17 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
             av_len += sqrt( len1 );
         }
         if( nnodes > 0 ) av_len /= nnodes;
+        if( complete_overlap )
+        {
+            // any point of the flat cell is within its radius of a corner
+            CartVect center( 0. );
+            for( int k = 0; k < nnodes; k++ )
+                center += CartVect( &positions[3 * k] );
+            center /= nnodes;
+            for( int k = 0; k < nnodes; k++ )
+                av_len = std::max( av_len, ( CartVect( &positions[3 * k] ) - center ).length() );
+            av_len += bulge;
+        }
         // find leaves within a distance from each vertex of target
         // in those leaves, collect all cells; we will try for an intx in there
         Range close_source_cells;

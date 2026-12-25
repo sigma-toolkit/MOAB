@@ -52,6 +52,7 @@ void test_tempest_ico_create();
 void test_tempest_mpas_create();
 void test_tempest_overlap_combinations();
 void test_tempest_to_moab_convert();
+void test_overlap_recovery();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
 void test_pnetcdf_parallel_read();
@@ -83,11 +84,137 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_mimetic_edge_weights_generate_and_apply );
 #endif
 
+    REGISTER_TEST( test_overlap_recovery );
+
     int result = RUN_TESTS( argc, argv );
 #ifdef MOAB_HAVE_MPI
     MPI_Finalize();
 #endif
     return result;
+}
+
+// Adds this rank's share of a cubed sphere with n by n cells on each face to one of the remapper's sets.
+static void add_cubed_sphere( moab::Interface* mb,
+#ifdef MOAB_HAVE_MPI
+                              moab::ParallelComm* pcomm,
+#endif
+                              moab::EntityHandle set,
+                              int n )
+{
+    int rank = 0, size = 1;
+#ifdef MOAB_HAVE_MPI
+    rank = pcomm->rank();
+    size = pcomm->size();
+#endif
+    Mesh mesh;
+    CHECK_EQUAL( 0, GenerateCSMesh( mesh, n, "", "NetCDF4" ) );
+    const size_t cells = mesh.faces.size();
+    std::vector< moab::EntityHandle > vertex( mesh.nodes.size(), 0 );
+    moab::Range mine;
+    for( size_t f = cells * rank / size; f < cells * ( rank + 1 ) / size; ++f )
+    {
+        moab::EntityHandle conn[4], cell;
+        for( int k = 0; k < 4; ++k )
+        {
+            const int node = mesh.faces[f][k];
+            if( !vertex[node] )
+            {
+                const double xyz[3] = { mesh.nodes[node].x, mesh.nodes[node].y, mesh.nodes[node].z };
+                const int id        = node + 1;
+                CHECK_ERR( mb->create_vertex( xyz, vertex[node] ) );
+                CHECK_ERR( mb->tag_set_data( mb->globalId_tag(), &vertex[node], 1, &id ) );
+            }
+            conn[k] = vertex[node];
+        }
+        const int id = static_cast< int >( f ) + 1;
+        CHECK_ERR( mb->create_element( moab::MBQUAD, conn, 4, cell ) );
+        CHECK_ERR( mb->tag_set_data( mb->globalId_tag(), &cell, 1, &id ) );
+        mine.insert( cell );
+    }
+    CHECK_ERR( mb->add_entities( set, mine ) );
+#ifdef MOAB_HAVE_MPI
+    if( size > 1 ) CHECK_ERR( pcomm->resolve_shared_ents( 0, mine, 2, 1 ) );
+#endif
+}
+
+// The global area of the overlap mesh of two cubed spheres, and the corners of this rank's cells in order.
+static double overlap_mesh( int source, int target, bool kdtree, bool recovery, std::vector< double >& corners )
+{
+    moab::Interface* mb = new moab::Core;
+#ifdef MOAB_HAVE_MPI
+    moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_WORLD );
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+    moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+    remapper->constructEdgeMap = true;
+    CHECK_ERR( remapper->initialize() );
+    const moab::Remapper::IntersectionContext meshes[2] = { moab::Remapper::SourceMesh, moab::Remapper::TargetMesh };
+    for( int m = 0; m < 2; ++m )
+        add_cubed_sphere( mb,
+#ifdef MOAB_HAVE_MPI
+                          pcomm,
+#endif
+                          remapper->GetMeshSet( meshes[m] ), m ? target : source );
+    remapper->SetOverlapRecovery( recovery );
+    CHECK_ERR( remapper->ConstructCoveringSet( 1e-12, 1.0, 1.0, 1e-7, false, false, 0 ) );
+    CHECK_ERR( remapper->ComputeOverlapMesh( kdtree, false ) );
+
+    // pieces that other ranks made are here too, marked with ORIG_PROC
+    moab::Range cells;
+    CHECK_ERR( mb->get_entities_by_dimension( remapper->GetMeshSet( moab::Remapper::OverlapMesh ), 2, cells ) );
+    moab::Tag copyTag     = 0;
+    const bool has_copies = moab::MB_SUCCESS == mb->tag_get_handle( "ORIG_PROC", copyTag );
+    moab::IntxAreaUtils areas;
+    double area = 0;
+    corners.clear();
+    for( moab::Range::iterator it = cells.begin(); it != cells.end(); ++it )
+    {
+        int origin = -1;
+        if( has_copies ) mb->tag_get_data( copyTag, &( *it ), 1, &origin );
+        if( origin >= 0 ) continue;
+        const moab::EntityHandle* conn = NULL;
+        int count                      = 0;
+        CHECK_ERR( mb->get_connectivity( *it, conn, count ) );
+        std::vector< double > xyz( 3 * count );
+        CHECK_ERR( mb->get_coords( conn, count, xyz.data() ) );
+        area += areas.area_spherical_polygon( xyz.data(), count, 1.0 );
+        corners.insert( corners.end(), xyz.begin(), xyz.end() );
+    }
+#ifdef MOAB_HAVE_MPI
+    const double local = area;
+    MPI_Allreduce( &local, &area, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD );
+#endif
+    delete remapper;
+#ifdef MOAB_HAVE_MPI
+    delete pcomm;
+#endif
+    delete mb;
+    return area;
+}
+
+// Overlap that the usual intersection misses is found again, unless this is turned off. A complete
+// overlap mesh is the same in every bit either way. Works on any number of ranks.
+void test_overlap_recovery()
+{
+    struct
+    {
+        int source, target;
+        bool kdtree;
+        double missing;  // without the repair
+    } const cases[] = { { 4, 6, true, 0.1016 },  { 6, 4, true, 0.1016 },  { 4, 6, false, 0.1016 },
+                        { 4, 15, true, 0.0079 }, { 3, 30, true, 0.2622 }, { 3, 30, false, 0.0 },
+                        { 8, 10, true, 0.0 },    { 8, 10, false, 0.0 },   { 16, 5, true, 0.0 },
+                        { 12, 12, true, 0.0 } };
+    for( size_t c = 0; c < sizeof( cases ) / sizeof( cases[0] ); ++c )
+    {
+        std::vector< double > usual, repaired;
+        const double without = overlap_mesh( cases[c].source, cases[c].target, cases[c].kdtree, false, usual );
+        const double with    = overlap_mesh( cases[c].source, cases[c].target, cases[c].kdtree, true, repaired );
+        CHECK_REAL_EQUAL( surface_area - cases[c].missing, without, cases[c].missing > 0 ? 1e-4 : 1e-10 );
+        CHECK_REAL_EQUAL( surface_area, with, 1e-10 );
+        if( cases[c].missing == 0 ) CHECK( usual == repaired );
+    }
 }
 
 // All tests below generate/write/load TempestRemap meshes in NetCDF formats and are only

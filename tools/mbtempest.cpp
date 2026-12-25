@@ -144,6 +144,7 @@ class ToolContext
     bool rrmGrids{ false };                   ///< Flag to use RRM (Regional Refinement Meshes)
     bool kdtreeSearch{ true };                ///< Enable KD-tree for spatial searches
     bool advFrontSearch{ false };             ///< Set by "--advfront/-a"; disables kdtreeSearch after parsing
+    bool noOverlapRecovery{ false };          ///< Set by "--no-overlap-recovery"; only warn about missing overlap
     bool fCheck{ false };                     ///< Enable additional checking during remapping
     bool fListDiagnostics{ false };           ///< --diagnostics: list the debugging dumps and exit
     std::string solnOutputPrefix;             ///< --soln_output: write verify meshes with solution tags
@@ -321,6 +322,14 @@ class ToolContext
                              "Use the advancing front intersection instead of the Kd-tree based algorithm to compute "
                              "mesh intersections.",
                              &advFrontSearch );
+
+        opts.addOpt< void >( "no-overlap-recovery",
+                             "Do not repair the overlap mesh if some of its area is missing, only print a warning. "
+                             "By default the intersection is then repeated with a more careful search, which changes "
+                             "the map of such a pair. Area can go missing between coarse meshes, such as cubed "
+                             "spheres with 4 and 6 cells on a side. A complete overlap mesh is never changed. The "
+                             "check needs a source or a target that covers the sphere.",
+                             &noOverlapRecovery );
 
         opts.addOpt< std::string >( "intx,i", "Output TempestRemap intersection mesh filename", &intxFilename );
 
@@ -1607,6 +1616,7 @@ int main( int argc, char* argv[] )
             runCtx->useGnomonicProjection = false;
         }
         remapper.SetSourceDofTagName( runCtx->doftag_names[0] );
+        remapper.SetOverlapRecovery( !runCtx->noOverlapRecovery );
         MB_CHK_SET_ERR( remapper.ConstructCoveringSet( runCtx->epsrel, 1.0, 1.0, runCtx->boxeps, runCtx->rrmGrids,
                                                        runCtx->useGnomonicProjection, runCtx->nlayers,
                                                        isMimeticMethod ),

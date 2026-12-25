@@ -126,6 +126,7 @@ struct TempestMapAppData
     // fit around a curved patch, so it over-selects). Mirrors mbtempest's --gnomonic, which
     // defaults the other way. Ghost layers force the 3D path regardless.
     bool use_gnomonic_coverage;
+    bool overlap_recovery;  // repair incomplete overlap meshes, see iMOAB_SetOverlapRecovery
     iMOAB_EntityType source_entity_type;  // entity type for source in remap (default: IMOAB_FACE_ENTITY)
     iMOAB_EntityType target_entity_type;  // entity type for target in remap (default: IMOAB_FACE_ENTITY)
 };
@@ -530,6 +531,7 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
     app_data.tempestData.num_src_ghost_layers = 0;
     app_data.tempestData.num_tgt_ghost_layers = 0;
     app_data.tempestData.use_gnomonic_coverage = true;  // historical iMOAB default
+    app_data.tempestData.overlap_recovery      = true;
     app_data.tempestData.source_entity_type   = IMOAB_FACE_ENTITY;  // default: faces
     app_data.tempestData.target_entity_type   = IMOAB_FACE_ENTITY;  // default: faces
 #endif
@@ -6180,6 +6182,15 @@ ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic )
     return moab::MB_SUCCESS;
 }
 
+ErrCode iMOAB_SetOverlapRecovery( iMOAB_AppID pid, int* enabled )
+{
+    appData& data = context.appDatas[*pid];
+
+    data.tempestData.overlap_recovery = ( *enabled != 0 );
+
+    return moab::MB_SUCCESS;
+}
+
 ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMOAB_AppID pid_intx )
 {
     // Default constant parameters
@@ -6421,6 +6432,7 @@ ErrCode iMOAB_ComputeMeshIntersectionOnSphere( iMOAB_AppID pid_src, iMOAB_AppID 
 
     // Next, compute intersections with MOAB.
     // for bilinear, this is an overkill
+    tdata.remapper->SetOverlapRecovery( tdata.overlap_recovery );
     MB_CHK_ERR( tdata.remapper->ComputeOverlapMesh( use_kdtree_search, false ) );
 
     // Mapping computation done

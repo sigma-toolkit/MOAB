@@ -73,6 +73,41 @@ double Intx2MeshOnSphere::setup_tgt_cell( EntityHandle tgt, int& nsTgt )
     return cellArea;
 }
 
+// Adds the corners of X that lie on a side of Y but are outside of Y by round-off, at most by the
+// distance `limit`. The other tests can lose such a corner, and a part of the overlap with it. A
+// corner that is within `merge` of one of the points found so far is not needed, so that overlap that
+// is complete already does not change.
+static void add_corners_on_sides( const double* X,
+                                  int nX,
+                                  const double* Y,
+                                  int nY,
+                                  double limit,
+                                  double merge,
+                                  double* P,
+                                  int& nP,
+                                  int* mark )
+{
+    for( int i = 0; i < nX; i++ )
+    {
+        const double* A = X + 2 * i;
+        bool keep       = true;
+        for( int j = 0; j < nY && keep; j++ )
+        {
+            const double *B = Y + 2 * j, *C = Y + 2 * ( ( j + 1 ) % nY );
+            const double area2 = ( B[0] - A[0] ) * ( C[1] - A[1] ) - ( C[0] - A[0] ) * ( B[1] - A[1] );
+            keep               = area2 >= -limit * std::hypot( C[0] - B[0], C[1] - B[1] );
+        }
+        for( int k = 0; k < nP && keep; k++ )
+            keep = std::hypot( P[2 * k] - A[0], P[2 * k + 1] - A[1] ) > merge;
+        if( !keep ) continue;
+        P[2 * nP]     = A[0];
+        P[2 * nP + 1] = A[1];
+        nP++;
+        // the sides that meet at this corner are intersected
+        mark[i] = mark[( i + nX - 1 ) % nX] = 1;
+    }
+}
+
 /* the elements are convex for sure, then do a gnomonic projection of both,
  *  compute intersection in the plane, then go back to the sphere for the points
  *  */
@@ -169,18 +204,9 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
 
     MB_CHK_ERR( IntxUtils::EdgeIntersections2( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, markb, markr, P, nP ) );
 
-    // Rounding of the projected coordinates can put a corner that lies on a side of the other cell
-    // just outside of it. epsilon_area can be smaller than that. The corner would then be lost, and
-    // with it a part of the overlap, as at the cube corners of two coarse cubed spheres. A source
-    // cell that reaches far from this plane's center has no usable projection, so leave it as it is.
-    double reach = 0.;
-    for( int j = 0; j < 2 * nsBlue; j++ )
-        reach = std::max( reach, fabs( srcCoords2D[j] ) );
-    const double epsilon_side = reach < 10. * Rdest ? 16. * std::numeric_limits< double >::epsilon() * Rdest : 0.;
-
     int side[MAXEDGES] = { 0 };  // this refers to what side? source or tgt?
-    int extraPoints    = IntxUtils::borderPointsOfXinY2( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, &( P[2 * nP] ), side,
-                                                         epsilon_area, epsilon_side );
+    int extraPoints =
+        IntxUtils::borderPointsOfXinY2( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, &( P[2 * nP] ), side, epsilon_area );
     if( extraPoints >= 1 )
     {
         for( int k = 0; k < nsBlue; k++ )
@@ -202,8 +228,8 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
     }
     nP += extraPoints;
 
-    extraPoints = IntxUtils::borderPointsOfXinY2( tgtCoords2D, nsTgt, srcCoords2D, nsBlue, &( P[2 * nP] ), side,
-                                                  epsilon_area, epsilon_side );
+    extraPoints =
+        IntxUtils::borderPointsOfXinY2( tgtCoords2D, nsTgt, srcCoords2D, nsBlue, &( P[2 * nP] ), side, epsilon_area );
     if( extraPoints >= 1 )
     {
         for( int k = 0; k < nsTgt; k++ )
@@ -220,6 +246,20 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
         }
     }
     nP += extraPoints;
+
+    if( complete_overlap )
+    {
+        // a source cell that reaches far from the center of this plane has no usable projection
+        double reach = 0.;
+        for( int j = 0; j < 2 * nsBlue; j++ )
+            reach = std::max( reach, std::fabs( srcCoords2D[j] ) );
+        const double roundoff = 16. * std::numeric_limits< double >::epsilon() * Rdest;
+        if( reach < 10. * Rdest )
+        {
+            add_corners_on_sides( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, roundoff, epsilon_1, P, nP, markb );
+            add_corners_on_sides( tgtCoords2D, nsTgt, srcCoords2D, nsBlue, roundoff, epsilon_1, P, nP, markr );
+        }
+    }
 
     // now sort and orient the points in P, such that they are forming a convex polygon
     // this will be the foundation of our new mesh

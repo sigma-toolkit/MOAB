@@ -375,7 +375,9 @@ static std::vector< CartVect > cubed_sphere( int n )
     return corners;
 }
 
-static double overlap_area( const std::vector< CartVect >& source, const std::vector< CartVect >& target )
+static double overlap_area( const std::vector< CartVect >& source,
+                            const std::vector< CartVect >& target,
+                            bool complete = true )
 {
     Core core;
     Interface* mb                = &core;
@@ -385,6 +387,7 @@ static double overlap_area( const std::vector< CartVect >& source, const std::ve
     Intx2MeshOnSphere worker( mb );
     worker.set_error_tolerance( 1.0e-12 );
     worker.set_box_error( 1.0e-4 );
+    worker.set_complete_overlap( complete );
     worker.set_radius_source_mesh( 1.0 );
     worker.set_radius_destination_mesh( 1.0 );
     CHECK_ERR( worker.FindMaxEdges( sourceSet, targetSet ) );
@@ -393,7 +396,8 @@ static double overlap_area( const std::vector< CartVect >& source, const std::ve
 }
 
 // A source corner that lies on a target side, but is outside of it by the last digit. The limit in
-// the point in cell test was below round-off, so the corner was lost, and half of the overlap.
+// the point in cell test is below round-off, so the corner is lost, and half of the overlap, unless
+// the complete overlap is asked for.
 void test_intersection_keeps_corners_on_a_side()
 {
     // The cells at a cube corner of TempestRemap's cubed spheres with 4 and with 6 cells on a side.
@@ -411,10 +415,13 @@ void test_intersection_keeps_corners_on_a_side()
     CHECK_REAL_EQUAL( 0.027201602906211667, overlap_area( corners[0], corners[1] ), 1.0e-13 );
     CHECK_REAL_EQUAL( 0.027201602906211667, overlap_area( corners[1], corners[0] ), 1.0e-13 );
 
-    // No pair of whole meshes may lose any area.
-    const int sides[6] = { 3, 4, 6, 8, 10, 15 };
-    for( int s = 0; s < 6; ++s )
-        for( int t = 0; t < 6; ++t )
+    // the default is the result that existing users have
+    CHECK_REAL_EQUAL( 0.0145, overlap_area( corners[0], corners[1], false ), 1.0e-6 );
+
+    // No pair of whole meshes may lose any area. From 3 to 30, the search misses pairs by default.
+    const int sides[7] = { 3, 4, 6, 8, 10, 15, 30 };
+    for( int s = 0; s < 7; ++s )
+        for( int t = 0; t < 7; ++t )
             CHECK_REAL_EQUAL( 4.0 * M_PI, overlap_area( cubed_sphere( sides[s] ), cubed_sphere( sides[t] ) ), 1.0e-10 );
 }
 

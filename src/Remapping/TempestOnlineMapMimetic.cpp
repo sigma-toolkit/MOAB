@@ -16,14 +16,9 @@
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/IntxMesh/Intx2MeshEdges.hpp"
-#include "moab/IntxMesh/IntxUtils.hpp"
-#ifdef MOAB_HAVE_MPI
-#include "MBParallelConventions.h"
-#endif
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 #include <limits>
 #include <map>
 #include <set>
@@ -32,14 +27,14 @@
 namespace
 {
 
-/** Adds up the spherical areas of the unmasked cells, and finds the most that a cell bulges
- * above the box around its corners: 1 - cos(r), with r the angle from the centre of the corners
- * to the farthest one. */
-moab::ErrorCode measure_cells( moab::Interface* mb, const moab::Range& cells, double& area, double& bulge )
+/** Finds the most that an unmasked cell bulges above the box around its corners: 1 - cos(r), with r
+ * the angle from the centre of the corners to the farthest one. */
+moab::ErrorCode measure_bulge( moab::Interface* mb, moab::EntityHandle set, double& bulge )
 {
+    moab::Range cells;
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( set, 2, cells ), "Failed to get cells" );
     moab::Tag maskTag = 0;
     const bool masked = mb->tag_get_handle( "GRID_IMASK", maskTag ) == moab::MB_SUCCESS;
-    moab::IntxAreaUtils areas;
     for( moab::Range::const_iterator it = cells.begin(); it != cells.end(); ++it )
     {
         int mask = 1;
@@ -51,7 +46,6 @@ moab::ErrorCode measure_cells( moab::Interface* mb, const moab::Range& cells, do
             --count;  // padded polygon
         std::vector< moab::CartVect > points( count );
         MB_CHK_SET_ERR( mb->get_coords( corners, count, points[0].array() ), "Failed to get the corners of a cell" );
-        area += areas.area_spherical_polygon( points[0].array(), count, 1.0 );
         moab::CartVect centre( 0.0, 0.0, 0.0 );
         for( int i = 0; i < count; ++i )
             centre += points[i];
@@ -67,68 +61,30 @@ moab::ErrorCode measure_cells( moab::Interface* mb, const moab::Range& cells, do
  * The advancing front goes from one source cell to the next inside a target cell, so it misses
  * pieces of an ocean mesh that land divides within that cell. The search first compares boxes
  * around the corners, with a margin set by the source cells only. The margin is widened here, so
- * that a target cell that bulges out of its box keeps all its pieces.
- *
- * A missed piece next to a gap would look like a smaller source mesh. So if the target covers
- * the sphere, warn unless the overlap mesh holds all of `sourceSet`, this rank's own source
- * cells. With any other target the area can't be checked. Collective. */
+ * that a target cell that bulges out of its box keeps all its pieces. Collective. */
 moab::ErrorCode intersect_all_pairs( moab::Interface* mb,
 #ifdef MOAB_HAVE_MPI
                                      moab::ParallelComm* pcomm,
 #endif
                                      moab::Intx2MeshEdges& worker,
-                                     moab::EntityHandle sourceSet,
                                      moab::EntityHandle coveringSet,
                                      moab::EntityHandle targetSet,
                                      moab::EntityHandle overlapSet )
 {
+    double bulge = 1.0e-4;
+    MB_CHK_SET_ERR( measure_bulge( mb, coveringSet, bulge ), "Failed to measure covering cells" );
+    MB_CHK_SET_ERR( measure_bulge( mb, targetSet, bulge ), "Failed to measure target cells" );
 #ifdef MOAB_HAVE_MPI
-    const bool distributed = pcomm && pcomm->size() > 1;
-#endif
-    moab::Range source, covering, target, overlap;
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( sourceSet, 2, source ), "Failed to get source cells" );
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( coveringSet, 2, covering ), "Failed to get covering cells" );
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( targetSet, 2, target ), "Failed to get target cells" );
-    double coveringArea = 0.0, bulge = 1.0e-4;
-    double areas[3] = { 0.0, 0.0, 0.0 };  // source, target, overlap
-    MB_CHK_SET_ERR( measure_cells( mb, covering, coveringArea, bulge ), "Failed to measure covering cells" );
-    MB_CHK_SET_ERR( measure_cells( mb, target, areas[1], bulge ), "Failed to measure target cells" );
-#ifdef MOAB_HAVE_MPI
-    if( distributed )
+    if( pcomm && pcomm->size() > 1 )
     {
         // The search takes the smallest margin of all ranks, so give all of them the largest.
         const double here = bulge;
         MPI_Allreduce( &here, &bulge, 1, MPI_DOUBLE, MPI_MAX, pcomm->comm() );
-        if( !source.empty() )  // count a ghost cell only where it is owned
-            MB_CHK_SET_ERR( pcomm->filter_pstatus( source, PSTATUS_NOT_OWNED, PSTATUS_NOT ),
-                            "Failed to find this rank's own source cells" );
     }
 #endif
     worker.set_box_error( bulge );
     worker.set_search_margin( bulge );
-    MB_CHK_SET_ERR( worker.intersect_meshes_kdtree( coveringSet, targetSet, overlapSet ),
-                    "Failed to compute mimetic overlap intersection" );
-
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( overlapSet, 2, overlap ), "Failed to get overlap cells" );
-    MB_CHK_SET_ERR( measure_cells( mb, source, areas[0], bulge ), "Failed to measure source cells" );
-    MB_CHK_SET_ERR( measure_cells( mb, overlap, areas[2], bulge ), "Failed to measure overlap cells" );
-#ifdef MOAB_HAVE_MPI
-    if( distributed )
-    {
-        const double here[3] = { areas[0], areas[1], areas[2] };
-        MPI_Allreduce( here, areas, 3, MPI_DOUBLE, MPI_SUM, pcomm->comm() );
-    }
-#endif
-    const double sphere = 4.0 * std::acos( -1.0 ), slack = 1.0e-8;
-    if( std::fabs( areas[1] - sphere ) < slack && std::fabs( areas[2] - areas[0] ) > slack )
-    {
-#ifdef MOAB_HAVE_MPI
-        if( distributed && pcomm->rank() != 0 ) return moab::MB_SUCCESS;
-#endif
-        std::cerr << "Warning: the mimetic edge map is wrong in places. Its overlap mesh has area " << areas[2]
-                  << ", but the source mesh has area " << areas[0] << ".\n";
-    }
-    return moab::MB_SUCCESS;
+    return worker.intersect_meshes_kdtree( coveringSet, targetSet, overlapSet );
 }
 
 }  // namespace
@@ -183,9 +139,10 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
 #ifdef MOAB_HAVE_MPI
                              m_pcomm,
 #endif
-                             worker, m_remapper->GetMeshSet( moab::Remapper::SourceMesh ), coveringSet, targetSet,
-                             overlapSet );
+                             worker, coveringSet, targetSet, overlapSet );
     MB_CHK_SET_ERR( found, "Failed to intersect the mimetic source and target meshes" );
+    const moab::ErrorCode recovered = m_remapper->RecoverMissingOverlap( worker, overlapSet, true );
+    MB_CHK_SET_ERR( recovered, "Failed to complete the mimetic overlap mesh" );
 
     // EdgeSplits looks these diagnostic tags up by name (without MB_TAG_CREAT) and fails
     // if they do not already exist; mirror mbedgesplit.cpp's own precondition exactly.

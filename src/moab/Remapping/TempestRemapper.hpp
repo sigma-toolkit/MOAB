@@ -256,6 +256,37 @@ class TempestRemapper : public Remapper
      */
     moab::ErrorCode ComputeOverlapMesh( bool kdtree_search = true, bool use_tempest = false );
 
+    /** Turn the automatic repair of incomplete overlap meshes on (the default) or off.
+     *
+     * The usual intersection can lose overlap between coarse meshes: pieces at the cube corners of two
+     * coarse cubed spheres, and pieces in the middle of source cells that are much larger than the
+     * target cells. Maps are then wrong in those places. So the area of the overlap mesh is checked.
+     * If a part is missing, the intersection is repeated with Intx2Mesh::set_complete_overlap(), on
+     * all ranks, and rank 0 prints a message that says so.
+     *
+     *  - An overlap mesh that is complete is not touched. Its maps are the same in every bit with the
+     *    repair on or off. Maps of a pair that loses area do change when it is on.
+     *  - If off, the overlap mesh is never touched. Rank 0 still prints a warning if area is missing.
+     *  - The check needs one mesh that covers the sphere, the source or the target. If neither does,
+     *    as for a regional mesh to an ocean mesh, missing area can't be seen and nothing is done.
+     *    Neither is anything done if less than 1e-8 is missing on the unit sphere.
+     *  - The check adds up the cell areas of three meshes, with three reductions. A repair takes
+     *    about as long as the first intersection.
+     *
+     * Used by ComputeOverlapMesh() and by TempestOnlineMap::GenerateMimeticEdgeWeights(). Set it
+     * before either of them, to the same value on all ranks. See also `mbtempest
+     * --no-overlap-recovery` and iMOAB_SetOverlapRecovery(). */
+    void SetOverlapRecovery( bool on )
+    {
+        m_overlap_recovery = on;
+    }
+
+    /** Check the area of an overlap mesh that `worker` just made of the covering source mesh and the
+     * target mesh, and repair it as SetOverlapRecovery() describes. Collective. */
+    moab::ErrorCode RecoverMissingOverlap( moab::Intx2Mesh& worker,
+                                           moab::EntityHandle overlap_set,
+                                           bool kdtree_search );
+
     /**
      * @brief Convert the TempestRemap mesh object to a corresponding MOAB mesh representation
      *        according to the intersection context.
@@ -701,6 +732,8 @@ class TempestRemapper : public Remapper
     moab::Range        m_covering_source_vertices;
 
     IntxAreaUtils::AreaMethod m_area_method = IntxAreaUtils::DEFAULT_AREA_METHOD;
+
+    bool m_overlap_recovery = true;  // see SetOverlapRecovery
 
     bool rrmgrids       = false;
     bool is_parallel    = false;

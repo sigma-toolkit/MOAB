@@ -65,17 +65,9 @@ namespace moab
  * @param P The array to store the border points of X in Y2.
  * @param side The array to store the side information for each point in X.
  * @param epsilon_area The epsilon value for area comparison.
- * @param epsilon_side A point outside a side of Y by at most this distance still counts as on it.
  * @return The number of extra points found.
  */
-int IntxUtils::borderPointsOfXinY2( double* X,
-                                    int nX,
-                                    double* Y,
-                                    int nY,
-                                    double* P,
-                                    int* side,
-                                    double epsilon_area,
-                                    double epsilon_side )
+int IntxUtils::borderPointsOfXinY2( double* X, int nX, double* Y, int nY, double* P, int* side, double epsilon_area )
 {
     // 2 triangles, 3 corners, is the corner of X in Y?
     // Y must have a positive area
@@ -98,7 +90,7 @@ int IntxUtils::borderPointsOfXinY2( double* X,
             const double* C = Y + 2 * j1;  // no copy of data
 
             double area2 = ( B[0] - A[0] ) * ( C[1] - A[1] ) - ( C[0] - A[0] ) * ( B[1] - A[1] );
-            if( area2 < -epsilon_area && area2 < -epsilon_side * dist2( &Y[2 * j], &Y[2 * j1] ) )
+            if( area2 < -epsilon_area )
             {
                 inside = 0;
                 break;
