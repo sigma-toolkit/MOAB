@@ -119,9 +119,10 @@ program fdriver
    serreadopts = C_NULL_CHAR
 
    !  now let us load the mesh in parallel
-   if (nprocs .gt. 1) then
+   if (num_procs .gt. 1) then
      ierr = iMOAB_LoadMesh(pid, filename, parreadopts, nghlay)
    else
+     nghlay = 0  ! ghost layers need more than one rank
      ierr = iMOAB_LoadMesh(pid, filename, serreadopts, nghlay)
    endif
    call errorout(ierr, 'fail to read file in parallel')
@@ -317,7 +318,7 @@ program fdriver
    serwopts = C_NULL_CHAR
 
    !     write out the mesh file to disk
-   if (nprocs .gt. 1) then
+   if (num_procs .gt. 1) then
      ierr = iMOAB_WriteMesh(pid, outfile, parwopts)
    else
      ierr = iMOAB_WriteMesh(pid, outfile, serwopts)
