@@ -345,6 +345,99 @@ moab::ErrorCode moab::TempestOnlineMap::WriteParallelMap( const std::string& str
 
 ///////////////////////////////////////////////////////////////////////////////
 
+moab::ErrorCode moab::TempestOnlineMap::PrepareLoadedMapForWrite( LoadedCells& source, LoadedCells& target )
+{
+    m_meshInput  = m_remapper->GetMesh( Remapper::SourceMesh );
+    m_meshOutput = m_remapper->GetMesh( Remapper::TargetMesh );
+
+    const std::vector< EntityHandle >& sourceCells = m_remapper->GetMeshEntitiesOrdered( Remapper::SourceMesh );
+    const std::vector< EntityHandle >& targetCells = m_remapper->GetMeshEntitiesOrdered( Remapper::TargetMesh );
+
+    const bool usable = m_nDofsPEl_Src == 1 && m_nDofsPEl_Dest == 1 && !m_remapper->point_cloud_source &&
+                        !m_remapper->point_cloud_target && m_meshInput && m_meshOutput &&
+                        m_meshInput->faces.size() == sourceCells.size() &&
+                        m_meshOutput->faces.size() == targetCells.size();
+
+    // Every rank must take the same branch, because the writers are collective.
+    int counts[5] = { (int)sourceCells.size(), (int)targetCells.size(), (int)m_fileAreaA.size(),
+                      (int)m_fileAreaB.size(), usable ? 0 : 1 };
+#ifdef MOAB_HAVE_MPI
+    MPI_Allreduce( MPI_IN_PLACE, counts, 5, MPI_INT, MPI_SUM, m_pcomm->comm() );
+#endif
+    const int nA = m_nTotDofs_SrcGlobal, nB = m_nTotDofs_DestGlobal;
+    if( counts[4] || counts[0] != nA || counts[1] != nB )
+        MB_CHK_SET_ERR( moab::MB_FAILURE,
+                        "A map read from a file can be written only as a cell to cell map, with its complete source "
+                        "and target meshes in the remapper. The map has "
+                            << nA << " source and " << nB << " target cells. The remapper has " << counts[0] << " and "
+                            << counts[1] );
+    if( counts[2] != nA || counts[3] != nB )
+        MB_CHK_SET_ERR( moab::MB_FAILURE, "The map file had no area_a or area_b, so the map cannot be written again" );
+
+    // Each rank holds one contiguous part of the areas in the file, so ask the holder of each cell.
+    const Tag gidTag = m_interface->globalId_tag();
+    auto fill = [&]( const std::vector< EntityHandle >& cells, const std::vector< double >& fileArea, const int nGlobal,
+                     LoadedCells& out ) -> ErrorCode {
+        std::vector< int > gids( cells.size() );
+        if( !cells.empty() ) MB_CHK_ERR( m_interface->tag_get_data( gidTag, cells.data(), cells.size(), gids.data() ) );
+        int outside = 0;
+        for( int gid : gids )
+            if( gid < 1 || gid > nGlobal ) outside = 1;
+#ifdef MOAB_HAVE_MPI
+        MPI_Allreduce( MPI_IN_PLACE, &outside, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+#endif
+        if( outside ) MB_CHK_SET_ERR( moab::MB_FAILURE, "A cell has a GLOBAL_ID outside 1 to " << nGlobal );
+        out.dofs.resize( gids.size() );
+        out.areas.resize( gids.size() );
+        for( size_t i = 0; i < gids.size(); ++i )
+            out.dofs[i] = gids[i] - 1;
+#ifdef MOAB_HAVE_MPI
+        if( size > 1 )
+        {
+            const int part = nGlobal / size;
+            moab::TupleList tl;
+            tl.initialize( 3, 0, 0, 1, gids.size() );  // rank, dof, local cell, area
+            tl.enableWriteAccess();
+            for( size_t i = 0; i < gids.size(); ++i )
+            {
+                tl.vi_wr[3 * i]     = ( part ? std::min( (int)out.dofs[i] / part, size - 1 ) : size - 1 );
+                tl.vi_wr[3 * i + 1] = out.dofs[i];
+                tl.vi_wr[3 * i + 2] = i;
+                tl.vr_wr[i]         = 0.0;
+                tl.inc_n();
+            }
+            ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+            for( unsigned i = 0; i < tl.get_n(); ++i )
+                tl.vr_wr[i] = fileArea[tl.vi_wr[3 * i + 1] - rank * part];
+            ( m_pcomm->proc_config().crystal_router() )->gs_transfer( 1, tl, 0 );
+            for( unsigned i = 0; i < tl.get_n(); ++i )
+                out.areas[tl.vi_wr[3 * i + 2]] = tl.vr_wr[i];
+            return moab::MB_SUCCESS;
+        }
+#endif
+        for( size_t i = 0; i < gids.size(); ++i )
+            out.areas[i] = fileArea[out.dofs[i]];
+        return moab::MB_SUCCESS;
+    };
+    MB_CHK_ERR( fill( sourceCells, m_fileAreaA, nA, source ) );
+    MB_CHK_ERR( fill( targetCells, m_fileAreaB, nB, target ) );
+
+    // The coverage search sets these. They must be the same on all ranks.
+    int maxEdges[2] = { m_remapper->max_source_edges, m_remapper->max_target_edges };
+    for( const Face& face : m_meshInput->faces )
+        maxEdges[0] = std::max( maxEdges[0], (int)face.edges.size() );
+    for( const Face& face : m_meshOutput->faces )
+        maxEdges[1] = std::max( maxEdges[1], (int)face.edges.size() );
+#ifdef MOAB_HAVE_MPI
+    MPI_Allreduce( MPI_IN_PLACE, maxEdges, 2, MPI_INT, MPI_MAX, m_pcomm->comm() );
+#endif
+    m_remapper->max_source_edges = maxEdges[0];
+    m_remapper->max_target_edges = maxEdges[1];
+    return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& strFilename,
                                                            const std::map< std::string, std::string >& attrMap )
 {
@@ -364,6 +457,13 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
      *hence a mess to consolidate in h5mtoscrip eventually.
      **/
 
+    // A generated map already has the DoFs and areas of its cells. A map read from a file does not.
+    const bool loadedMap = ( m_nTotDofs_DestGlobal >= 0 );
+    LoadedCells loadedSource, loadedTarget;
+    if( loadedMap ) MB_CHK_ERR( this->PrepareLoadedMapForWrite( loadedSource, loadedTarget ) );
+    const std::vector< unsigned >& sourceDofs = loadedMap ? loadedSource.dofs : srccol_gdofmap;
+    const std::vector< unsigned >& targetDofs = loadedMap ? loadedTarget.dofs : row_gdofmap;
+
     /* Let us compute all relevant data for the current original source mesh on the process */
     DataArray1D< double > vecSourceFaceArea, vecTargetFaceArea;
     DataArray1D< double > dSourceCenterLon, dSourceCenterLat, dTargetCenterLon, dTargetCenterLat;
@@ -375,9 +475,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_source_edges );
 
-        vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
-        for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
-            vecSourceFaceArea[i] = m_meshInput->vecFaceArea[i];
+        const unsigned nCellAreas = loadedMap ? loadedSource.areas.size() : m_meshInput->vecFaceArea.GetRows();
+        vecSourceFaceArea.Allocate( nCellAreas );
+        for( unsigned i = 0; i < nCellAreas; ++i )
+            vecSourceFaceArea[i] = loadedMap ? loadedSource.areas[i] : m_meshInput->vecFaceArea[i];
     }
     else
     {
@@ -410,10 +511,11 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ), /* fLatLon = false */
             m_remapper->max_target_edges );
 
-        vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
-        for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
+        const unsigned nCellAreas = loadedMap ? loadedTarget.areas.size() : m_meshOutput->vecFaceArea.GetRows();
+        vecTargetFaceArea.Allocate( nCellAreas );
+        for( unsigned i = 0; i < nCellAreas; ++i )
         {
-            vecTargetFaceArea[i] = m_meshOutput->vecFaceArea[i];
+            vecTargetFaceArea[i] = loadedMap ? loadedTarget.areas[i] : m_meshOutput->vecFaceArea[i];
         }
     }
     else
@@ -496,7 +598,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
     int max_row_dof, max_col_dof;  // output; arrays will be re-distributed in chunks [maxdof/size]
     // if (size > 1)
     {
-        int ierr = rearrange_arrays_by_dofs( srccol_gdofmap, vecSourceFaceArea, dSourceCenterLon, dSourceCenterLat,
+        int ierr = rearrange_arrays_by_dofs( sourceDofs, vecSourceFaceArea, dSourceCenterLon, dSourceCenterLat,
                                              dSourceVertexLon, dSourceVertexLat, masksA, nA, nSourceNodesPerFace,
                                              max_col_dof );  // now nA will be close to maxdof/size
         if( ierr != 0 )
@@ -505,7 +607,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteSCRIPMapFile( const std::string& st
         }
         // rearrange target data: (nB)
         //
-        ierr = rearrange_arrays_by_dofs( row_gdofmap, vecTargetFaceArea, dTargetCenterLon, dTargetCenterLat,
+        ierr = rearrange_arrays_by_dofs( targetDofs, vecTargetFaceArea, dTargetCenterLon, dTargetCenterLat,
                                          dTargetVertexLon, dTargetVertexLat, masksB, nB, nTargetNodesPerFace,
                                          max_row_dof );  // now nA will be close to maxdof/size
         if( ierr != 0 )
@@ -1195,6 +1297,13 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
      *hence a mess to consolidate in h5mtoscrip eventually.
      **/
 
+    // A generated map already has the DoFs and areas of its cells. A map read from a file does not.
+    const bool loadedMap = ( m_nTotDofs_DestGlobal >= 0 );
+    LoadedCells loadedSource, loadedTarget;
+    if( loadedMap ) MB_CHK_ERR( this->PrepareLoadedMapForWrite( loadedSource, loadedTarget ) );
+    const std::vector< unsigned >& sourceDofs = loadedMap ? loadedSource.dofs : srccol_gdofmap;
+    const std::vector< unsigned >& targetDofs = loadedMap ? loadedTarget.dofs : row_gdofmap;
+
     /* Let us compute all relevant data for the current original source mesh on the process */
     DataArray1D< double > vecSourceFaceArea, vecTargetFaceArea;
     DataArray1D< double > dSourceCenterLon, dSourceCenterLat, dTargetCenterLon, dTargetCenterLat;
@@ -1206,9 +1315,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             ( this->m_remapper->m_source_type == moab::TempestRemapper::RLL ) /* fLatLon = false */,
             m_remapper->max_source_edges );
 
-        vecSourceFaceArea.Allocate( m_meshInput->vecFaceArea.GetRows() );
-        for( unsigned i = 0; i < m_meshInput->vecFaceArea.GetRows(); ++i )
-            vecSourceFaceArea[i] = m_meshInput->vecFaceArea[i];
+        const unsigned nCellAreas = loadedMap ? loadedSource.areas.size() : m_meshInput->vecFaceArea.GetRows();
+        vecSourceFaceArea.Allocate( nCellAreas );
+        for( unsigned i = 0; i < nCellAreas; ++i )
+            vecSourceFaceArea[i] = loadedMap ? loadedSource.areas[i] : m_meshInput->vecFaceArea[i];
     }
     else
     {
@@ -1241,9 +1351,10 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
             ( this->m_remapper->m_target_type == moab::TempestRemapper::RLL ) /* fLatLon = false */,
             m_remapper->max_target_edges );
 
-        vecTargetFaceArea.Allocate( m_meshOutput->vecFaceArea.GetRows() );
-        for( unsigned i = 0; i < m_meshOutput->vecFaceArea.GetRows(); ++i )
-            vecTargetFaceArea[i] = m_meshOutput->vecFaceArea[i];
+        const unsigned nCellAreas = loadedMap ? loadedTarget.areas.size() : m_meshOutput->vecFaceArea.GetRows();
+        vecTargetFaceArea.Allocate( nCellAreas );
+        for( unsigned i = 0; i < nCellAreas; ++i )
+            vecTargetFaceArea[i] = loadedMap ? loadedTarget.areas[i] : m_meshOutput->vecFaceArea[i];
     }
     else
     {
@@ -1264,13 +1375,19 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
         }
     }
 
+    // GenerateRemappingWeights leaves the target coordinates in the map. A map read from a file has none.
+    const DataArray1D< double >& targetCenterLon = loadedMap ? dTargetCenterLon : m_dTargetCenterLon;
+    const DataArray1D< double >& targetCenterLat = loadedMap ? dTargetCenterLat : m_dTargetCenterLat;
+    const DataArray2D< double >& targetVertexLon = loadedMap ? dTargetVertexLon : m_dTargetVertexLon;
+    const DataArray2D< double >& targetVertexLat = loadedMap ? dTargetVertexLat : m_dTargetVertexLat;
+
     moab::EntityHandle& m_meshOverlapSet = m_remapper->m_overlap_set;
     int tot_src_ents                     = m_remapper->m_source_entities.size();
     int tot_tgt_ents                     = m_remapper->m_target_entities.size();
     int tot_src_size                     = dSourceCenterLon.GetRows();
-    int tot_tgt_size                     = m_dTargetCenterLon.GetRows();
+    int tot_tgt_size                     = targetCenterLon.GetRows();
     int tot_vsrc_size                    = dSourceVertexLon.GetRows() * dSourceVertexLon.GetColumns();
-    int tot_vtgt_size                    = m_dTargetVertexLon.GetRows() * m_dTargetVertexLon.GetColumns();
+    int tot_vtgt_size                    = targetVertexLon.GetRows() * targetVertexLon.GetColumns();
 
     const int weightMatNNZ = this->NumEmittedNonZeros();
     moab::Tag tagMapMetaData, tagMapIndexRow, tagMapIndexCol, tagMapValues, srcEleIDs, tgtEleIDs;
@@ -1373,13 +1490,13 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     std::vector< int > src_global_dofs( tot_src_size ), tgt_global_dofs( tot_tgt_size );
     for( int i = 0; i < tot_src_size; ++i )
     {
-        src_global_dofs[i] = srccol_gdofmap[i];
+        src_global_dofs[i] = sourceDofs[i];
         maxcol             = ( src_global_dofs[i] > maxcol ) ? src_global_dofs[i] : maxcol;
     }
 
     for( int i = 0; i < tot_tgt_size; ++i )
     {
-        tgt_global_dofs[i] = row_gdofmap[i];
+        tgt_global_dofs[i] = targetDofs[i];
         maxrow             = ( tgt_global_dofs[i] > maxrow ) ? tgt_global_dofs[i] : maxrow;
     }
 
@@ -1527,8 +1644,8 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
                     "Setting local tag data failed" );
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagSrcCoordsCLat, &m_meshOverlapSet, 1, &srccoordsclatvals_d, &dsize ),
                     "Setting local tag data failed" );
-    const void* tgtcoordsclonvals_d = &m_dTargetCenterLon[0];
-    const void* tgtcoordsclatvals_d = &m_dTargetCenterLat[0];
+    const void* tgtcoordsclonvals_d = &targetCenterLon[0];
+    const void* tgtcoordsclatvals_d = &targetCenterLat[0];
     dsize                           = vecTargetFaceArea.GetRows();
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagTgtCoordsCLon, &m_meshOverlapSet, 1, &tgtcoordsclonvals_d, &dsize ),
                     "Setting local tag data failed" );
@@ -1543,9 +1660,9 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
                     "Setting local tag data failed" );
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagSrcCoordsVLat, &m_meshOverlapSet, 1, &srccoordsvlatvals_d, &dsize ),
                     "Setting local tag data failed" );
-    const void* tgtcoordsvlonvals_d = &( m_dTargetVertexLon[0][0] );
-    const void* tgtcoordsvlatvals_d = &( m_dTargetVertexLat[0][0] );
-    dsize                           = m_dTargetVertexLon.GetRows() * m_dTargetVertexLon.GetColumns();
+    const void* tgtcoordsvlonvals_d = &( targetVertexLon[0][0] );
+    const void* tgtcoordsvlatvals_d = &( targetVertexLat[0][0] );
+    dsize                           = targetVertexLon.GetRows() * targetVertexLon.GetColumns();
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagTgtCoordsVLon, &m_meshOverlapSet, 1, &tgtcoordsvlonvals_d, &dsize ),
                     "Setting local tag data failed" );
     MB_CHK_SET_ERR( m_interface->tag_set_by_ptr( tagTgtCoordsVLat, &m_meshOverlapSet, 1, &tgtcoordsvlatvals_d, &dsize ),
@@ -1714,20 +1831,21 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
         ERR_MBNC( mbnc_inq_varid( ncid, "S", &vid ), "inq S" );
         ERR_MBNC( mbnc_get_vara_double( ncid, vid, &st, &ct, localSize ? vecS.data() : NULL ), "get S" );
 
-        if( readAreaA )
-        {
-            vecAreaA.resize( localSizeA );
-            size_t sa = offsetReadA, ca = (size_t)localSizeA;
-            ERR_MBNC( mbnc_inq_varid( ncid, "area_a", &vid ), "inq area_a" );
-            ERR_MBNC( mbnc_get_vara_double( ncid, vid, &sa, &ca, localSizeA ? vecAreaA.data() : NULL ), "get area_a" );
-        }
-        if( readAreaB )
-        {
-            vecAreaB.resize( localSizeB );
-            size_t sb = offsetReadB, cb = (size_t)localSizeB;
-            ERR_MBNC( mbnc_inq_varid( ncid, "area_b", &vid ), "inq area_b" );
-            ERR_MBNC( mbnc_get_vara_double( ncid, vid, &sb, &cb, localSizeB ? vecAreaB.data() : NULL ), "get area_b" );
-        }
+        // Keep the areas for a later write of this map. A file without them can still be read, unless
+        // the caller asks for the areas.
+        auto readArea = [&]( const char* name, bool required, size_t start, int count, std::vector< double >& area ) {
+            area.clear();
+            const int status = mbnc_inq_varid( ncid, name, &vid );
+            if( status != NC_NOERR && !required ) return;
+            ERR_MBNC( status, "inq area" );
+            area.resize( count );
+            const size_t ct2 = (size_t)count;
+            ERR_MBNC( mbnc_get_vara_double( ncid, vid, &start, &ct2, count ? area.data() : NULL ), "get area" );
+        };
+        readArea( "area_a", readAreaA, offsetReadA, localSizeA, m_fileAreaA );
+        readArea( "area_b", readAreaB, offsetReadB, localSizeB, m_fileAreaB );
+        if( readAreaA ) vecAreaA = m_fileAreaA;
+        if( readAreaB ) vecAreaB = m_fileAreaB;
 
         ERR_MBNC( mbnc_close( ncid ), "close" );
     }
@@ -1984,7 +2102,8 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
     // Preserve the map file's global source-DoF count (n_a) so the migration
     // can tell a masked source mesh (fewer cells than n_a -> drop is BfB-safe)
     // from a complete one (== n_a but a column missing -> real error).
-    m_nTotDofs_SrcGlobal = nA;
+    m_nTotDofs_SrcGlobal  = nA;
+    m_nTotDofs_DestGlobal = nB;
     m_weightMatrix.setFromTriplets( tripletList.begin(), tripletList.end() );
     this->InvalidateApplyPlan();
     // Reset the source and target data first
@@ -1998,6 +2117,11 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
     // TODO: make this flexible and read the order from map with help of metadata
     m_nDofsPEl_Src  = 1;  // always assume FV-FV maps are read from file
     m_nDofsPEl_Dest = 1;  // always assume FV-FV maps are read from file
+    m_srcDiscType   = DiscretizationType_FV;
+    m_destDiscType  = DiscretizationType_FV;
+    // The file does not record these two, so claim neither property.
+    m_bConserved    = false;
+    m_iMonotonicity = 0;
 
     // Process source edge DoFs if provided
     if( !src_edge_dof_ids.empty() )

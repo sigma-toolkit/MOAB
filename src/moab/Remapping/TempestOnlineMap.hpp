@@ -420,6 +420,20 @@ class TempestOnlineMap : public OfflineMap
     ///	</summary>
     moab::ErrorCode WriteHDF5MapFile( const std::string& filename );
 
+    /// The data of the owned cells of one mesh that the writers need for a map read from a file.
+    struct LoadedCells
+    {
+        std::vector< unsigned > dofs;
+        std::vector< double > areas;
+    };
+
+    ///	<summary>
+    ///		Collective. Global DoFs and areas of the owned source and target cells, in mesh order, for
+    ///     a map that was read with ReadParallelMap. The DoFs come from GLOBAL_ID and the areas from the
+    ///     map file. Fails on every rank if the remapper does not hold the complete meshes.
+    ///	</summary>
+    moab::ErrorCode PrepareLoadedMapForWrite( LoadedCells& source, LoadedCells& target );
+
     ///	<summary>
     ///		Serial-only SCRIP-format writer for the H(div)-conforming mimetic edge-flux map
     ///     (see GenerateMimeticEdgeWeights). Edge midpoint/endpoint coordinates and arc
@@ -943,6 +957,12 @@ class TempestOnlineMap : public OfflineMap
     // count), this is preserved so the migration can compare the map's source
     // space against the actual (possibly masked) source mesh. -1 if unset.
     int m_nTotDofs_SrcGlobal;
+    // Global number of target DoFs declared by the map file (n_b). It is -1 unless the current
+    // weights were read from a file.
+    int m_nTotDofs_DestGlobal;
+    // This rank's contiguous part of area_a and area_b in the map file, kept for writing the map
+    // again. They can differ from the areas of the meshes, most of all for regional maps.
+    std::vector< double > m_fileAreaA, m_fileAreaB;
 
     // Edge DoF related member variables
     std::vector< int > m_src_edge_gdofmap;           // Global edge DoF IDs for source mesh
