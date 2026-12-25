@@ -1,14 +1,16 @@
 /** \file mimetic_projection_parallel.cpp
- * materialize_hdiv_conforming_map_parallel against the one-rank projection, on any number of ranks.
+ * materialize_hdiv_conforming_map_tiled on any number of ranks, against itself on one rank and against
+ * the projection with one full factor.
  *
  * The operators are made up directly (no mesh): a grid of quad cells, closed like a torus or open,
- * with a pseudo-random raw map. Every rank also builds the whole problem and solves it with
- * materialize_hdiv_conforming_map, and the two results must be equal in every bit.
+ * with a pseudo-random raw map. Every rank also builds the whole problem and solves it alone. That
+ * must give the same bits, and materialize_hdiv_conforming_map the same map to round-off.
  */
 #include "moab/MOABConfig.h"
 #include "TestUtil.hpp"
 
 #include <mpi.h>
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -39,6 +41,7 @@ int next_random( unsigned& state )
 struct Problem
 {
     std::vector< int > cells, target_edges, source_edges;
+    std::vector< double > centers;
     RowMatrix A, D, G;
     std::vector< char > use_row;
 };
@@ -96,15 +99,37 @@ Problem whole_problem( bool closed )
     RowMatrix raw( edges, SOURCE_EDGES );
     raw.setFromTriplets( g.begin(), g.end() );
 
+    // Merge a row of quads into one cell with 18 edges: the edges inside it get no cell.
+    std::vector< int > merged( cells ), cell_rows;
+    for( int c = 0; c < cells; ++c )
+    {
+        merged[c] = c / GRID == 5 && c % GRID > 2 && c % GRID < 10 ? 5 * GRID + 2 : c;
+        if( merged[c] == c ) cell_rows.push_back( c );
+    }
+    std::map< int, int > sides;  // edge to sum of merged cell + 1, with sign
+    for( size_t k = 0; k < a.size(); ++k ) sides[a[k].col()] += static_cast< int >( a[k].value() ) * ( merged[a[k].row()] + 1 );
+    std::vector< Entry > outer, moved;
+    for( size_t k = 0; k < a.size(); ++k )
+        if( sides[a[k].col()] != 0 ) outer.push_back( Entry( merged[a[k].row()], a[k].col(), a[k].value() ) );
+    for( size_t k = 0; k < d.size(); ++k ) moved.push_back( Entry( merged[d[k].row()], d[k].col(), d[k].value() ) );
+    a.swap( outer );
+    all.setFromTriplets( a.begin(), a.end() );
+    p.D.setFromTriplets( moved.begin(), moved.end() );
+    p.D = select_rows( p.D, cell_rows, NULL );
+
     // A closed grid does not use the last line of edges; list only edges that bound a cell.
     std::set< int > used;
     for( size_t k = 0; k < a.size(); ++k ) used.insert( a[k].col() );
     const std::vector< int > edge_rows( used.begin(), used.end() );
-    std::vector< int > cell_rows( cells );
-    for( int c = 0; c < cells; ++c ) cell_rows[c] = c;
     p.A = select_rows( all, cell_rows, &edge_rows );
     p.G = select_rows( raw, edge_rows, NULL );
-    for( int c = 0; c < cells; ++c ) p.cells.push_back( 2 * c + 5 );
+    for( size_t c = 0; c < cell_rows.size(); ++c )
+    {
+        p.cells.push_back( 2 * cell_rows[c] + 5 );
+        p.centers.push_back( 1.0 );
+        p.centers.push_back( ( cell_rows[c] % GRID - 0.5 * GRID ) / GRID );
+        p.centers.push_back( ( cell_rows[c] / GRID - 0.5 * GRID ) / GRID );
+    }
     for( size_t e = 0; e < edge_rows.size(); ++e ) p.target_edges.push_back( 3 * edge_rows[e] + 1 );
     for( int s = 0; s < SOURCE_EDGES; ++s ) p.source_edges.push_back( 2 * s + 9 );
     p.use_row.assign( edge_rows.size(), 1 );
@@ -145,7 +170,11 @@ Problem my_part( const Problem& all )
     p.A = select_rows( all.A, cell_rows, &edge_rows );
     p.D = select_rows( all.D, cell_rows, &column_list );
     p.G = select_rows( all.G, edge_rows, &column_list );
-    for( size_t c = 0; c < cell_rows.size(); ++c ) p.cells.push_back( all.cells[cell_rows[c]] );
+    for( size_t c = 0; c < cell_rows.size(); ++c )
+    {
+        p.cells.push_back( all.cells[cell_rows[c]] );
+        for( int k = 0; k < 3; ++k ) p.centers.push_back( all.centers[3 * cell_rows[c] + k] );
+    }
     for( size_t e = 0; e < edge_rows.size(); ++e )
     {
         p.target_edges.push_back( all.target_edges[edge_rows[e]] );
@@ -165,40 +194,66 @@ RawUniqueEdgeMap raw_of( const Problem& p )
     return raw;
 }
 
-void compare_with_one_rank( bool closed, double truncation )
+TargetIncidenceOperator incidence_of( const Problem& p, bool centers )
+{
+    TargetIncidenceOperator incidence;
+    incidence.A                = p.A;
+    incidence.target_cell_gids = p.cells;
+    if( centers ) incidence.target_cell_centers = p.centers;
+    return incidence;
+}
+
+std::map< int, double > row_of( const MaterializedConformingMap& map, int target_edge )
+{
+    std::map< int, double > row;
+    const size_t r =
+        std::lower_bound( map.target_edge_gids.begin(), map.target_edge_gids.end(), target_edge ) - map.target_edge_gids.begin();
+    for( RowMatrix::InnerIterator it( map.matrix, static_cast< Eigen::Index >( r ) ); it; ++it )
+        row[map.source_edge_gids[it.col()]] = it.value();
+    return row;
+}
+
+void compare_with_one_rank( bool closed, double truncation, bool centers, int spread_cells )
 {
     const Problem all = whole_problem( closed ), mine = my_part( all );
     ConformingMapOptions options;
     options.relative_truncation_tolerance = truncation;
+    options.tile_cells                    = 20;
+    options.leaf_cells                    = 4;
 
-    TargetIncidenceOperator incidence;
-    incidence.A                = all.A;
-    incidence.target_cell_gids = all.cells;
-    MaterializedConformingMap expected, found;
-    CHECK_ERR( materialize_hdiv_conforming_map( raw_of( all ), incidence, Eigen::VectorXd::Ones( all.A.cols() ), all.D,
-                                                all.cells, options, expected ) );
-    incidence.A                = mine.A;
-    incidence.target_cell_gids = mine.cells;
-    const ErrorCode rval = materialize_hdiv_conforming_map_parallel( pcomm, raw_of( mine ), mine.use_row, incidence, mine.D,
-                                                                     mine.cells, options, found );
+    MaterializedConformingMap factored, expected, found;
+    CHECK_ERR( materialize_hdiv_conforming_map( raw_of( all ), incidence_of( all, centers ),
+                                                Eigen::VectorXd::Ones( all.A.cols() ), all.D, all.cells, options, factored ) );
+    ErrorCode rval = materialize_hdiv_conforming_map_tiled( NULL, raw_of( all ), std::vector< char >(),
+                                                            incidence_of( all, centers ), all.D, all.cells, options, expected );
+    CHECK_ERR( rval );
+    options.spread_cells = spread_cells;  // must not change a bit
+    rval = materialize_hdiv_conforming_map_tiled( pcomm, raw_of( mine ), mine.use_row, incidence_of( mine, centers ), mine.D,
+                                                  mine.cells, options, found );
     CHECK_ERR( rval );
     if( truncation > 0.0 ) CHECK( expected.matrix.nonZeros() < expected.matrix.rows() * expected.matrix.cols() );
-    CHECK( expected.diagnostics.max_conservation_residual < 1.0e-13 );
-    CHECK( expected.diagnostics.max_conservation_residual == found.diagnostics.max_conservation_residual );
-    CHECK_EQUAL( expected.diagnostics.max_entries_per_column, found.diagnostics.max_entries_per_column );
+    const ConformingMapDiagnostics &f = factored.diagnostics, &e = expected.diagnostics, &d = found.diagnostics;
+    CHECK( e.max_conservation_residual < 1.0e-13 );
+    CHECK( e.max_conservation_residual == d.max_conservation_residual );
+    CHECK( e.max_truncation_drop == d.max_truncation_drop );
+    CHECK( e.max_reprojection_correction == d.max_reprojection_correction );
+    CHECK_REAL_EQUAL( f.max_truncation_drop, e.max_truncation_drop, 1.0e-7 );
+    CHECK_REAL_EQUAL( f.max_reprojection_correction, e.max_reprojection_correction, 1.0e-12 );
+    CHECK_EQUAL( e.max_entries_per_column, d.max_entries_per_column );
+    CHECK_EQUAL( e.min_entries_per_column, d.min_entries_per_column );
+    CHECK_EQUAL( f.schur_components, d.schur_components );
+    CHECK_EQUAL( f.schur_singular_components, d.schur_singular_components );
+    CHECK_EQUAL( closed ? 1 : 0, d.schur_singular_components );
+    for( size_t i = 0; i < all.target_edges.size(); ++i )
+    {
+        std::map< int, double > want = row_of( factored, all.target_edges[i] ), got = row_of( expected, all.target_edges[i] );
+        for( size_t j = 0; j < all.source_edges.size(); ++j )
+            CHECK_REAL_EQUAL( want[all.source_edges[j]], got[all.source_edges[j]], 1.0e-14 );
+    }
 
     CHECK( found.target_edge_gids == mine.target_edges );
-    std::map< int, int > row_of;
-    for( size_t e = 0; e < all.target_edges.size(); ++e ) row_of[all.target_edges[e]] = static_cast< int >( e );
-    for( size_t e = 0; e < mine.target_edges.size(); ++e )
-    {
-        std::map< int, double > want, got;
-        for( RowMatrix::InnerIterator it( expected.matrix, row_of[mine.target_edges[e]] ); it; ++it )
-            want[expected.source_edge_gids[it.col()]] = it.value();
-        for( RowMatrix::InnerIterator it( found.matrix, static_cast< Eigen::Index >( e ) ); it; ++it )
-            got[found.source_edge_gids[it.col()]] = it.value();
-        CHECK( want == got );  // equal in every bit
-    }
+    for( size_t i = 0; i < mine.target_edges.size(); ++i )  // equal in every bit
+        CHECK( row_of( expected, mine.target_edges[i] ) == row_of( found, mine.target_edges[i] ) );
 
     // The rows reach columns this rank does not hold; their values come from other ranks.
     EdgeValueExchange exchange;
@@ -212,36 +267,48 @@ void compare_with_one_rank( bool closed, double truncation )
 }
 }  // namespace
 
-void test_closed_target() { compare_with_one_rank( true, 0.0 ); }
-void test_open_target() { compare_with_one_rank( false, 0.0 ); }
-void test_closed_target_truncated() { compare_with_one_rank( true, 2.0e-2 ); }
-void test_open_target_truncated() { compare_with_one_rank( false, 2.0e-2 ); }
+void test_closed_target() { compare_with_one_rank( true, 0.0, true, 1000 ); }
+void test_open_target() { compare_with_one_rank( false, 0.0, true, 1000 ); }
+void test_closed_target_truncated() { compare_with_one_rank( true, 2.0e-2, true, 1000 ); }
+void test_open_target_truncated() { compare_with_one_rank( false, 2.0e-2, true, 1000 ); }
+void test_without_centers()
+{
+    compare_with_one_rank( true, 2.0e-2, false, 1000 );
+    compare_with_one_rank( false, 0.0, false, 1000 );
+}
+// Dense systems divided over the ranks: all of them, then only the larger ones.
+void test_spread_systems()
+{
+    for( int spread_cells = 1; spread_cells < 100; spread_cells *= 6 )
+    {
+        compare_with_one_rank( true, 2.0e-2, true, spread_cells );
+        compare_with_one_rank( false, 2.0e-2, true, spread_cells );
+        compare_with_one_rank( true, 0.0, true, spread_cells );
+    }
+}
 
-// Every rank must return when one rank fails, before its first exchange or in its own columns.
+// Every rank must return when one rank fails, whether in its own input, in its part of the tree or in its own columns.
 void test_error_on_one_rank_reaches_all()
 {
     const Problem all = whole_problem( true );
-    for( int kind = 0; kind < 2; ++kind )
+    for( int kind = 0; kind < 5; ++kind )
     {
         Problem mine = my_part( all );
-        if( kind == 0 && rank == size - 1 ) mine.use_row.push_back( 1 );
         ConformingMapOptions options;
-        // Source edge 9 loses half of its divergence: only the rank that corrects it notices.
         options.relative_truncation_tolerance = kind == 1 ? 2.0e-2 : 0.0;
-        if( kind == 1 )
-        {
-            options.apply_closed_sphere_projection = false;
-            for( Eigen::Index c = 0; c < mine.D.rows(); ++c )
-                for( RowMatrix::InnerIterator it( mine.D, c ); it; ++it )
-                    if( mine.source_edges[it.col()] == 9 && it.value() < 0.0 ) it.valueRef() = 0.0;
-        }
-        TargetIncidenceOperator incidence;
-        incidence.A                = mine.A;
-        incidence.target_cell_gids = mine.cells;
+        if( kind == 0 && rank == size - 1 ) mine.use_row.push_back( 1 );
+        // Source edge 9 loses half of its divergence: only the rank that corrects it notices.
+        for( Eigen::Index c = 0; c < mine.D.rows() && ( kind == 1 || kind == 2 ); ++c )
+            for( RowMatrix::InnerIterator it( mine.D, c ); it; ++it )
+                if( mine.source_edges[it.col()] == 9 && it.value() < 0.0 ) it.valueRef() = 0.0;
+        // A cell that traverses one of its edges in the wrong direction.
+        if( kind == 3 && rank == 0 ) mine.A.valuePtr()[0] = -mine.A.valuePtr()[0];
+        // A cell held twice, as a ghost cell would be.
+        if( kind == 4 && size > 1 ) mine = rank == 0 || rank == size - 1 ? all : mine;
         MaterializedConformingMap found;
-        const ErrorCode rval = materialize_hdiv_conforming_map_parallel( pcomm, raw_of( mine ), mine.use_row, incidence,
-                                                                         mine.D, mine.cells, options, found );
-        CHECK( MB_SUCCESS != rval );
+        const ErrorCode rval = materialize_hdiv_conforming_map_tiled( pcomm, raw_of( mine ), mine.use_row,
+                                                                      incidence_of( mine, true ), mine.D, mine.cells, options, found );
+        CHECK( MB_SUCCESS != rval || ( kind == 4 && size == 1 ) );
     }
 }
 
@@ -256,6 +323,8 @@ int main( int argc, char** argv )
     failures += RUN_TEST( test_open_target );
     failures += RUN_TEST( test_closed_target_truncated );
     failures += RUN_TEST( test_open_target_truncated );
+    failures += RUN_TEST( test_without_centers );
+    failures += RUN_TEST( test_spread_systems );
     failures += RUN_TEST( test_error_on_one_rank_reaches_all );
     MPI_Allreduce( &failures, &total, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD );
     MPI_Finalize();

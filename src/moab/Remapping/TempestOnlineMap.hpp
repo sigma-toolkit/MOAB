@@ -173,9 +173,10 @@ class TempestOnlineMap : public OfflineMap
     ///     limit; the default is the measured production value.
     ///
     ///     On several ranks each target cell must be on one rank, with its edges, and a shared
-    ///     edge must have the same tgtDofTagName value on both ranks. The map is that of a
-    ///     single rank up to the round-off of the raw transfer and divergence, and all copies of
-    ///     a shared row are identical (materialize_hdiv_conforming_map_parallel). Its rows use
+    ///     edge must have the same tgtDofTagName value on both ranks. The map has the same bits on
+    ///     any number of ranks (materialize_hdiv_conforming_map_tiled), as long as every target
+    ///     edge is stored in the same direction on each of them: a segment that lies on a source
+    ///     edge takes its flux from the source cell on the left of the target edge. Its rows use
     ///     source edges outside this rank's covering mesh, so GetMimeticEdgeMap().source_edge_gids
     ///     can be longer than the covering mesh's edge list; ApplyMimeticEdgeWeights fetches
     ///     their values. The source edge fractions count this rank's target cells only.

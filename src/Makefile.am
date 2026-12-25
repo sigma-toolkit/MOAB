@@ -82,6 +82,16 @@ libMOAB_la_SOURCES = \
   Remapping/MimeticEdgeMap.cpp \
   Remapping/MimeticEdgeMapParallel.cpp \
   Remapping/MimeticSchurSolver.cpp \
+  Remapping/MimeticTileColumns.cpp \
+  Remapping/MimeticTileColumns.hpp \
+  Remapping/MimeticTileFronts.cpp \
+  Remapping/MimeticTileMap.cpp \
+  Remapping/MimeticTileNetwork.cpp \
+  Remapping/MimeticTileOutside.cpp \
+  Remapping/MimeticTileSolve.cpp \
+  Remapping/MimeticTileSolver.hpp \
+  Remapping/MimeticTileTree.cpp \
+  Remapping/MimeticTileTree.hpp \
   MeshSet.cpp \
   MeshSet.hpp \
   MeshSetSequence.cpp \

@@ -1,4 +1,5 @@
 #include "moab/Remapping/MimeticEdgeMap.hpp"
+#include "MimeticTileSolver.hpp"
 
 #include "moab/ErrorHandler.hpp"
 #include "moab/Interface.hpp"
@@ -886,6 +887,24 @@ ErrorCode assemble_target_incidence_operator( Interface* mb,
                 static_cast< Eigen::Index >( target_topology.edges().size() ) );
     op.A.setFromTriplets( triplets.begin(), triplets.end() );
     op.A.makeCompressed();
+
+    // Cell centers from the ends of the cell's edges, in edge ID order: the same bits on every partition.
+    op.target_cell_centers.assign( 3 * op.target_cell_gids.size(), 0.0 );
+    for( size_t row = 0; row < op.target_cell_gids.size(); ++row )
+    {
+        CartVect sum( 0.0 );
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( op.A, static_cast< Eigen::Index >( row ) );
+             it; ++it )
+        {
+            const EdgeDof& edge       = target_topology.edges()[static_cast< size_t >( it.col() )];
+            const EntityHandle ends[] = { edge.low_vertex, edge.high_vertex };
+            double x[6];
+            MB_CHK_SET_ERR( mb->get_coords( ends, 2, x ), "Failed to get target vertex coordinates" );
+            sum += CartVect( x );
+            sum += CartVect( x + 3 );
+        }
+        for( int k = 0; k < 3; ++k ) op.target_cell_centers[3 * row + k] = sum[k];
+    }
     return MB_SUCCESS;
 }
 
@@ -919,8 +938,15 @@ ErrorCode restrict_conforming_constraints_to_cells( const std::set< int >& const
     filter( incidence.A, A );
     filter( divergence_operator, D );
     std::vector< int > gids;
+    std::vector< double > centers;
     gids.reserve( keep_rows.size() );
-    for( size_t r = 0; r < keep_rows.size(); ++r ) gids.push_back( incidence.target_cell_gids[keep_rows[r]] );
+    for( size_t r = 0; r < keep_rows.size(); ++r )
+    {
+        gids.push_back( incidence.target_cell_gids[keep_rows[r]] );
+        if( !incidence.target_cell_centers.empty() )
+            for( int k = 0; k < 3; ++k ) centers.push_back( incidence.target_cell_centers[3 * keep_rows[r] + k] );
+    }
+    incidence.target_cell_centers.swap( centers );
     incidence.A.swap( A );
     divergence_operator.swap( D );
     incidence.target_cell_gids  = gids;
@@ -1323,7 +1349,7 @@ struct TruncationWorkspace
     std::vector< int > cell_local;  // size num_cells, -1 when not in C(S)
     std::vector< int > kept_edges, patch_cells;
     std::vector< Eigen::Triplet< double > > local_triplets;
-    Eigen::VectorXd w_tilde, rho, mu, correction, b_local;
+    Eigen::VectorXd w_tilde, b_local;
     TruncationWorkspace( Eigen::Index num_cells, Eigen::Index num_edges )
         : edge_local( static_cast< size_t >( num_edges ), -1 ), cell_local( static_cast< size_t >( num_cells ), -1 )
     {
@@ -1428,7 +1454,7 @@ ErrorCode truncate_and_reproject_column( const Eigen::SparseMatrix< double, Eige
     }
     stats.drop = w_norm_sq > 0.0 ? std::sqrt( std::max( 0.0, w_norm_sq - kept_sq ) / w_norm_sq ) : 0.0;
 
-    // 4. A_S (RowMajor, nC x nS), local b, local nullspace-aware solver.
+    // 4. A_S (RowMajor, nC x nS), local b, and the correction of w~ on the patch.
     ws.local_triplets.clear();
     ws.b_local.resize( nC );
     for( Eigen::Index i = 0; i < nC; ++i )
@@ -1443,72 +1469,18 @@ ErrorCode truncate_and_reproject_column( const Eigen::SparseMatrix< double, Eige
     }
     Eigen::SparseMatrix< double, Eigen::RowMajor > A_S( nC, nS );
     A_S.setFromTriplets( ws.local_triplets.begin(), ws.local_triplets.end() );
-    GraphLaplacianSolver local;
-    ErrorCode rval = local.factorize( A_S );
+    double magnitude = 0.0;
+    for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
+        magnitude += std::fabs( it.value() );
+    PatchReprojection patch;
+    const ErrorCode rval = reproject_patch( A_S, magnitude, closed_sphere_tolerance, ws.b_local, ws.w_tilde, patch );
     if( MB_SUCCESS != rval )
     {
         cleanup_truncation_workspace( ws );
-        MB_CHK_SET_ERR( rval, "Local re-projection factorization failed for source-edge column " << column );
+        MB_CHK_SET_ERR( rval, "Local re-projection failed for source-edge column " << column );
     }
-
-    // Feasibility is checked, not manufactured: every singular (closed) patch component
-    // must have sum(b) == 0 relative to the column's stored sum |b|, otherwise deflation
-    // would silently lose conservation. (Not relative to the component's own sum |b|: a
-    // component split off by truncation may carry only the global centering offset.) A
-    // leftover within that tolerance is round-off (overlap areas, or the global centering
-    // offset on cells the patch does not reach); it is mean-centered over the component
-    // and reported, mirroring project_singular_component_compatibility.
-    double patch_offset = 0.0;
-    {
-        const size_t ncomp                = static_cast< size_t >( local.num_components() );
-        const std::vector< int >& comp_of = local.component_of_cell();
-        std::vector< double > sum( ncomp, 0.0 ), compensation( ncomp, 0.0 );
-        double magnitude = 0.0;
-        for( Eigen::SparseMatrix< double >::InnerIterator it( div_col, column ); it; ++it )
-            magnitude += std::fabs( it.value() );
-        std::vector< size_t > count( ncomp, 0 );
-        for( Eigen::Index i = 0; i < nC; ++i )
-        {
-            const size_t comp  = static_cast< size_t >( comp_of[static_cast< size_t >( i )] );
-            const double value = ws.b_local( i );
-            const double t     = sum[comp] + value;
-            compensation[comp] +=
-                std::fabs( sum[comp] ) >= std::fabs( value ) ? ( sum[comp] - t ) + value : ( value - t ) + sum[comp];
-            sum[comp] = t;
-            ++count[comp];
-        }
-        std::vector< double > offset( ncomp, 0.0 );
-        for( size_t comp = 0; comp < ncomp; ++comp )
-        {
-            if( !local.component_is_singular()[comp] ) continue;
-            const double total = sum[comp] + compensation[comp];
-            if( std::fabs( total ) > closed_sphere_tolerance * magnitude )
-            {
-                cleanup_truncation_workspace( ws );
-                MB_CHK_SET_ERR( MB_FAILURE, "Truncated support for source-edge column "
-                                                << column << " cannot conserve: patch component " << comp
-                                                << " has divergence sum " << total << " (column sum |b| " << magnitude
-                                                << ")" );
-            }
-            if( total == 0.0 ) continue;
-            offset[comp]        = total / static_cast< double >( count[comp] );
-            patch_offset        = std::max( patch_offset, std::fabs( offset[comp] ) );
-            stats.compatibility = std::max( stats.compatibility, std::fabs( total ) );
-        }
-        if( patch_offset > 0.0 )
-            for( Eigen::Index i = 0; i < nC; ++i )
-                ws.b_local( i ) -= offset[static_cast< size_t >( comp_of[static_cast< size_t >( i )] )];
-    }
-    ws.rho = A_S * ws.w_tilde - ws.b_local;
-    rval   = local.solve( ws.rho, ws.mu, /*min_norm=*/false );
-    if( MB_SUCCESS != rval )
-    {
-        cleanup_truncation_workspace( ws );
-        MB_CHK_SET_ERR( rval, "Local re-projection solve failed for source-edge column " << column );
-    }
-    ws.correction = A_S.transpose() * ws.mu;
-    ws.w_tilde -= ws.correction;
-    stats.reprojection = w_norm_sq > 0.0 ? ws.correction.norm() / std::sqrt( w_norm_sq ) : 0.0;
+    stats.compatibility = std::max( stats.compatibility, patch.compatibility );
+    stats.reprojection  = w_norm_sq > 0.0 ? patch.correction_norm / std::sqrt( w_norm_sq ) : 0.0;
 
     // 5. Emit; residual over the patch cells, plus the constant offset outside the patch
     //    (cells outside C(S) have no S-edges and a stored b of zero).
@@ -1520,8 +1492,7 @@ ErrorCode truncate_and_reproject_column( const Eigen::SparseMatrix< double, Eige
                                                       static_cast< int >( column ), ws.w_tilde( i ) ) );
             ++stats.entries;
         }
-    stats.residual = nC > 0 ? ( A_S * ws.w_tilde - ws.b_local ).cwiseAbs().maxCoeff() : 0.0;
-    stats.residual = std::max( stats.residual, std::fabs( centering_offset ) + patch_offset );
+    stats.residual = std::max( patch.residual, std::fabs( centering_offset ) + patch.offset );
 
     cleanup_truncation_workspace( ws );
     return MB_SUCCESS;

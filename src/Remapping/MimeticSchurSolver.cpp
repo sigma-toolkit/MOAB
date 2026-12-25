@@ -1,8 +1,10 @@
 /** \file MimeticSchurSolver.cpp
  * GraphLaplacianSolver: factorize-once sparse solver for K = A A^T with per-component
- * nullspace detection, deflation and pinning (see MimeticEdgeMap.hpp).
+ * nullspace detection, deflation and pinning (see MimeticEdgeMap.hpp), and the re-projection
+ * of truncated columns with it.
  */
 #include "moab/Remapping/MimeticEdgeMap.hpp"
+#include "MimeticTileSolver.hpp"
 #include "moab/ErrorHandler.hpp"
 
 #ifdef MOAB_HAVE_EIGEN3
@@ -190,6 +192,68 @@ ErrorCode GraphLaplacianSolver::solve( const Eigen::VectorXd& r, Eigen::VectorXd
             if( component_is_singular_[comp] ) x( c ) -= comp_sum[comp] / component_size_[comp];
         }
     }
+    return MB_SUCCESS;
+}
+
+ErrorCode reproject_patch( const Eigen::SparseMatrix< double, Eigen::RowMajor >& A_S,
+                           double magnitude,
+                           double closed_sphere_tolerance,
+                           Eigen::VectorXd& b,
+                           Eigen::VectorXd& w,
+                           PatchReprojection& result )
+{
+    result = PatchReprojection();
+    GraphLaplacianSolver local;
+    ErrorCode rval = local.factorize( A_S );
+    MB_CHK_SET_ERR( rval, "Local re-projection factorization failed" );
+
+    // Feasibility is checked, not manufactured: every singular (closed) patch component
+    // must have sum(b) == 0 relative to the column's stored sum |b|, otherwise deflation
+    // would silently lose conservation. (Not relative to the component's own sum |b|: a
+    // component split off by truncation may carry only the global centering offset.) A
+    // leftover within that tolerance is round-off (overlap areas, or the global centering
+    // offset on cells the patch does not reach); it is mean-centered over the component
+    // and reported, mirroring project_singular_component_compatibility.
+    const Eigen::Index cells          = b.size();
+    const size_t ncomp                = static_cast< size_t >( local.num_components() );
+    const std::vector< int >& comp_of = local.component_of_cell();
+    std::vector< double > sum( ncomp, 0.0 ), compensation( ncomp, 0.0 ), offset( ncomp, 0.0 );
+    std::vector< size_t > count( ncomp, 0 );
+    for( Eigen::Index i = 0; i < cells; ++i )
+    {
+        const size_t comp  = static_cast< size_t >( comp_of[static_cast< size_t >( i )] );
+        const double value = b( i );
+        const double t     = sum[comp] + value;
+        compensation[comp] +=
+            std::fabs( sum[comp] ) >= std::fabs( value ) ? ( sum[comp] - t ) + value : ( value - t ) + sum[comp];
+        sum[comp] = t;
+        ++count[comp];
+    }
+    for( size_t comp = 0; comp < ncomp; ++comp )
+    {
+        if( !local.component_is_singular()[comp] ) continue;
+        const double total = sum[comp] + compensation[comp];
+        if( std::fabs( total ) > closed_sphere_tolerance * magnitude )
+            MB_CHK_SET_ERR( MB_FAILURE, "Truncated support cannot conserve: patch component "
+                                            << comp << " has divergence sum " << total << " (column sum |b| " << magnitude
+                                            << ")" );
+        if( total == 0.0 ) continue;
+        offset[comp]         = total / static_cast< double >( count[comp] );
+        result.offset        = std::max( result.offset, std::fabs( offset[comp] ) );
+        result.compatibility = std::max( result.compatibility, std::fabs( total ) );
+    }
+    if( result.offset > 0.0 )
+        for( Eigen::Index i = 0; i < cells; ++i )
+            b( i ) -= offset[static_cast< size_t >( comp_of[static_cast< size_t >( i )] )];
+
+    const Eigen::VectorXd rho = A_S * w - b;
+    Eigen::VectorXd mu;
+    rval = local.solve( rho, mu, /*min_norm=*/false );
+    MB_CHK_SET_ERR( rval, "Local re-projection solve failed" );
+    const Eigen::VectorXd correction = A_S.transpose() * mu;
+    w -= correction;
+    result.correction_norm = correction.norm();
+    result.residual        = cells > 0 ? ( A_S * w - b ).cwiseAbs().maxCoeff() : 0.0;
     return MB_SUCCESS;
 }
 

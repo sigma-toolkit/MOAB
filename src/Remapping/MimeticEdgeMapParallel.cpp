@@ -1,11 +1,7 @@
 /** \file MimeticEdgeMapParallel.cpp
- * Several-rank version of the H(div)-conforming projection (see MimeticEdgeMap.hpp).
- *
- * The projection couples every target cell to every other one through K = A A^T, but the
- * columns of the map (one per source edge) are independent. So the columns are divided over
- * the ranks, not the rows: every rank holds the whole target incidence operator and its
- * factorization, corrects its own columns with the one-rank code, and sends the corrected
- * rows back to the ranks that hold the target edges.
+ * What the mimetic edge map needs from other ranks before and after the H(div)-conforming projection:
+ * one copy of every shared raw row, overlap areas summed over the ranks, and source edge values
+ * (see MimeticEdgeMap.hpp).
  */
 #include "moab/Remapping/MimeticEdgeMap.hpp"
 #include "moab/ErrorHandler.hpp"
@@ -16,6 +12,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <utility>
 
 namespace moab
@@ -23,20 +20,13 @@ namespace moab
 
 namespace
 {
-    typedef Eigen::SparseMatrix< double, Eigen::RowMajor > RowMatrix;
-
-    // One matrix entry in global IDs.
-    struct Entry
+    // One overlap area, or a sum of them.
+    struct AreaRecord
     {
-        int row;
-        int col;
-        double value;
+        int source_gid;
+        int target_gid;
+        double area;
     };
-
-    bool entry_less( const Entry& a, const Entry& b )
-    {
-        return a.row != b.row ? a.row < b.row : a.col < b.col;
-    }
 
     // Send send[p] to rank p and return everything received, in rank order. T must be plain
     // data. Fails on every rank if any message is too large for MPI's int counts.
@@ -88,50 +78,10 @@ namespace
         return MB_SUCCESS;
     }
 
-    // Every rank gets the concatenation of all ranks' `local`, in rank order.
-    ErrorCode gather_everywhere( MPI_Comm comm, const std::vector< int >& local, std::vector< int >& all,
-                                 std::vector< int >& counts )
-    {
-        int size = 0;
-        MPI_Comm_size( comm, &size );
-        long long n = static_cast< long long >( local.size() ), total = 0;
-        MPI_Allreduce( &n, &total, 1, MPI_LONG_LONG, MPI_SUM, comm );
-        if( total > static_cast< long long >( std::numeric_limits< int >::max() ) )
-            MB_CHK_SET_ERR( MB_FAILURE, "The target mesh is too large to gather on every rank" );
-        counts.assign( size, 0 );
-        const int mine = static_cast< int >( n );
-        MPI_Allgather( &mine, 1, MPI_INT, &counts[0], 1, MPI_INT, comm );
-        std::vector< int > displ( size, 0 );
-        for( int p = 1; p < size; ++p ) displ[p] = displ[p - 1] + counts[p - 1];
-        all.resize( static_cast< size_t >( total ) );
-        MPI_Allgatherv( local.data(), mine, MPI_INT, all.data(), &counts[0], &displ[0], MPI_INT, comm );
-        return MB_SUCCESS;
-    }
-
     int index_of( const std::vector< int >& sorted, int value )
     {
         const std::vector< int >::const_iterator it = std::lower_bound( sorted.begin(), sorted.end(), value );
         return it != sorted.end() && *it == value ? static_cast< int >( it - sorted.begin() ) : -1;
-    }
-
-    void make_unique( std::vector< int >& v )
-    {
-        std::sort( v.begin(), v.end() );
-        v.erase( std::unique( v.begin(), v.end() ), v.end() );
-    }
-
-    // Matrix of `entries`, with rows and columns in the order of the two sorted ID lists.
-    void to_matrix( const std::vector< Entry >& entries, const std::vector< int >& rows, const std::vector< int >& cols,
-                    RowMatrix& matrix )
-    {
-        std::vector< Eigen::Triplet< double > > triplets;
-        triplets.reserve( entries.size() );
-        for( size_t i = 0; i < entries.size(); ++i )
-            triplets.push_back( Eigen::Triplet< double >( index_of( rows, entries[i].row ),
-                                                          index_of( cols, entries[i].col ), entries[i].value ) );
-        matrix.resize( static_cast< Eigen::Index >( rows.size() ), static_cast< Eigen::Index >( cols.size() ) );
-        matrix.setFromTriplets( triplets.begin(), triplets.end() );
-        matrix.makeCompressed();
     }
 
     // One rank's copy of a target edge's raw row, for choosing which copy to use.
@@ -182,36 +132,45 @@ ErrorCode ParallelErrorSync::finish()
 }
 
 ErrorCode sum_overlap_areas_over_ranks( ParallelComm* pcomm,
+                                        Interface* mb,
                                         const std::vector< CellOverlapRecord >& overlaps,
                                         std::map< int, double >& area_by_source_gid )
 {
-    if( !pcomm ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot sum overlap areas with a null ParallelComm" );
+    if( !pcomm || !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot sum overlap areas with a null interface or ParallelComm" );
     const MPI_Comm comm = pcomm->comm();
     const int size      = static_cast< int >( pcomm->size() );
-    std::map< int, double > local;
+    ParallelErrorSync sync( pcomm );
+    std::vector< std::vector< AreaRecord > > send( size );
     for( size_t i = 0; i < overlaps.size(); ++i )
-        local[overlaps[i].source_cell_gid] += overlaps[i].overlap_area;
-    std::vector< std::vector< Entry > > send( size );
-    for( std::map< int, double >::const_iterator it = local.begin(); it != local.end(); ++it )
     {
-        const Entry e = { it->first, 0, it->second };
-        send[it->first % size].push_back( e );
+        AreaRecord a = { overlaps[i].source_cell_gid, 0, overlaps[i].overlap_area };
+        MB_CHK_SET_ERR( mb->tag_get_data( mb->globalId_tag(), &overlaps[i].target_cell, 1, &a.target_gid ),
+                        "Failed to read target cell ID" );
+        send[a.source_gid % size].push_back( a );
     }
-    std::vector< Entry > recv;
+    MB_CHK_ERR( sync.agree( MB_SUCCESS ) );
+    std::vector< AreaRecord > recv;
     std::vector< int > from;
     MB_CHK_ERR( exchange( comm, send, recv, &from ) );
+    std::vector< AreaRecord > ordered( recv );
+    std::sort( ordered.begin(), ordered.end(), []( const AreaRecord& a, const AreaRecord& b ) {
+        if( a.source_gid != b.source_gid ) return a.source_gid < b.source_gid;
+        return a.target_gid != b.target_gid ? a.target_gid < b.target_gid : a.area < b.area;
+    } );
     std::map< int, double > sum;
-    for( size_t i = 0; i < recv.size(); ++i ) sum[recv[i].row] += recv[i].value;
+    for( size_t i = 0; i < ordered.size(); ++i ) sum[ordered[i].source_gid] += ordered[i].area;
     for( int p = 0; p < size; ++p ) send[p].clear();
+    std::set< std::pair< int, int > > answered;
     for( size_t i = 0; i < recv.size(); ++i )
-    {
-        const Entry e = { recv[i].row, 0, sum[recv[i].row] };
-        send[from[i]].push_back( e );
-    }
+        if( answered.insert( std::make_pair( from[i], recv[i].source_gid ) ).second )
+        {
+            const AreaRecord a = { recv[i].source_gid, 0, sum[recv[i].source_gid] };
+            send[from[i]].push_back( a );
+        }
     MB_CHK_ERR( exchange( comm, send, recv ) );
     area_by_source_gid.clear();
-    for( size_t i = 0; i < recv.size(); ++i ) area_by_source_gid[recv[i].row] = recv[i].value;
-    return MB_SUCCESS;
+    for( size_t i = 0; i < recv.size(); ++i ) area_by_source_gid[recv[i].source_gid] = recv[i].area;
+    return sync.finish();
 }
 
 ErrorCode choose_shared_target_rows( ParallelComm* pcomm,
@@ -310,169 +269,6 @@ ErrorCode choose_shared_target_rows( ParallelComm* pcomm,
         use_row[static_cast< size_t >( verdicts[i].position )]                       = static_cast< char >( verdicts[i].use );
         raw_map.target_edge_fractions[static_cast< size_t >( verdicts[i].position )] = verdicts[i].fraction;
     }
-    return sync.finish();
-}
-
-ErrorCode materialize_hdiv_conforming_map_parallel(
-    ParallelComm* pcomm,
-    const RawUniqueEdgeMap& raw_map,
-    const std::vector< char >& use_row,
-    const TargetIncidenceOperator& incidence,
-    const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
-    const std::vector< int >& divergence_target_cell_gids,
-    const ConformingMapOptions& options,
-    MaterializedConformingMap& materialized )
-{
-    if( !pcomm ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot build a parallel conforming map with a null ParallelComm" );
-    const MPI_Comm comm = pcomm->comm();
-    const int size      = static_cast< int >( pcomm->size() );
-    ParallelErrorSync sync( pcomm );
-
-    const size_t num_rows = raw_map.target_edge_gids.size();
-    if( static_cast< size_t >( raw_map.weights.rows() ) != num_rows || use_row.size() != num_rows ||
-        incidence.A.cols() != raw_map.weights.rows() || divergence_operator.cols() != raw_map.weights.cols() ||
-        divergence_operator.rows() != incidence.A.rows() || divergence_target_cell_gids != incidence.target_cell_gids )
-        MB_CHK_SET_ERR( MB_FAILURE, "The operators of the parallel conforming map do not match in size or cell order" );
-
-    // Corrected entries go to the rank source_edge_gid % size, so consecutive IDs balance.
-    std::vector< std::vector< Entry > > send_raw( size ), send_div( size );
-    for( size_t r = 0; r < num_rows; ++r )
-        if( use_row[r] )
-            for( RowMatrix::InnerIterator it( raw_map.weights, static_cast< Eigen::Index >( r ) ); it; ++it )
-            {
-                const Entry e = { raw_map.target_edge_gids[r],
-                                  raw_map.source_edge_gids[static_cast< size_t >( it.col() )], it.value() };
-                send_raw[e.col % size].push_back( e );
-            }
-    std::vector< int > cells_flat;  // cell ID, edge count, signed edge IDs
-    for( Eigen::Index c = 0; c < incidence.A.rows(); ++c )
-    {
-        const int cell_gid = incidence.target_cell_gids[static_cast< size_t >( c )];
-        cells_flat.push_back( cell_gid );
-        cells_flat.push_back( static_cast< int >( incidence.A.row( c ).nonZeros() ) );
-        for( RowMatrix::InnerIterator it( incidence.A, c ); it; ++it )
-            cells_flat.push_back( it.value() > 0.0 ? raw_map.target_edge_gids[static_cast< size_t >( it.col() )]
-                                                   : -raw_map.target_edge_gids[static_cast< size_t >( it.col() )] );
-        for( RowMatrix::InnerIterator it( divergence_operator, c ); it; ++it )
-        {
-            const Entry e = { cell_gid, raw_map.source_edge_gids[static_cast< size_t >( it.col() )], it.value() };
-            send_div[e.col % size].push_back( e );
-        }
-    }
-    MB_CHK_SET_ERR( sync.agree( MB_SUCCESS ), "Another rank failed while preparing the conforming projection" );
-
-    std::vector< Entry > my_raw, my_div;
-    std::vector< int > all_cells, all_edges, counts, edge_counts;
-    MB_CHK_ERR( exchange( comm, send_raw, my_raw ) );
-    MB_CHK_ERR( exchange( comm, send_div, my_div ) );
-    MB_CHK_ERR( gather_everywhere( comm, cells_flat, all_cells, counts ) );
-    MB_CHK_ERR( gather_everywhere( comm, raw_map.target_edge_gids, all_edges, edge_counts ) );
-    std::vector< std::vector< Entry > >().swap( send_raw );
-    std::vector< std::vector< Entry > >().swap( send_div );
-
-    // The whole target incidence operator, with rows and columns in ID order as on one rank.
-    RawUniqueEdgeMap my_map;
-    my_map.target_edge_gids = all_edges;
-    make_unique( my_map.target_edge_gids );
-    TargetIncidenceOperator whole;
-    for( size_t i = 0; i < all_cells.size(); i += 2 + static_cast< size_t >( all_cells[i + 1] ) )
-        whole.target_cell_gids.push_back( all_cells[i] );
-    const size_t listed = whole.target_cell_gids.size();
-    make_unique( whole.target_cell_gids );
-    if( whole.target_cell_gids.size() != listed )
-        MB_CHK_SET_ERR( MB_FAILURE, "A target cell is held by more than one rank; remove ghost cells from the target set" );
-    if( whole.target_cell_gids.empty() )
-        MB_CHK_SET_ERR( MB_FAILURE, "No target cell on any rank is covered completely by the source mesh" );
-    {
-        std::vector< Eigen::Triplet< double > > triplets;
-        for( size_t i = 0; i < all_cells.size(); i += 2 + static_cast< size_t >( all_cells[i + 1] ) )
-        {
-            const int row = index_of( whole.target_cell_gids, all_cells[i] );
-            for( int k = 0; k < all_cells[i + 1]; ++k )
-            {
-                const int e = all_cells[i + 2 + static_cast< size_t >( k )];
-                triplets.push_back(
-                    Eigen::Triplet< double >( row, index_of( my_map.target_edge_gids, std::abs( e ) ), e > 0 ? 1.0 : -1.0 ) );
-            }
-        }
-        whole.A.resize( static_cast< Eigen::Index >( whole.target_cell_gids.size() ),
-                        static_cast< Eigen::Index >( my_map.target_edge_gids.size() ) );
-        whole.A.setFromTriplets( triplets.begin(), triplets.end() );
-        whole.A.makeCompressed();
-    }
-
-    // This rank's columns, corrected by the one-rank code.
-    for( size_t i = 0; i < my_raw.size(); ++i ) my_map.source_edge_gids.push_back( my_raw[i].col );
-    for( size_t i = 0; i < my_div.size(); ++i ) my_map.source_edge_gids.push_back( my_div[i].col );
-    make_unique( my_map.source_edge_gids );
-    RowMatrix my_divergence;
-    to_matrix( my_raw, my_map.target_edge_gids, my_map.source_edge_gids, my_map.weights );
-    to_matrix( my_div, whole.target_cell_gids, my_map.source_edge_gids, my_divergence );
-    std::vector< Entry >().swap( my_raw );
-    std::vector< Entry >().swap( my_div );
-    MaterializedConformingMap mine;
-    MB_CHK_SET_ERR( materialize_hdiv_conforming_map( my_map, whole, Eigen::VectorXd::Ones( whole.A.cols() ),
-                                                     my_divergence, whole.target_cell_gids, options, mine ),
-                    "Failed to correct this rank's columns of the conforming map" );
-
-    // Return every corrected row to each rank that holds its target edge, so that all copies
-    // of a shared row are the same numbers.
-    std::vector< std::vector< Entry > > send_rows( size );
-    for( int p = 0, i = 0; p < size; ++p )
-        for( const int end = i + edge_counts[p]; i < end; ++i )
-        {
-            const int row = index_of( my_map.target_edge_gids, all_edges[static_cast< size_t >( i )] );
-            for( RowMatrix::InnerIterator it( mine.matrix, row ); it; ++it )
-            {
-                const Entry e = { all_edges[static_cast< size_t >( i )],
-                                  my_map.source_edge_gids[static_cast< size_t >( it.col() )], it.value() };
-                send_rows[p].push_back( e );
-            }
-        }
-    MB_CHK_SET_ERR( sync.agree( MB_SUCCESS ), "Another rank failed in the conforming projection" );
-    std::vector< Entry > rows;
-    MB_CHK_ERR( exchange( comm, send_rows, rows ) );
-    std::vector< std::vector< Entry > >().swap( send_rows );
-    std::sort( rows.begin(), rows.end(), entry_less );
-
-    // Local rows in the raw map's order. The projection reaches past this rank's covering
-    // mesh, so the columns are the covering mesh's source edges and any others the rows use.
-    materialized                  = MaterializedConformingMap();
-    materialized.target_edge_gids = raw_map.target_edge_gids;
-    materialized.source_edge_gids = raw_map.source_edge_gids;
-    for( size_t i = 0; i < rows.size(); ++i ) materialized.source_edge_gids.push_back( rows[i].col );
-    make_unique( materialized.source_edge_gids );
-    to_matrix( rows, materialized.target_edge_gids, materialized.source_edge_gids, materialized.matrix );
-    materialized.raw_nonzeros       = static_cast< size_t >( raw_map.weights.nonZeros() );
-    materialized.corrected_nonzeros = static_cast< size_t >( materialized.matrix.nonZeros() );
-    materialized.fill_ratio =
-        materialized.raw_nonzeros > 0
-            ? static_cast< double >( materialized.corrected_nonzeros ) / static_cast< double >( materialized.raw_nonzeros )
-            : 0.0;
-    materialized.estimated_bytes =
-        static_cast< double >( materialized.corrected_nonzeros ) * ( sizeof( double ) + sizeof( int ) ) +
-        static_cast< double >( num_rows + 1 ) * sizeof( int );
-
-    // Diagnostics over all columns of all ranks.
-    ConformingMapDiagnostics& d = mine.diagnostics;
-    const double columns        = static_cast< double >( my_map.source_edge_gids.size() );
-    double sums[2]              = { columns, columns * d.mean_entries_per_column };
-    double least = columns > 0.0 ? static_cast< double >( d.min_entries_per_column ) : std::numeric_limits< double >::max();
-    double entries = static_cast< double >( d.max_entries_per_column );
-    double* const maxima[8] = { &entries, &d.max_truncation_drop, &d.max_reprojection_correction,
-                                &d.max_conservation_residual, &d.max_compatibility_residual, &d.factorization_seconds,
-                                &d.correction_seconds, &mine.assembly_seconds };
-    double most[8];
-    for( int i = 0; i < 8; ++i ) most[i] = *maxima[i];
-    MPI_Allreduce( MPI_IN_PLACE, sums, 2, MPI_DOUBLE, MPI_SUM, comm );
-    MPI_Allreduce( MPI_IN_PLACE, &least, 1, MPI_DOUBLE, MPI_MIN, comm );
-    MPI_Allreduce( MPI_IN_PLACE, most, 8, MPI_DOUBLE, MPI_MAX, comm );
-    for( int i = 0; i < 8; ++i ) *maxima[i] = most[i];
-    d.mean_entries_per_column     = sums[0] > 0.0 ? sums[1] / sums[0] : 0.0;
-    d.min_entries_per_column      = sums[0] > 0.0 ? static_cast< size_t >( least ) : 0;
-    d.max_entries_per_column      = static_cast< size_t >( entries );
-    materialized.assembly_seconds = mine.assembly_seconds;
-    materialized.diagnostics      = d;
     return sync.finish();
 }
 
