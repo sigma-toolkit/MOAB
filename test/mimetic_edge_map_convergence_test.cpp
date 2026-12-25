@@ -59,6 +59,7 @@ void test_mimetic_convergence_study();
 void test_mimetic_convergence_study_icosahedral_dual();
 void test_mimetic_truncation_sweep();
 void test_mimetic_partial_coverage();
+void test_mimetic_divided_source();
 void test_mimetic_coastline();
 
 int main( int argc, char** argv )
@@ -79,6 +80,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_mimetic_convergence_study_icosahedral_dual );
     REGISTER_TEST( test_mimetic_truncation_sweep );
     REGISTER_TEST( test_mimetic_partial_coverage );
+    REGISTER_TEST( test_mimetic_divided_source );
     REGISTER_TEST( test_mimetic_coastline );
     int result = RUN_TESTS( argc, argv );
 
@@ -741,6 +743,58 @@ void test_mimetic_partial_coverage()
             CHECK( r.sourcePartial > 0 && r.sourceUnused > 0 );
         }
     }
+}
+
+// A target cell can reach over a strip of land, with source cells on both sides that no path inside
+// the cell connects. The overlap mesh must hold the pieces on both sides, so every source edge must
+// be covered whole. The target is coarse, so its cells also bulge far out of the box around their
+// corners, which the search has to allow for.
+void test_mimetic_divided_source()
+{
+    const MeshGenerator generators[2] = { generate_cs_mesh, generate_icosahedral_dual_mesh };
+    for( int g = 0; g < 2; ++g )
+        for( int divided = 0; divided < 2; ++divided )
+        {
+            const MeshGenerator source = [&]( Mesh& mesh, int resolution ) {
+                const int ierr = generators[g]( mesh, resolution );
+                if( ierr || !divided ) return ierr;
+                FaceVector kept;
+                for( size_t f = 0; f < mesh.faces.size(); ++f )
+                {
+                    double height = 0.0;
+                    for( size_t k = 0; k < mesh.faces[f].edges.size(); ++k )
+                        height += mesh.nodes[mesh.faces[f][static_cast< int >( k )]].z / mesh.faces[f].edges.size();
+                    if( std::fabs( height - 0.05 ) > 0.1 ) kept.push_back( mesh.faces[f] );
+                }
+                mesh.faces.swap( kept );
+                mesh.edgemap.clear();
+                mesh.revnodearray.clear();
+                mesh.CalculateFaceAreas( false );
+                return 0;
+            };
+            Core core;
+#ifdef MOAB_HAVE_MPI
+            ParallelComm pcomm( &core, MPI_COMM_SELF );
+            TempestRemapper remapper( &core, &pcomm );
+#else
+            TempestRemapper remapper( &core );
+#endif
+            remapper.meshValidate = true;
+            CHECK_ERR( remapper.initialize() );
+            Range srcCells, srcEdges, tgtCells, tgtEdges;
+            CHECK_ERR( build_tagged_mesh( &core, &remapper, source, g == 0 ? 12 : 8, Remapper::SourceMesh, srcCells,
+                                          srcEdges ) );
+            CHECK_ERR( build_tagged_mesh( &core, &remapper, generate_cs_mesh, 3, Remapper::TargetMesh, tgtCells,
+                                          tgtEdges ) );
+            CHECK_ERR( remapper.ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true ) );
+            TempestOnlineMap map( &remapper );
+            CHECK_ERR( map.GenerateMimeticEdgeWeights() );
+            const std::vector< double >& fractions = map.GetMimeticSourceEdgeFractions();
+            const double least = *std::min_element( fractions.begin(), fractions.end() );
+            std::cout << "[mimetic-divided] source " << g << " divided " << divided << " least covered source edge "
+                      << least << " constrained cells " << map.GetMimeticConstrainedCellCount() << "\n";
+            CHECK( least > 1.0 - 1.0e-9 );
+        }
 }
 
 // Coastline mode on a cap-culled source over a full target. The source rim is a no-flux
