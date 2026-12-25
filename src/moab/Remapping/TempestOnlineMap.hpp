@@ -156,8 +156,7 @@ class TempestOnlineMap : public OfflineMap
     ///     same tag, exactly 1 only for the constrained cells. Fails if no target cell is
     ///     covered completely.
     ///
-    ///     The overlap mesh comes from a search for all overlapping pairs (the kd tree), because the
-    ///     advancing front misses pieces of an ocean mesh that land divides within one target cell.
+    ///     The overlap mesh comes from a search for all overlapping pairs (the kd tree).
     ///     If part of the overlap is missing, it is repaired or a warning tells, see
     ///     TempestRemapper::SetOverlapRecovery().
     ///

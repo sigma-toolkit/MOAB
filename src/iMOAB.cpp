@@ -127,6 +127,7 @@ struct TempestMapAppData
     // defaults the other way. Ghost layers force the 3D path regardless.
     bool use_gnomonic_coverage;
     bool overlap_recovery;  // repair incomplete overlap meshes, see iMOAB_SetOverlapRecovery
+    moab::Intx2Mesh::SearchMethod intersection_search;  // see iMOAB_SetIntersectionSearch
     iMOAB_EntityType source_entity_type;  // entity type for source in remap (default: IMOAB_FACE_ENTITY)
     iMOAB_EntityType target_entity_type;  // entity type for target in remap (default: IMOAB_FACE_ENTITY)
 };
@@ -532,6 +533,7 @@ ErrCode iMOAB_RegisterApplication( const iMOAB_String app_name,
     app_data.tempestData.num_tgt_ghost_layers = 0;
     app_data.tempestData.use_gnomonic_coverage = true;  // historical iMOAB default
     app_data.tempestData.overlap_recovery      = true;
+    app_data.tempestData.intersection_search   = moab::Intx2Mesh::SearchMethod::KDTREE;
     app_data.tempestData.source_entity_type   = IMOAB_FACE_ENTITY;  // default: faces
     app_data.tempestData.target_entity_type   = IMOAB_FACE_ENTITY;  // default: faces
 #endif
@@ -6191,6 +6193,28 @@ ErrCode iMOAB_SetOverlapRecovery( iMOAB_AppID pid, int* enabled )
     return moab::MB_SUCCESS;
 }
 
+ErrCode iMOAB_SetIntersectionSearch( iMOAB_AppID pid, int* method )
+{
+    appData& data = context.appDatas[*pid];
+
+    switch( *method )
+    {
+        case 0:
+            data.tempestData.intersection_search = moab::Intx2Mesh::SearchMethod::KDTREE;
+            break;
+        case 1:
+            data.tempestData.intersection_search = moab::Intx2Mesh::SearchMethod::FRONT;
+            break;
+        case 2:
+            data.tempestData.intersection_search = moab::Intx2Mesh::SearchMethod::GRID;
+            break;
+        default:
+            return moab::MB_FAILURE;
+    }
+
+    return moab::MB_SUCCESS;
+}
+
 ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMOAB_AppID pid_intx )
 {
     // Default constant parameters
@@ -6313,9 +6337,6 @@ ErrCode iMOAB_ComputeCoverageMesh( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMO
         }
     }
 #endif
-    // use_kdtree_search = ( srctgt_areas_glb[0] < srctgt_areas_glb[1] );
-    // advancing front method will fail unless source mesh has no holes (area = 4 * pi) on unit sphere
-    // use_kdtree_search = true;
 
     data_intx.dimension = data_tgt.dimension;
     // set the context for the source and destination applications
@@ -6400,9 +6421,8 @@ ErrCode iMOAB_WriteCoverageMesh( iMOAB_AppID pid, const iMOAB_String prefix )
 ErrCode iMOAB_ComputeMeshIntersectionOnSphere( iMOAB_AppID pid_src, iMOAB_AppID pid_tgt, iMOAB_AppID pid_intx )
 {
     // Default constant parameters
-    constexpr bool validate          = true;
-    constexpr bool use_kdtree_search = true;
-    constexpr double defaultradius   = 1.0;
+    constexpr bool validate        = true;
+    constexpr double defaultradius = 1.0;
 
     // Get the source and target data and pcomm objects
     appData& data_src  = context.appDatas[*pid_src];
@@ -6433,7 +6453,7 @@ ErrCode iMOAB_ComputeMeshIntersectionOnSphere( iMOAB_AppID pid_src, iMOAB_AppID 
     // Next, compute intersections with MOAB.
     // for bilinear, this is an overkill
     tdata.remapper->SetOverlapRecovery( tdata.overlap_recovery );
-    MB_CHK_ERR( tdata.remapper->ComputeOverlapMesh( use_kdtree_search, false ) );
+    MB_CHK_ERR( tdata.remapper->ComputeOverlapMesh( tdata.intersection_search ) );
 
     // Mapping computation done
     if( validate )

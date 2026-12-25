@@ -246,15 +246,23 @@ class TempestRemapper : public Remapper
 
     /**
      * @brief Compute the intersection mesh between the source and target grids that have been
-     *        instantiated in the Remapper. This function invokes the parallel advancing-front
-     *        intersection algorithm internally for spherical meshes and can handle arbitrary
-     *        unstructured grids (CS, RLL, ICO, MPAS) with and without holes.
+     *        instantiated in the Remapper, in parallel, for spherical meshes. It can handle
+     *        arbitrary unstructured grids (CS, RLL, ICO, MPAS) with and without holes.
      *
-     * @param kdtree_search Flag to enable k-d tree search (default: true)
+     * @param search How to find the source cells near each target cell. The k-d tree is the default
+     *        of all tools. An advancing front and a grid table give the same overlap mesh in every
+     *        bit where the tree finds everything, in time that is linear in the number of cells.
      * @param use_tempest Flag to use TempestRemap (default: false)
      * @return ErrorCode indicating the status of the intersection mesh computation
      */
-    moab::ErrorCode ComputeOverlapMesh( bool kdtree_search = true, bool use_tempest = false );
+    moab::ErrorCode ComputeOverlapMesh( moab::Intx2Mesh::SearchMethod search, bool use_tempest = false );
+
+    //! The k-d tree search (default), or the advancing front if kdtree_search is false.
+    moab::ErrorCode ComputeOverlapMesh( bool kdtree_search = true, bool use_tempest = false )
+    {
+        return ComputeOverlapMesh(
+            kdtree_search ? moab::Intx2Mesh::SearchMethod::KDTREE : moab::Intx2Mesh::SearchMethod::FRONT, use_tempest );
+    }
 
     /** Turn the automatic repair of incomplete overlap meshes on (the default) or off.
      *
@@ -285,7 +293,7 @@ class TempestRemapper : public Remapper
      * target mesh, and repair it as SetOverlapRecovery() describes. Collective. */
     moab::ErrorCode RecoverMissingOverlap( moab::Intx2Mesh& worker,
                                            moab::EntityHandle overlap_set,
-                                           bool kdtree_search );
+                                           moab::Intx2Mesh::SearchMethod search );
 
     /**
      * @brief Convert the TempestRemap mesh object to a corresponding MOAB mesh representation
