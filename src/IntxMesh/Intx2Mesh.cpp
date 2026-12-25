@@ -5,7 +5,6 @@
  */
 
 #include <limits>
-#include <queue>
 #include <sstream>
 #include <algorithm>  // std::max
 //
@@ -18,6 +17,7 @@
 #include "MBTagConventions.hpp"
 #include "moab/GeomUtil.hpp"
 #include "moab/AdaptiveKDTree.hpp"
+#include "SourceSearch.hpp"
 
 namespace moab
 {
@@ -31,18 +31,11 @@ int global_id_ent( Interface* mbi, EntityHandle eh, Tag glid )
     return gidval;
 }
 
-int char_stat_ent( Interface* mbi, EntityHandle eh, Tag glid )
-{
-    char tagval = 0;
-    mbi->tag_get_data( glid, &eh, 1, &tagval );
-    return (int)( tagval );
-}
-
 #endif
 
 Intx2Mesh::Intx2Mesh( Interface* mbimpl )
-    : mb( mbimpl ), mbs1( 0 ), mbs2( 0 ), outSet( 0 ), gid( 0 ), TgtFlagTag( 0 ), tgtParentTag( 0 ), srcParentTag( 0 ),
-      countTag( 0 ), srcNeighTag( 0 ), tgtNeighTag( 0 ), neighTgtEdgeTag( 0 ), orgSendProcTag( 0 ), imaskTag( 0 ),
+    : mb( mbimpl ), mbs1( 0 ), mbs2( 0 ), outSet( 0 ), gid( 0 ), tgtParentTag( 0 ), srcParentTag( 0 ),
+      countTag( 0 ), neighTgtEdgeTag( 0 ), orgSendProcTag( 0 ), imaskTag( 0 ),
       tgtConn( nullptr ), srcConn( nullptr ), epsilon_1( 0.0 ), epsilon_area( 0.0 ), box_error( 0.0 ),
       coverage_box_error( 0.0 ), search_margin( 0.0 ), localRoot( 0 ), my_rank( 0 )
 #ifdef MOAB_HAVE_MPI
@@ -125,166 +118,6 @@ ErrorCode Intx2Mesh::FindMaxEdges( EntityHandle set1, EntityHandle set2 )
     return MB_SUCCESS;
 }
 
-ErrorCode Intx2Mesh::createTags()
-{
-    if( tgtParentTag ) mb->tag_delete( tgtParentTag );
-    if( srcParentTag ) mb->tag_delete( srcParentTag );
-    if( countTag ) mb->tag_delete( countTag );
-
-    unsigned char def_data_bit = 0;  // unused by default
-    // maybe the tgt tag is better to be deleted every time, and recreated;
-    // or is it easy to set all values to something again? like 0?
-    MB_CHK_SET_ERR( mb->tag_get_handle( "tgtFlag", 1, MB_TYPE_BIT, TgtFlagTag, MB_TAG_CREAT, &def_data_bit ),
-                    "can't get tgt flag tag" );
-    // create tgt edges if they do not exist yet; so when they are looked upon, they are found
-    // this is the only call that is potentially NlogN, in the whole method
-    MB_CHK_SET_ERR( mb->get_adjacencies( rs2, 1, true, TgtEdges, Interface::UNION ), "can't get adjacent tgt edges" );
-
-    // now, create a map from each edge to a list of potential new nodes on a tgt edge
-    // this memory has to be cleaned up
-    // change it to a vector, and use the index in range of tgt edges
-    int indx = 0;
-    extraNodesVec.resize( TgtEdges.size() );
-    for( Range::iterator eit = TgtEdges.begin(); eit != TgtEdges.end(); ++eit, indx++ )
-    {
-        std::vector< EntityHandle >* nv = new std::vector< EntityHandle >;
-        extraNodesVec[indx]             = nv;
-    }
-
-    int defaultInt = -1;
-
-    MB_CHK_SET_ERR( mb->tag_get_handle( "TargetParent", 1, MB_TYPE_INTEGER, tgtParentTag, MB_TAG_DENSE | MB_TAG_CREAT,
-                                        &defaultInt ),
-                    "can't create TargetParent tag" );
-
-    MB_CHK_SET_ERR( mb->tag_get_handle( "SourceParent", 1, MB_TYPE_INTEGER, srcParentTag, MB_TAG_DENSE | MB_TAG_CREAT,
-                                        &defaultInt ),
-                    "can't create SourceParent tag" );
-
-    MB_CHK_SET_ERR( mb->tag_get_handle( "Counting", 1, MB_TYPE_INTEGER, countTag, MB_TAG_DENSE | MB_TAG_CREAT,
-                                        &defaultInt ),
-                    "can't create Counting tag" );
-
-    // for each cell in set 1, determine its neigh in set 1 (could be nullptr too)
-    // for each cell in set 2, determine its neigh in set 2 (if on boundary, could be 0)
-    MB_CHK_SET_ERR( DetermineOrderedNeighbors( mbs1, max_edges_1, srcNeighTag ),
-                    "can't determine neighbors for set 1" );
-    MB_CHK_SET_ERR( DetermineOrderedNeighbors( mbs2, max_edges_2, tgtNeighTag ),
-                    "can't determine neighbors for set 2" );
-
-    // for tgt cells, save a dense tag with the bordering edges, so we do not have to search for
-    // them each time edges were for sure created before (tgtEdges)
-    std::vector< EntityHandle > zeroh( max_edges_2, 0 );
-    // if we have a tag with this name, it could be of a different size, so delete it if it exists
-    if( mb->tag_get_handle( "__tgtEdgeNeighbors", neighTgtEdgeTag ) == MB_SUCCESS ) mb->tag_delete( neighTgtEdgeTag );
-    MB_CHK_SET_ERR( mb->tag_get_handle( "__tgtEdgeNeighbors", max_edges_2, MB_TYPE_HANDLE, neighTgtEdgeTag,
-                                        MB_TAG_DENSE | MB_TAG_CREAT, &zeroh[0] ),
-                    "can't create target edge neighbors tag" );
-    for( Range::iterator rit = rs2.begin(); rit != rs2.end(); ++rit )
-    {
-        EntityHandle tgtCell = *rit;
-        int num_nodes        = 0;
-        MB_CHK_SET_ERR( mb->get_connectivity( tgtCell, tgtConn, num_nodes ), "can't get target connectivity" );
-        // account for padded polygons
-        while( tgtConn[num_nodes - 2] == tgtConn[num_nodes - 1] && num_nodes > 3 )
-            num_nodes--;
-
-        int i = 0;
-        for( i = 0; i < num_nodes; i++ )
-        {
-            EntityHandle v[2] = { tgtConn[i],
-                                  tgtConn[( i + 1 ) % num_nodes] };  // this is fine even for padded polygons
-            std::vector< EntityHandle > adj_entities;
-            MB_CHK_SET_ERR( mb->get_adjacencies( v, 2, 1, false, adj_entities, Interface::INTERSECT ),
-                            "can't get adjacencies" );
-            if( !adj_entities.size() ) MB_CHK_SET_ERR( MB_FAILURE, "no adjacencies found" );  // get out , big error
-            zeroh[i] = adj_entities[0];  // should be only one edge between 2 nodes
-            // also, even if number of edges is less than max_edges_2, they will be ignored, even if
-            // the tag is dense
-        }
-        // zero out the rest
-        for( i = num_nodes; i < max_edges_2; i++ )
-            zeroh[i] = 0;
-        // now set the value of the tag
-        MB_CHK_SET_ERR( mb->tag_set_data( neighTgtEdgeTag, &tgtCell, 1, &( zeroh[0] ) ),
-                        "can't set edge target edge neighbors tag" );
-    }
-    return MB_SUCCESS;
-}
-
-ErrorCode Intx2Mesh::DetermineOrderedNeighbors( EntityHandle inputSet, int max_edges, Tag& neighTag )
-{
-    Range cells;
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( inputSet, 2, cells ), "can't get cells in set" );
-
-    std::vector< EntityHandle > neighbors( max_edges );
-    std::vector< EntityHandle > zeroh( max_edges, 0 );
-    // nameless tag, as the name is not important; we will have 2 related tags, but one on tgt mesh,
-    // one on src mesh
-    MB_CHK_SET_ERR( mb->tag_get_handle( "", max_edges, MB_TYPE_HANDLE, neighTag, MB_TAG_DENSE | MB_TAG_CREAT,
-                                        &zeroh[0] ),
-                    "can't create neighbors tag" );
-
-    for( Range::iterator cit = cells.begin(); cit != cells.end(); ++cit )
-    {
-        EntityHandle cell = *cit;
-        int nnodes        = 3;
-        // will get the nnodes ordered neighbors;
-        // first cell is for nodes 0, 1, second to 1, 2, third to 2, 3, last to nnodes-1,
-        const EntityHandle* conn4;
-        MB_CHK_SET_ERR( mb->get_connectivity( cell, conn4, nnodes ), "can't get connectivity of a cell" );
-        int nsides = nnodes;
-        // account for possible padded polygons
-        while( conn4[nsides - 2] == conn4[nsides - 1] && nsides > 3 )
-            nsides--;
-
-        for( int i = 0; i < nsides; i++ )
-        {
-            EntityHandle v[2];
-            v[0] = conn4[i];
-            v[1] = conn4[( i + 1 ) % nsides];
-            // get all cells adjacent to these 2 vertices on the edge
-            std::vector< EntityHandle > adjcells;
-            std::vector< EntityHandle > cellsInSet;
-            MB_CHK_SET_ERR( mb->get_adjacencies( v, 2, 2, false, adjcells, Interface::INTERSECT ),
-                            "can't get adjacency to 2 verts" );
-            // now look for the cells contained in the input set;
-            // the input set should be a correct mesh, not overlapping cells, and manifold
-            size_t siz = adjcells.size();
-            for( size_t j = 0; j < siz; j++ )
-                if( mb->contains_entities( inputSet, &( adjcells[j] ), 1 ) ) cellsInSet.push_back( adjcells[j] );
-            siz = cellsInSet.size();
-
-            if( siz > 2 )
-            {
-                std::cout << "non manifold mesh, error" << mb->list_entities( &( cellsInSet[0] ), cellsInSet.size() )
-                          << std::endl;
-                MB_CHK_SET_ERR( MB_FAILURE, "non-manifold input mesh set" );  // non-manifold
-            }
-            if( siz == 1 )
-            {
-                // it must be the border of the input mesh;
-                neighbors[i] = 0;  // we are guaranteed that ids are !=0; this is marking a border
-                // borders do not appear for a sphere in serial, but they do appear for
-                // parallel processing anyway
-                continue;
-            }
-            // here siz ==2, it is either the first or second
-            if( cell == cellsInSet[0] )
-                neighbors[i] = cellsInSet[1];
-            else
-                neighbors[i] = cellsInSet[0];
-        }
-        // fill the rest with 0
-        for( int i = nsides; i < max_edges; i++ )
-            neighbors[i] = 0;
-        // now simply set the neighbors tag; the last few positions will not be used, but for
-        // simplicity will keep them all (MAXEDGES)
-        MB_CHK_SET_ERR( mb->tag_set_data( neighTag, &cell, 1, &neighbors[0] ), "can't set neighbors tag" );
-    }
-    return MB_SUCCESS;
-}
-
 // The most that a cell on the sphere bulges above its flat corners: R * ( 1 - cos( r ) ), with r the
 // angle from the center of the corners to the farthest one.
 static ErrorCode largest_bulge( Interface* mb, const Range& cells, double& bulge )
@@ -363,7 +196,26 @@ static ErrorCode largest_bulge( Interface* mb, const Range& cells, double& bulge
 // some are triangles, some are quads, some are polygons ...
 ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle mbset2, EntityHandle& outputSet )
 {
+    return intersect_all_targets( mbset1, mbset2, outputSet, SearchMethod::KDTREE );
+}
+
+ErrorCode Intx2Mesh::intersect_meshes( EntityHandle mbset1, EntityHandle mbset2, EntityHandle& outputSet )
+{
+    return intersect_all_targets( mbset1, mbset2, outputSet, SearchMethod::FRONT );
+}
+
+ErrorCode Intx2Mesh::intersect_meshes_grid( EntityHandle mbset1, EntityHandle mbset2, EntityHandle& outputSet )
+{
+    return intersect_all_targets( mbset1, mbset2, outputSet, SearchMethod::GRID );
+}
+
+ErrorCode Intx2Mesh::intersect_all_targets( EntityHandle mbset1,
+                                            EntityHandle mbset2,
+                                            EntityHandle& outputSet,
+                                            SearchMethod method )
+{
     ErrorCode rval;
+    const bool use_kdtree = SearchMethod::KDTREE == method;
     mbs1   = mbset1;  // set 1 is departure, and it is completely covering the euler set on proc
     mbs2   = mbset2;
     outSet = outputSet;
@@ -475,7 +327,7 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
         tolerance = 3 * tolerance;  // we use it for gnomonic plane too, projected sag could be =* sqrt(2.)
         // be more generous, use 1.5 ~= sqrt(2.)
 
-        if( !my_rank )
+        if( use_kdtree && !my_rank )
         {
             std::cout << " max edge length: " << max_length << "  tolerance for kd tree: " << tolerance << "\n";
             std::cout << " box overlap tolerance: " << box_error << "\n";
@@ -484,7 +336,9 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
 #ifdef MOAB_HAVE_MPI
     // reduce box tolerance on every task, if needed
     double min_box_eps = box_error;
-    if( nullptr != parcomm ) MPI_Allreduce( &box_error, &min_box_eps, 1, MPI_DOUBLE, MPI_MIN, parcomm->comm() );
+    // the smallest one depends on the partition
+    const MPI_Op reduction = use_kdtree ? MPI_MIN : MPI_MAX;
+    if( nullptr != parcomm ) MPI_Allreduce( &box_error, &min_box_eps, 1, MPI_DOUBLE, reduction, parcomm->comm() );
     box_error = min_box_eps;
 #endif
 
@@ -512,9 +366,20 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
     AdaptiveKDTree kd( mb );
     kd.parse_options( kdOpts );
     EntityHandle tree_root = 0;
-    MB_CHK_SET_ERR( kd.build_tree( rs1, &tree_root ), "can't build Kd-tree on source cells" );
+    SourceSearch search;
+    if( use_kdtree )
+    {
+        MB_CHK_SET_ERR( kd.build_tree( rs1, &tree_root ), "can't build Kd-tree on source cells" );
+    }
+    else
+    {
+        MB_CHK_SET_ERR( search.build( mb, rs1, rs2, epsilon_1,
+                                      SearchMethod::GRID == method ? SourceSearch::GRID : SourceSearch::FRONT ),
+                        "can't search for source cells" );
+    }
 
-    for( Range::iterator it = rs2.begin(); it != rs2.end(); ++it )
+    size_t target = 0;
+    for( Range::iterator it = rs2.begin(); it != rs2.end(); ++it, ++target )
     {
         EntityHandle tcell = *it;
         // find vertex positions
@@ -559,7 +424,10 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
         // in those leaves, collect all cells; we will try for an intx in there
         Range close_source_cells;
         std::vector< EntityHandle > leaves;
-        for( int i = 0; i < nnodes; i++ )
+        // The other searches have compared boxes already. The box test also keeps cells apart that are too
+        // large for the gnomonic projection.
+        const bool check_boxes = use_kdtree || search.near( target, close_source_cells );
+        for( int i = 0; i < nnodes && use_kdtree; i++ )
         {
             leaves.clear();
             MB_CHK_SET_ERR( kd.distance_search( &positions[3 * i], av_len + search_margin, leaves,
@@ -590,9 +458,9 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
             //
             int nP = 0;
             int nb[MAXEDGES], nr[MAXEDGES];  // sides 3 or 4? also, check boxes first
-            int nsTgt, nsSrc;
+            int nsTgt = nnodes, nsSrc;
             MB_CHK_SET_ERR( computeIntersectionBetweenTgtAndSrc( tcell, startSrc, P, nP, area, nb, nr, nsSrc, nsTgt,
-                                                                 true ),
+                                                                 check_boxes ),
                             "can't compute intersection between target and source" );
             if( area > 0 )
             {
@@ -620,434 +488,6 @@ ErrorCode Intx2Mesh::intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle 
     {
         MB_CHK_SET_ERR( resolve_intersection_sharing(), "can't resolve intersection sharing (correct position)" );
     }
-#endif
-
-    this->clean();
-    return MB_SUCCESS;
-}
-
-// main interface; this will do the advancing front trick
-// some are triangles, some are quads, some are polygons ...
-ErrorCode Intx2Mesh::intersect_meshes( EntityHandle mbset1, EntityHandle mbset2, EntityHandle& outputSet )
-{
-    mbs1   = mbset1;  // set 1 is departure, and it is completely covering the euler set on proc
-    mbs2   = mbset2;
-    outSet = outputSet;
-#ifdef VERBOSE
-    std::stringstream ffs, fft;
-    ffs << "source_rank0" << my_rank << ".vtk";
-    MB_CHK_SET_ERR( mb->write_mesh( ffs.str().c_str(), &mbset1, 1 ), "can't write source mesh" );
-    fft << "target_rank0" << my_rank << ".vtk";
-    MB_CHK_SET_ERR( mb->write_mesh( fft.str().c_str(), &mbset2, 1 ), "can't write target mesh" );
-
-#endif
-    // really, should be something from t1 and t2; src is 1 (lagrange), tgt is 2 (euler)
-
-    EntityHandle startSrc = 0, startTgt = 0;
-
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( mbs1, 2, rs1 ), "can't get source entities by dimension" );
-    MB_CHK_SET_ERR( mb->get_entities_by_dimension( mbs2, 2, rs2 ), "can't get target entities by dimension" );
-
-    // filter rs1 and rs2 by mask; remove everything with 0 mask
-    // get the mask tag if it exists; if not, leave it uninitialized (nullptr)
-    ErrorCode rval = mb->tag_get_handle( "GRID_IMASK", imaskTag );
-    if( imaskTag != nullptr && rval != MB_SUCCESS ) MB_CHK_SET_ERR( rval, "can't get GRID_IMASK tag" );
-
-    MB_CHK_SET_ERR( filterByMask( rs1 ), "can't filter source by mask" );
-    MB_CHK_SET_ERR( filterByMask( rs2 ), "can't filter target by mask" );
-
-    createTags();  // will also determine max_edges_1, max_edges_2 (for src and tgt meshes)
-
-    Range rs22 = rs2;  // a copy of the initial range; we will remove from it elements as we
-                       // advance ; rs2 is needed for marking the polygon to the tgt parent
-
-    // create the local kdd tree with source elements; will use it to search
-    // more efficiently for the seeds in advancing front;
-    // some of the target cells will not be covered by source cells, and they need to be eliminated
-    // early from contention
-    FileOptions kdOpts( "PLANE_SET=1;SPLITS_PER_DIR=2;SPHERICAL;RADIUS=1.0;" );
-    AdaptiveKDTree kd( mb );
-    kd.parse_options( kdOpts );
-    EntityHandle tree_root = 0;
-
-    // build a kd tree with the rs1 (source) cells
-    MB_CHK_SET_ERR( kd.build_tree( rs1, &tree_root ), "can't build kd tree on source cells" );
-#if defined( ENABLE_DEBUG )
-    for( auto it = rs22.begin(); it != rs22.end(); ++it )
-    {
-        EntityHandle cell        = *it;
-        const EntityHandle* conn = nullptr;
-        int nnodes               = 0;
-        rval                     = mb->get_connectivity( cell, conn, nnodes );MB_CHK_ERR( rval );
-        std::cout << " cell: \t" << " ht:" << mb->id_from_handle( cell ) << " nodes: " << nnodes
-                  << " gt:" << global_id_ent( mb, cell, gid ) << " stat: " << char_stat_ent( mb, cell, TgtFlagTag )
-                  << "\n";
-    }
-#endif
-
-    while( !rs22.empty() )
-    {
-#if defined( ENABLE_DEBUG ) || defined( VERBOSE )
-        if( rs22.size() < rs2.size() )
-        {
-            std::cout << " possible not connected arrival mesh; my_rank: " << my_rank << " counting: " << counting
-                      << " rs22.size():" << rs22.size() << "\n";
-            std::stringstream ffo;
-            ffo << "file0" << counting << "rank0" << my_rank << ".h5m";
-            MB_CHK_SET_ERR( mb->write_mesh( ffo.str().c_str(), &outSet, 1 ), "can't write output mesh" );
-            for( auto it = rs22.begin(); it != rs22.end(); ++it )
-            {
-                EntityHandle cell        = *it;
-                const EntityHandle* conn = nullptr;
-                int nnodes               = 0;
-                rval                     = mb->get_connectivity( cell, conn, nnodes );MB_CHK_ERR( rval );
-                std::cout << " cell: \t" << " ht:" << mb->id_from_handle( cell ) << " nodes: " << nnodes
-                          << " g:" << global_id_ent( mb, cell, gid )
-                          << " stat: " << char_stat_ent( mb, cell, TgtFlagTag ) << "\n";
-            }
-        }
-#endif
-        bool seedFound = false;
-        Range verified_seeds;
-        for( Range::reverse_iterator it = rs22.rbegin(); it != rs22.rend(); ++it )
-        {
-            startTgt             = *it;
-            unsigned char status = 0;
-            rval                 = mb->tag_get_data( TgtFlagTag, &startTgt, 1, &status );MB_CHK_ERR( rval );
-            if( 1 == status )
-            {
-                verified_seeds.insert( startTgt );
-                continue;
-            }
-            int found = 0;
-            // find vertex positions
-            const EntityHandle* conn = nullptr;
-            int nnodes               = 0;
-            MB_CHK_SET_ERR( mb->get_connectivity( startTgt, conn, nnodes ), "can't get target connectivity" );
-            // find leaves close to those positions
-            std::vector< double > positions;
-            positions.resize( nnodes * 3 );
-            MB_CHK_SET_ERR( mb->get_coords( conn, nnodes, &positions[0] ), "can't get target coordinates" );
-            // find leaves within a distance from each vertex of target
-            // in those leaves, collect all cells; we will try for an intx in there, instead of
-            // looping over all rs1 cells, as before
-            Range close_source_cells;
-            std::vector< EntityHandle > leaves;
-            for( int i = 0; i < nnodes; i++ )
-            {
-                leaves.clear();
-                MB_CHK_SET_ERR( kd.distance_search( &positions[3 * i], epsilon_1, leaves, epsilon_1, epsilon_1 ),
-                                "can't search for leaves" );
-
-                for( std::vector< EntityHandle >::iterator j = leaves.begin(); j != leaves.end(); ++j )
-                {
-                    Range tmp;
-                    MB_CHK_SET_ERR( mb->get_entities_by_dimension( *j, 2, tmp ), "can't get entities by dimension" );
-
-                    close_source_cells.merge( tmp.begin(), tmp.end() );
-                }
-            }
-
-            for( Range::iterator it2 = close_source_cells.begin(); it2 != close_source_cells.end() && !found; ++it2 )
-            {
-                startSrc    = *it2;
-                double area = 0;
-                // if area is > 0 , we have intersections
-                double P[10 * MAXEDGES];  // max 8 intx points + 8 more in the polygon
-                //
-                int nP = 0;
-                int nb[MAXEDGES], nr[MAXEDGES];  // sides 3 or 4? also, check boxes first
-                int nsTgt, nsSrc;
-                MB_CHK_SET_ERR( computeIntersectionBetweenTgtAndSrc( startTgt, startSrc, P, nP, area, nb, nr, nsSrc,
-                                                                     nsTgt, true ),
-                                "can't compute intersection between target and source" );
-                if( area > 0 )
-                {
-                    found     = 1;
-                    seedFound = true;
-                    break;  // found 2 elements that intersect; these will be the seeds
-                }
-            }
-            if( found )
-                break;
-            else
-            {
-#ifdef ENABLE_DEBUG
-                std::cout << " on rank " << my_rank << " target cell " << " ht:" << mb->id_from_handle( startTgt )
-                          << " g:" << global_id_ent( mb, startTgt, gid ) << " not intx with any source\n";
-#endif
-                verified_seeds.insert( startTgt );
-            }
-        }
-        rs22 = subtract( rs22, verified_seeds );
-        if( !seedFound ) continue;  // continue while(!rs22.empty())
-
-        std::queue< EntityHandle > srcQueue;  // these are corresponding to Ta,
-        srcQueue.push( startSrc );
-        std::queue< EntityHandle > tgtQueue;
-        tgtQueue.push( startTgt );
-
-        unsigned char used = 1;
-        // mark the start tgt quad as used, so it will not come back again
-        MB_CHK_SET_ERR( mb->tag_set_data( TgtFlagTag, &startTgt, 1, &used ), "can't set target flag" );
-        while( !tgtQueue.empty() )
-        {
-            // flags for the side : 0 means a src cell not found on side
-            // a paired src not found yet for the neighbors of tgt
-            Range nextSrc[MAXEDGES];  // there are new ranges of possible next src cells for
-                                      // seeding the side j of tgt cell
-
-            EntityHandle currentTgt = tgtQueue.front();
-            tgtQueue.pop();
-            int nsidesTgt;                                                   // will be initialized now
-            double areaTgtCell   = setup_tgt_cell( currentTgt, nsidesTgt );  // this is the area in the gnomonic plane
-            double recoveredArea = 0;
-            // get the neighbors of tgt, and if they are solved already, do not bother with that
-            // side of tgt
-            EntityHandle tgtNeighbors[MAXEDGES] = { 0 };
-            MB_CHK_SET_ERR( mb->tag_get_data( tgtNeighTag, &currentTgt, 1, tgtNeighbors ),
-                            "can't get target neighbors" );
-#ifdef ENABLE_DEBUG
-            if( dbg_1 )
-            {
-                std::cout << "Next: neighbors for current tgt nsidesTgt: " << nsidesTgt << " ";
-                for( int kk = 0; kk < nsidesTgt; kk++ )
-                {
-                    if( tgtNeighbors[kk] > 0 )
-                        std::cout << " ht:" << mb->id_from_handle( tgtNeighbors[kk] ) << " ";
-                    else
-                        std::cout << 0 << " ";
-                }
-                std::cout << std::endl;
-            }
-#endif
-            // now get the status of neighbors; if already solved, make them 0, so not to bother
-            // anymore on that side of tgt
-            for( int j = 0; j < nsidesTgt; j++ )
-            {
-                EntityHandle tgtNeigh = tgtNeighbors[j];
-                unsigned char status  = 1;
-                if( tgtNeigh == 0 ) continue;
-                MB_CHK_SET_ERR( mb->tag_get_data( TgtFlagTag, &tgtNeigh, 1, &status ),
-                                "can't get target flag" );  // status 0 is unused
-                if( 1 == status ) tgtNeighbors[j] = 0;      // so will not look anymore on this side of tgt
-            }
-
-            EntityHandle currentSrc = srcQueue.front();
-            // tgt and src queues are parallel; for clarity we should have kept in the queue pairs
-            // of entity handle std::pair<EntityHandle, EntityHandle>; so just one queue, with
-            // pairs;
-            //  at every moment, the queue contains pairs of cells that intersect, and they form the
-            //  "advancing front"
-            srcQueue.pop();
-
-            Range localSrc;
-            Range localSrcAlreadyTested;
-            localSrc.insert( currentSrc );
-#ifdef VERBOSE
-            int countingStart = counting;
-#endif
-            // will advance-front search in the neighborhood of tgt cell, until we finish processing
-            // all
-            //   possible src cells; localSrc set will contain all possible src cells that cover
-            //   the current tgt cell
-            while( !localSrc.empty() )
-            {
-                //
-                EntityHandle srcT = localSrc.pop_front();  // also remove from local range
-                double P[10 * MAXEDGES], area;             //
-                int nP           = 0;
-                int nb[MAXEDGES] = { 0 };
-                int nr[MAXEDGES] = { 0 };
-
-                int nsidesSrc;
-                // area is in 2d, points are in 3d (on a sphere), back-projected, or in a plane
-                // intersection points could include the vertices of initial elements
-                // nb [j] = 0 means no intersection on the side j for element src (markers)
-                // nb [j] = 1 means that the side j (from j to j+1) of src poly intersects the
-                // tgt poly.  A potential next poly in the tgt queue is the tgt poly that is
-                // adjacent to this side
-                MB_CHK_SET_ERR( computeIntersectionBetweenTgtAndSrc( /* tgt */ currentTgt, srcT, P, nP, area, nb, nr,
-                                                                     nsidesSrc, nsidesTgt ),
-                                "can't compute intersection between target and source" );
-                localSrcAlreadyTested.insert( srcT );
-
-                if( nP > 0 )
-                {
-#ifdef ENABLE_DEBUG
-                    std::cout << " srcT: " << " hs:" << mb->id_from_handle( srcT )
-                              << " g:" << global_id_ent( mb, srcT, gid ) << " nsidesSrc:" << nsidesSrc << "\n";
-                    std::cout << " currentTgt: " << " ht:" << mb->id_from_handle( currentTgt )
-                              << " g:" << global_id_ent( mb, currentTgt, gid )
-                              << " stat:" << char_stat_ent( mb, currentTgt, TgtFlagTag ) << " nsidesTgt:" << nsidesTgt
-                              << "\n";
-                    unsigned char status = 1;
-                    rval                 = mb->tag_set_data( TgtFlagTag, &currentTgt, 1, &status );MB_CHK_ERR( rval );
-                    if( dbg_1 )
-                    {
-                        for( int k = 0; k < nsidesSrc; k++ )
-                            std::cout << " nb[" << k << "]=" << nb[k];
-                        std::cout << "\n";
-                        for( int k = 0; k < nsidesTgt; k++ )
-                            std::cout << " nr[" << k << "]=" << nr[k];
-                        std::cout << "\n";
-                    }
-#endif
-
-                    // intersection found: output P and original triangles if nP > 2
-                    EntityHandle neighbors[MAXEDGES] = { 0 };
-
-                    MB_CHK_SET_ERR( mb->tag_get_data( srcNeighTag, &srcT, 1, neighbors ),
-                                    "failed to get the neighbors for source element " << mb->id_from_handle( srcT ) );
-
-                    Range newPotentialSrc;
-                    // add neighbors to the localSrc queue, if they are not marked
-                    for( int nn = 0; nn < nsidesSrc; nn++ )
-                    {
-                        EntityHandle neighbor = neighbors[nn];
-                        if( nb[nn] > 0 )  // advance across src boundary nn
-                        {
-                            if( neighbor > 0 )
-                            {
-                                if( localSrcAlreadyTested.index( neighbor ) < 0 )  // -1
-                                {
-                                    localSrc.insert( neighbor );
-#ifdef ENABLE_DEBUG
-                                    std::cout << " local src elem " << " hs:" << mb->id_from_handle( neighbor )
-                                              << " for tgt:" << "ht:" << mb->id_from_handle( currentTgt ) << "\n";
-#endif
-                                }
-                            }
-                            else  // if it is on the boundary it is a special case, maybe we need to advance more on that side,
-                            // because the boundary is non-convex
-                            {
-                                // find the ends of edge nn, and add adjacent sources to those vertices (if they are in rs1)
-                                int NumNodesSrc = 0;
-                                const EntityHandle* connS;
-                                rval = mb->get_connectivity( srcT, connS, NumNodesSrc );MB_CHK_SET_ERR( rval, "can't get connectivity" );
-                                EntityHandle v1 = connS[nn];
-                                EntityHandle v2 = connS[( nn + 1 ) % NumNodesSrc];
-                                Range adjacentSourceCells1, adjacentSourceCells2;
-                                rval = mb->get_adjacencies( &v1, 1, 2, false, adjacentSourceCells1 );MB_CHK_SET_ERR( rval, "can't get adjacent cells" );
-                                adjacentSourceCells1 = intersect( adjacentSourceCells1, rs1 );
-                                rval                 = mb->get_adjacencies( &v2, 1, 2, false, adjacentSourceCells2 );MB_CHK_SET_ERR( rval, "can't get adjacent cells" );
-                                adjacentSourceCells2 = intersect( adjacentSourceCells2, rs1 );
-                                adjacentSourceCells1.merge( adjacentSourceCells2 );
-                                Range potentialSrc = subtract( adjacentSourceCells1, localSrcAlreadyTested );
-                                newPotentialSrc.merge( potentialSrc );
-                            }
-                        }
-                    }
-                    // these might come from non-convex boundary
-                    if( !newPotentialSrc.empty() )
-                    {
-                        localSrc.merge( newPotentialSrc );
-                    }
-                    // n(find(nc>0))=ac;        % ac is starting candidate for neighbor
-                    for( int nn = 0; nn < nsidesTgt; nn++ )
-                    {
-                        if( nr[nn] > 0 && tgtNeighbors[nn] > 0 )
-                            nextSrc[nn].insert( srcT );  // potential src cell that can intersect
-                                                         // the tgt neighbor nn
-                    }
-                    if( nP > 1 )
-                    {  // this will also construct triangles/polygons in the new mesh, if needed
-                        MB_CHK_SET_ERR( findNodes( currentTgt, nsidesTgt, srcT, nsidesSrc, P, nP ),
-                                        "can't find nodes" );
-#ifdef ENABLE_DEBUG
-                        std::cout << " intersect: " << " ht:" << mb->id_from_handle( currentTgt ) << " "
-                                  << " hs:" << mb->id_from_handle( srcT )
-                                  << " g:" << global_id_ent( mb, currentTgt, gid ) << " "
-                                  << " g:" << global_id_ent( mb, srcT, gid ) << " counting: " << counting << "\n";
-#endif
-                    }
-
-                    recoveredArea += area;
-                }
-#ifdef ENABLE_DEBUG
-                else if( dbg_1 )
-                {
-                    std::cout << " tgt, src, do not intersect: " << "ht:" << mb->id_from_handle( currentTgt ) << " "
-                              << "hs:" << mb->id_from_handle( srcT ) << "\n";
-                }
-#endif
-            }  // end while (!localSrc.empty())
-            recoveredArea = ( recoveredArea - areaTgtCell ) / areaTgtCell;  // replace now with recovery fraction
-#if defined( ENABLE_DEBUG ) || defined( VERBOSE )
-            if( fabs( recoveredArea ) > epsilon_1 )
-            {
-#ifdef VERBOSE
-                std::cout << " tgt area: " << areaTgtCell << " recovered :" << recoveredArea * ( 1 + areaTgtCell )
-                          << " fraction error recovery:" << recoveredArea
-                          << " tgtID: " << "ht:" << mb->id_from_handle( currentTgt )
-                          << " countingStart:" << countingStart << "\n";
-#endif
-            }
-#endif
-            // here, we are finished with tgtCurrent, take it out of the rs22 range (tgt, arrival
-            // mesh)
-            rs22.erase( currentTgt );
-#ifdef ENABLE_DEBUG
-            std::cout << " remove cell: " << "ht:" << mb->id_from_handle( currentTgt )
-                      << " g:" << global_id_ent( mb, currentTgt, gid ) << "  rs22.size():" << rs22.size() << "\n";
-#endif
-            // also, look at its neighbors, and add to the seeds a next one
-
-            //int savedGnoPlane = plane;
-            for( int j = 0; j < nsidesTgt; j++ )
-            {
-                EntityHandle tgtNeigh = tgtNeighbors[j];
-                if( tgtNeigh == 0 || nextSrc[j].size() == 0 )  // if tgt is bigger than src, there could be no src
-                                                               // to advance on that side
-                    continue;
-                int nsidesTgt2 = 0;
-                // this also changes gnomonic plane //plane//
-                setup_tgt_cell( tgtNeigh, nsidesTgt2 );  // find possible intersection with src cell from nextSrc
-                for( Range::iterator nit = nextSrc[j].begin(); nit != nextSrc[j].end(); ++nit )
-                {
-                    EntityHandle nextB = *nit;
-                    // we identified tgt quad n[j] as possibly intersecting with neighbor j of the
-                    // src quad
-                    double P[10 * MAXEDGES], area;  //
-                    int nP           = 0;
-                    int nb[MAXEDGES] = { 0 };
-                    int nr[MAXEDGES] = { 0 };
-
-                    int nsidesSrc;  ///
-                    MB_CHK_SET_ERR( computeIntersectionBetweenTgtAndSrc(
-                                        /* tgt */ tgtNeigh, nextB, P, nP, area, nb, nr, nsidesSrc, nsidesTgt2 ),
-                                    "can't compute intersection between target and source" );
-                    if( area > 0 )
-                    {
-                        unsigned char is_used = 0;
-                        rval                  = mb->tag_get_data( TgtFlagTag, &tgtNeigh, 1, &is_used );MB_CHK_ERR( rval );
-                        if( 0 == is_used )
-                        {
-                            tgtQueue.push( tgtNeigh );
-                            srcQueue.push( nextB );
-#ifdef ENABLE_DEBUG
-                            if( dbg_1 )
-                                std::cout << "new polys pushed: src, tgt:" << " ht:" << mb->id_from_handle( tgtNeigh )
-                                          << " hs:" << mb->id_from_handle( nextB ) << " counting: " << counting
-                                          << std::endl;
-#endif
-                            MB_CHK_SET_ERR( mb->tag_set_data( TgtFlagTag, &tgtNeigh, 1, &used ),
-                                            "can't set target flag" );
-                        }
-                        break;  // so we are done with this side of tgt, we have found a proper next
-                                // seed
-                    }
-                }
-            }
-
-        }  // end while (!tgtQueue.empty())
-    }
-
-    // before cleaning up , we need to settle the position of the intersection points
-    // on the boundary edges
-    // this needs to be collective, so we should maybe wait something
-#ifdef MOAB_HAVE_MPI
-    MB_CHK_SET_ERR( resolve_intersection_sharing(), "can't resolve intersection sharing" );
 #endif
 
     this->clean();
@@ -1083,8 +523,6 @@ void Intx2Mesh::clean()
     }
     // extraNodesMap.clear();
     extraNodesVec.clear();
-    // also, delete some bit tags, used to mark processed tgts and srcs
-    mb->tag_delete( TgtFlagTag );
     counting = 0;  // reset counting to original value
 }
 

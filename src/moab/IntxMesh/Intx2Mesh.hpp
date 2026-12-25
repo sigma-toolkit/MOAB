@@ -69,13 +69,37 @@ class Intx2Mesh
      *
      * the resulting polygons are inserted in output set; total area from output set should be
      * equal to total area of elements in set 2 (check that!)
+     *
+     * the search is an advancing front: from one target cell to its neighbors, and inside of a target
+     * cell from one source cell to its neighbors. The source cells at the boundary of set 1 are further
+     * starts, so that either set can have holes, or be one rank's part of a mesh. It takes linear time.
      */
     ErrorCode intersect_meshes( EntityHandle mbs1, EntityHandle mbs2, EntityHandle& outputSet );
 
     /*
-     *  slower intx, use kd tree only, no adjacency, no adv front
+     *  slower search, with a kd tree of the source cells
      */
     ErrorCode intersect_meshes_kdtree( EntityHandle mbset1, EntityHandle mbset2, EntityHandle& outputSet );
+
+    /*
+     *  also in linear time, with a table that lists the source cells by position. It uses no neighbors
+     */
+    ErrorCode intersect_meshes_grid( EntityHandle mbset1, EntityHandle mbset2, EntityHandle& outputSet );
+
+    /** How to find the source cells near each target cell. All of them give the same overlap mesh in
+     * every bit, order included, if the kd tree search finds everything. It misses overlap of very
+     * coarse meshes, and of small source patches inside of one target cell. The other two find it. */
+    enum class SearchMethod
+    {
+        KDTREE,  // intersect_meshes_kdtree
+        FRONT,   // intersect_meshes
+        GRID     // intersect_meshes_grid
+    };
+    // Clips each target cell with the source cells that the search finds near it.
+    ErrorCode intersect_all_targets( EntityHandle mbset1,
+                                     EntityHandle mbset2,
+                                     EntityHandle& outputSet,
+                                     SearchMethod method );
 
     // mark could be (3 or 4, depending on type: ) no, it could go up to MAXEDGES
     // this is pure abstract, this needs to be implemented by
@@ -113,11 +137,7 @@ class Intx2Mesh
                                     EntityHandle set2 );  // this needs to be called before any
                                                           // covering communication in parallel
 
-    virtual ErrorCode createTags();
-
     virtual ErrorCode filterByMask( Range& cells );
-
-    ErrorCode DetermineOrderedNeighbors( EntityHandle inputSet, int max_edges, Tag& neighTag );
 
     void set_error_tolerance( double eps )
     {
@@ -227,9 +247,6 @@ class Intx2Mesh
     EntityHandle outSet;  // will contain intersection
     Tag gid;              // global id tag will be used to set the parents of the intersection cell
 
-    // tags used in computation, advancing front
-    Tag TgtFlagTag;  // to mark tgt quads already considered
-
     Range TgtEdges;  //
 
     // tgt parent and src parent tags
@@ -237,11 +254,6 @@ class Intx2Mesh
     Tag tgtParentTag;
     Tag srcParentTag;
     Tag countTag;
-
-    Tag srcNeighTag;  // will store neighbors for navigating easily in advancing front, for first
-                      // mesh (src, target, lagrange)
-    Tag tgtNeighTag;  // will store neighbors for navigating easily in advancing front, for second
-                      // mesh (tgt, source, euler)
 
     Tag neighTgtEdgeTag;  // will store edge borders for each tgt cell
 

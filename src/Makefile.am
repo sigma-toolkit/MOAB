@@ -74,6 +74,8 @@ libMOAB_la_SOURCES = \
   IntxMesh/Intx2MeshInPlane.cpp  \
   IntxMesh/Intx2MeshOnSphere.cpp \
   IntxMesh/Intx2MeshEdges.cpp \
+  IntxMesh/SourceSearch.cpp \
+  IntxMesh/SourceSearch.hpp \
   IntxMesh/IntxRllCssphere.cpp \
   IntxMesh/IntxUtils.cpp \
   LloydSmoother.cpp \
