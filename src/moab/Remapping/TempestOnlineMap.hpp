@@ -180,15 +180,35 @@ class TempestOnlineMap : public OfflineMap
     ///     It requires strictly convex source cells in their gnomonic charts.
     ///     MIMETIC_CONFORMING_HARMONIC_BASIS averages the harmonic edge traces of neighbouring
     ///     cells, with the same effect on the raw map and the same convexity requirement. On
-    ///     more than one rank it fails if a used covering cell lacks an edge neighbour, which
-    ///     includes a used cell on the real boundary of a regional source mesh. The error is
-    ///     returned only on the ranks that meet it. Call ConstructCoveringSet with
+    ///     more than one rank it fails if a used covering cell lacks an edge neighbour that the
+    ///     source mesh has. An edge on the source mesh boundary, like a coastline, is told from
+    ///     a missing neighbour by asking all ranks. Call ConstructCoveringSet with
     ///     nb_ghost_layers >= 1: the gnomonic coverage path, which that turns off, can miss a
     ///     neighbour across a cube face. Also pass truncationTolerance <= 1e-12. Truncation is
     ///     relative to the part of a column on the rank, so a larger value drops different
     ///     entries on the two ranks that share a target edge. The raw map is sparse without it.
     ///
-    ///     Known limitation: this does not yet handle a distributed (MPI) target mesh whose
+    ///     bitForBit builds a map whose every entry is the same in every bit on any number of
+    ///     ranks. The raw map is assembled in GLOBAL_ID order (`id_ordered` of
+    ///     moab::assemble_raw_unique_edge_map) and used as it is, without the conforming
+    ///     projection or truncation, so truncationTolerance is ignored. It needs a conforming basis
+    ///     (MIMETIC_WACHSPRESS_BASIS or MIMETIC_CONFORMING_HARMONIC_BASIS), whose raw map
+    ///     already meets the divergence constraint, and that is checked rather than corrected:
+    ///     the call fails if a constrained cell misses it by more than 1e-10. It does not support
+    ///     coastline mode. The source mesh may be regional or have holes, like an ocean mesh. The
+    ///     overlap mesh comes from the kd tree search, because the advancing front misses pieces
+    ///     of the source that a gap divides within one target cell. With a target that covers the
+    ///     sphere, the call fails if the overlap mesh misses part of the source area; with any other
+    ///     target this can't be checked. On more than one rank it also
+    ///     fails if a target edge lies along a source edge whose other cell is missing from the
+    ///     covering mesh, or if two ranks have different rows for an edge they share, so build
+    ///     the covering mesh with nb_ghost_layers >= 1.
+    ///     The result also depends on every rank reading the same coordinates, connectivity and
+    ///     GLOBAL_IDs, and on one compiler and instruction set.
+    ///
+    ///     An error on one rank is returned on all of them, so call this on every rank.
+    ///
+    ///     Known limitation: without bitForBit this does not handle a distributed target mesh whose
     ///     edges are shared across ranks (see MimeticEdgeMap.hpp's route_and_deduplicate_edge_map
     ///     and solve_hdiv_conforming_projection's own documented limitation); it is correct for
     ///     a serial run or a target mesh with no rank-shared edges.
@@ -199,7 +219,8 @@ class TempestOnlineMap : public OfflineMap
                                                 const std::string& tgtDofTagName = "GLOBAL_ID",
                                                 double truncationTolerance = moab::MIMETIC_DEFAULT_TRUNCATION_TOLERANCE,
                                                 bool coastline             = false,
-                                                moab::MimeticEdgeBasis basis = moab::MIMETIC_HARMONIC_BASIS );
+                                                moab::MimeticEdgeBasis basis = moab::MIMETIC_HARMONIC_BASIS,
+                                                bool bitForBit               = false );
 
     ///	<summary>
     ///		Apply the materialized mimetic H(div)-conforming map built by

@@ -466,6 +466,60 @@ void wachspress_coordinates( const std::vector< Eigen::Vector2d >& vertices,
     }
 }
 
+// Circulation of lambda_i grad lambda_j - lambda_j grad lambda_i along a -> b for all i < j, in
+// that order, by 10 point Gauss quadrature.
+std::vector< double > wachspress_circulations( const std::vector< Eigen::Vector2d >& vertices,
+                                               const Eigen::Vector2d& a,
+                                               const Eigen::Vector2d& b )
+{
+    const size_t n = vertices.size();
+    std::vector< double > lambda;
+    std::vector< Eigen::Vector2d > grad;
+    const Eigen::Vector2d midpoint = 0.5 * ( a + b );
+    const Eigen::Vector2d half     = 0.5 * ( b - a );
+    std::vector< std::vector< double > > lambda_at( 10 ), tangential_at( 10 );
+    for( int q = 0; q < 10; ++q )
+    {
+        wachspress_coordinates( vertices, midpoint + gauss10[q].x * half, lambda, grad );
+        lambda_at[q] = lambda;
+        tangential_at[q].resize( n );
+        for( size_t k = 0; k < n; ++k ) tangential_at[q][k] = grad[k].dot( half );
+    }
+    std::vector< double > circulations;
+    for( size_t i = 0; i < n; ++i )
+        for( size_t j = i + 1; j < n; ++j )
+        {
+            double circulation = 0.0;
+            for( int q = 0; q < 10; ++q )
+                circulation += gauss10[q].weight *
+                               ( lambda_at[q][i] * tangential_at[q][j] - lambda_at[q][j] * tangential_at[q][i] );
+            circulations.push_back( circulation );
+        }
+    return circulations;
+}
+
+// The same, halving a -> b until the two halves agree with the whole to round-off.
+std::vector< double > refined_wachspress_circulations( const std::vector< Eigen::Vector2d >& vertices,
+                                                       const Eigen::Vector2d& a,
+                                                       const Eigen::Vector2d& b,
+                                                       const std::vector< double >& whole,
+                                                       int levels )
+{
+    const Eigen::Vector2d middle = 0.5 * ( a + b );
+    std::vector< double > first  = wachspress_circulations( vertices, a, middle );
+    std::vector< double > second = wachspress_circulations( vertices, middle, b );
+    double change                = 0.0;
+    for( size_t k = 0; k < whole.size(); ++k )
+        change = std::max( change, std::abs( first[k] + second[k] - whole[k] ) );
+    if( change > 1.0e-15 && levels > 1 )
+    {
+        first  = refined_wachspress_circulations( vertices, a, middle, first, levels - 1 );
+        second = refined_wachspress_circulations( vertices, middle, b, second, levels - 1 );
+    }
+    for( size_t k = 0; k < whole.size(); ++k ) first[k] += second[k];
+    return first;
+}
+
 // Flux through the chart segment a -> b (relative to the chart centroid) of the
 // Wachspress reconstruction, as a row over the cell's local OUTWARD edge fluxes. The
 // field is the rotation v = (u_y, -u_x) of the 1-form
@@ -487,25 +541,14 @@ Eigen::RowVectorXd wachspress_segment_row( const SphericalP0Reconstruction& reco
     const double area = signed_area( vertices );
 
     Eigen::RowVectorXd row = Eigen::RowVectorXd::Zero( static_cast< Eigen::Index >( n ) );
-    std::vector< double > lambda;
-    std::vector< Eigen::Vector2d > grad;
-    const Eigen::Vector2d midpoint = 0.5 * ( a + b );
-    const Eigen::Vector2d half     = 0.5 * ( b - a );
-    std::vector< std::vector< double > > lambda_at( 10 ), tangential_at( 10 );
-    for( int q = 0; q < 10; ++q )
-    {
-        wachspress_coordinates( vertices, midpoint + gauss10[q].x * half, lambda, grad );
-        lambda_at[q] = lambda;
-        tangential_at[q].resize( n );
-        for( size_t k = 0; k < n; ++k ) tangential_at[q][k] = grad[k].dot( half );
-    }
+    std::vector< double > circulations = wachspress_circulations( vertices, a, b );
+    if( reconstruction.refine_quadrature )
+        circulations = refined_wachspress_circulations( vertices, a, b, circulations, 6 );
+    size_t pair = 0;
     for( size_t i = 0; i < n; ++i )
         for( size_t j = i + 1; j < n; ++j )
         {
-            double circulation = 0.0;
-            for( int q = 0; q < 10; ++q )
-                circulation += gauss10[q].weight *
-                               ( lambda_at[q][i] * tangential_at[q][j] - lambda_at[q][j] * tangential_at[q][i] );
+            const double circulation = circulations[pair++];
             std::vector< Eigen::Vector2d > fan( vertices.begin() + i, vertices.begin() + j + 1 );
             const double fan_area = j - i >= 2 ? signed_area( fan ) : 0.0;
             for( size_t k = 0; k < n; ++k )
@@ -513,6 +556,8 @@ Eigen::RowVectorXd wachspress_segment_row( const SphericalP0Reconstruction& reco
                     circulation * ( ( k >= i && k < j ? 1.0 : 0.0 ) - fan_area / area );
         }
 
+    std::vector< double > lambda;
+    std::vector< Eigen::Vector2d > grad;
     const Eigen::Vector2d ends[2] = { a, b };
     for( int end = 0; end < 2; ++end )
     {
@@ -959,6 +1004,24 @@ namespace
 {
 // Segment functional over this cell's LOCAL columns (see spherical_p0_segment_functional
 // for the global-column version).
+ErrorCode segment_functional_local( const SphericalP0Reconstruction& reconstruction,
+                                    const CartVect& segment_start,
+                                    const CartVect& segment_end,
+                                    Eigen::RowVectorXd& functional )
+{
+    Eigen::Vector2d a, b;
+    MB_CHK_SET_ERR( project_point( segment_start, reconstruction.frame_center, reconstruction.frame_x,
+                                   reconstruction.frame_y, a ), "Failed to project spherical segment start" );
+    MB_CHK_SET_ERR( project_point( segment_end, reconstruction.frame_center, reconstruction.frame_x,
+                                   reconstruction.frame_y, b ), "Failed to project spherical segment end" );
+    a -= reconstruction.chart_centroid;
+    b -= reconstruction.chart_centroid;
+    if( ( b - a ).norm() <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate spherical target segment" );
+    functional = edge_functional( reconstruction, a, b );
+    return MB_SUCCESS;
+}
+
+// The same for a segment given by its two vertices.
 ErrorCode segment_functional_local( Interface* mb,
                                     const SphericalP0Reconstruction& reconstruction,
                                     EntityHandle segment_start,
@@ -969,16 +1032,7 @@ ErrorCode segment_functional_local( Interface* mb,
     const EntityHandle vertices[2] = { segment_start, segment_end };
     double coordinates[6];
     MB_CHK_SET_ERR( mb->get_coords( vertices, 2, coordinates ), "Failed to get spherical segment coordinates" );
-    Eigen::Vector2d a, b;
-    MB_CHK_SET_ERR( project_point( CartVect( coordinates ), reconstruction.frame_center, reconstruction.frame_x,
-                                   reconstruction.frame_y, a ), "Failed to project spherical segment start" );
-    MB_CHK_SET_ERR( project_point( CartVect( coordinates + 3 ), reconstruction.frame_center, reconstruction.frame_x,
-                                   reconstruction.frame_y, b ), "Failed to project spherical segment end" );
-    a -= reconstruction.chart_centroid;
-    b -= reconstruction.chart_centroid;
-    if( ( b - a ).norm() <= numerical_tolerance ) MB_CHK_SET_ERR( MB_FAILURE, "Degenerate spherical target segment" );
-    functional = edge_functional( reconstruction, a, b );
-    return MB_SUCCESS;
+    return segment_functional_local( reconstruction, CartVect( coordinates ), CartVect( coordinates + 3 ), functional );
 }
 }  // namespace
 
@@ -1020,6 +1074,192 @@ ErrorCode overlap_area_in_source_chart( const SphericalP0Reconstruction& source_
     return MB_SUCCESS;
 }
 
+namespace
+{
+// Two arcs run along each other if their ends are this close to each other's great circle.
+const double along_tolerance = 1.0e-10;
+
+// One stretch of a target edge in an id ordered raw map, from its low vertex side to its high one.
+struct OrderedPiece
+{
+    CartVect start, end;
+    int source_cell_gid;
+    double position;  // angle from the target edge's low vertex to `start`
+};
+
+// The edges on the boundary of the source mesh, in a uniform grid of boxes for searching.
+class SourceBoundary
+{
+  public:
+    // `longest` is the angle of the longest edge that will be asked about.
+    explicit SourceBoundary( double longest ) : size_( longest ) {}
+
+    void add( int cell_gid, const CartVect& low, const CartVect& high )
+    {
+        Arc arc;
+        arc.cell_gid = cell_gid;
+        arc.point[0] = low;
+        arc.point[1] = high;
+        for( int k = 0; k < 2; ++k )
+        {
+            arc.unit[k] = arc.point[k];
+            arc.unit[k].normalize();
+        }
+        arcs_.push_back( arc );
+        size_ = std::max( size_, angle_robust( arc.unit[0], arc.unit[1] ) );
+    }
+    void build_grid()
+    {
+        for( size_t i = 0; i < arcs_.size(); ++i )
+        {
+            const std::vector< long long > boxes = boxes_of( arcs_[i].unit[0], arcs_[i].unit[1] );
+            for( size_t k = 0; k < boxes.size(); ++k ) grid_[boxes[k]].push_back( i );
+        }
+    }
+    // Add the stretches of the target edge low to high that run along a boundary edge. Every end
+    // is a vertex of one of the two edges, so any rank that holds both finds the same bits.
+    void append_pieces( const CartVect& low, const CartVect& high, std::vector< OrderedPiece >& pieces ) const
+    {
+        if( arcs_.empty() ) return;
+        CartVect a = low, b = high;
+        a.normalize();
+        b.normalize();
+        CartVect normal = a * b;
+        normal.normalize();
+        const CartVect ahead = normal * a;
+        const double length  = angle_robust( a, b );
+        std::set< size_t > near;
+        const std::vector< long long > boxes = boxes_of( a, b );
+        for( size_t k = 0; k < boxes.size(); ++k )
+        {
+            const std::map< long long, std::vector< size_t > >::const_iterator found = grid_.find( boxes[k] );
+            if( found != grid_.end() ) near.insert( found->second.begin(), found->second.end() );
+        }
+        for( std::set< size_t >::const_iterator it = near.begin(); it != near.end(); ++it )
+        {
+            const Arc& arc = arcs_[*it];
+            double t[2];
+            for( int k = 0; k < 2; ++k ) t[k] = std::atan2( arc.unit[k] % ahead, arc.unit[k] % a );
+            const int first = t[0] < t[1] ? 0 : 1, last = 1 - first;
+            // The boundary edge's end where it is inside the target edge, else the target edge's own.
+            const bool start_inside = t[first] > along_tolerance, end_inside = t[last] < length - along_tolerance;
+            CartVect arc_normal = arc.unit[0] * arc.unit[1];
+            arc_normal.normalize();
+            if( std::abs( start_inside ? normal % arc.unit[first] : arc_normal % a ) > along_tolerance ||
+                std::abs( end_inside ? normal % arc.unit[last] : arc_normal % b ) > along_tolerance )
+                continue;
+            const double from = start_inside ? t[first] : 0.0, to = end_inside ? t[last] : length;
+            if( to - from <= along_tolerance ) continue;
+            OrderedPiece piece;
+            piece.start           = start_inside ? arc.point[first] : low;
+            piece.end             = end_inside ? arc.point[last] : high;
+            piece.source_cell_gid = arc.cell_gid;
+            piece.position        = from;
+            pieces.push_back( piece );
+        }
+    }
+
+  private:
+    struct Arc
+    {
+        int cell_gid;
+        CartVect point[2], unit[2];
+    };
+    // Every grid box that the arc from a to b can touch.
+    std::vector< long long > boxes_of( const CartVect& a, const CartVect& b ) const
+    {
+        // An arc leaves the box around its ends by at most 1 - cos( angle / 2 ).
+        const double margin = 1.0 - std::cos( 0.5 * angle_robust( a, b ) ) + 1.0e-9;
+        long long low[3], high[3];
+        for( int d = 0; d < 3; ++d )
+        {
+            low[d]  = static_cast< long long >( std::floor( ( std::min( a[d], b[d] ) - margin + 2.0 ) / size_ ) );
+            high[d] = static_cast< long long >( std::floor( ( std::max( a[d], b[d] ) + margin + 2.0 ) / size_ ) );
+        }
+        std::vector< long long > boxes;
+        for( long long i = low[0]; i <= high[0]; ++i )
+            for( long long j = low[1]; j <= high[1]; ++j )
+                for( long long k = low[2]; k <= high[2]; ++k )
+                    boxes.push_back( ( ( i << 21 ) + j ) * ( 1LL << 21 ) + k );
+        return boxes;
+    }
+    std::vector< Arc > arcs_;
+    std::map< long long, std::vector< size_t > > grid_;
+    double size_;
+};
+
+// Global ID of the source cell that supplies a segment's flux in an id ordered raw map (rule 2
+// of assemble_raw_unique_edge_map), 0 if there is none. The tests use only vertex coordinates,
+// always in the same order, so every rank that holds the cells makes the same choice.
+// `on_boundary` tells that the segment runs along the source mesh boundary (rule 3).
+ErrorCode id_ordered_segment_owner( Interface* mb,
+                                    const EdgeIntersectionSegment& segment,
+                                    const std::map< int, SphericalP0Reconstruction >& reconstructions,
+                                    const std::map< int, const EdgeDof* >& source_edges,
+                                    const std::map< int, std::vector< int > >& cells_by_edge,
+                                    const std::set< int >& boundary_edges,
+                                    int& owner,
+                                    bool& on_boundary )
+{
+    owner       = 0;
+    on_boundary = false;
+    CartVect ends[2];
+    const EntityHandle endpoints[2] = { segment.start_vertex, segment.end_vertex };
+    MB_CHK_SET_ERR( mb->get_coords( endpoints, 2, ends[0].array() ), "Failed to get target segment coordinates" );
+    ends[0].normalize();
+    ends[1].normalize();
+    CartVect middle = ends[0] + ends[1];
+    middle.normalize();
+
+    std::set< int > parents, edges;
+    for( size_t i = 0; i < segment.source_parent_gids.size(); ++i )
+    {
+        const std::map< int, SphericalP0Reconstruction >::const_iterator cell =
+            reconstructions.find( segment.source_parent_gids[i] );
+        if( cell == reconstructions.end() ) continue;
+        parents.insert( cell->first );
+        // The cell's own edges come first, before any of its neighbours'.
+        const std::vector< int >& gids = cell->second.source_edge_gids;
+        edges.insert( gids.begin(), gids.begin() + cell->second.chart_vertices.size() );
+    }
+    for( std::set< int >::const_iterator it = edges.begin(); it != edges.end(); ++it )
+    {
+        const EdgeDof& edge             = *source_edges.at( *it );
+        const EntityHandle edge_ends[2] = { edge.low_vertex, edge.high_vertex };
+        CartVect corner[2];
+        MB_CHK_SET_ERR( mb->get_coords( edge_ends, 2, corner[0].array() ), "Failed to get source edge coordinates" );
+        corner[0].normalize();
+        corner[1].normalize();
+        CartVect normal = corner[0] * corner[1];
+        normal.normalize();
+        CartVect center = corner[0] + corner[1];
+        center.normalize();
+        if( std::abs( normal % ends[0] ) > along_tolerance || std::abs( normal % ends[1] ) > along_tolerance ||
+            middle % center < corner[0] % center - 1.0e-12 )
+            continue;  // not along this edge
+        const std::vector< int >& cells = cells_by_edge.at( *it );
+        on_boundary                     = boundary_edges.count( *it ) > 0;
+        if( cells.size() < 2 && !on_boundary )
+            MB_CHK_SET_ERR( MB_FAILURE, "An id ordered map needs both cells of source edge global ID "
+                                            << *it << ", but one is not in this rank's covering mesh. Build the "
+                                            << "covering mesh with nb_ghost_layers >= 1" );
+        owner = *std::min_element( cells.begin(), cells.end() );
+        return MB_SUCCESS;
+    }
+    for( std::set< int >::const_iterator it = parents.begin(); it != parents.end(); ++it )
+    {
+        const SphericalP0Reconstruction& cell = reconstructions.at( *it );
+        Eigen::Vector2d point;
+        MB_CHK_SET_ERR( project_point( middle, cell.frame_center, cell.frame_x, cell.frame_y, point ),
+                        "Failed to project target segment" );
+        if( !point_in_cell( point, cell.chart_vertices, 1.0e-9 ) ) continue;
+        owner = *it;
+        return MB_SUCCESS;
+    }
+    return MB_SUCCESS;
+}
+}  // namespace
+
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
@@ -1027,7 +1267,9 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         RawUniqueEdgeMap& map,
                                         double tolerance,
                                         MimeticEdgeBasis basis,
-                                        bool source_rim_is_boundary )
+                                        bool source_rim_is_boundary,
+                                        bool id_ordered,
+                                        const std::set< int >* source_boundary_edges )
 {
     if( !mb ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot assemble raw edge map with a null MOAB interface" );
     std::map< int, EntityHandle > source_cells;
@@ -1045,9 +1287,13 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
     const bool link_neighbors = basis == MIMETIC_CONFORMING_HARMONIC_BASIS;
     std::map< int, SphericalP0Reconstruction > reconstructions;
     for( std::map< int, EntityHandle >::const_iterator it = source_cells.begin(); it != source_cells.end(); ++it )
+    {
         MB_CHK_SET_ERR( build_spherical_p0_reconstruction( mb, it->second, source_topology, reconstructions[it->first],
                                                            link_neighbors ? MIMETIC_HARMONIC_BASIS : basis ),
                         "Failed to reconstruct source cell global ID " << it->first );
+        // Nothing corrects the entries of an id ordered map afterwards.
+        reconstructions[it->first].refine_quadrature = id_ordered;
+    }
     if( link_neighbors )
     {
         std::map< EntityHandle, std::shared_ptr< const SphericalP0Reconstruction > > harmonic;
@@ -1091,6 +1337,60 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
     }
     for( size_t i = 0; i < source_topology.edges().size(); ++i )
         map.source_edge_gids.push_back( source_topology.edges()[i].global_id );
+    std::map< int, const EdgeDof* > source_edges;         // these two only for an id ordered map
+    std::map< int, std::vector< int > > cell_gids_by_edge;
+    if( id_ordered )
+    {
+        for( size_t i = 0; i < source_topology.edges().size(); ++i )
+            source_edges[source_topology.edges()[i].global_id] = &source_topology.edges()[i];
+        for( std::map< int, SphericalP0Reconstruction >::const_iterator it = reconstructions.begin();
+             it != reconstructions.end(); ++it )
+            for( size_t k = 0; k < it->second.chart_vertices.size(); ++k )
+                cell_gids_by_edge[it->second.source_edge_gids[k]].push_back( it->first );
+    }
+
+    // Source edges on the boundary of the whole source mesh.
+    std::set< int > boundary_edges;
+    if( source_boundary_edges ) boundary_edges = *source_boundary_edges;
+    if( source_rim_is_boundary )
+    {
+        std::map< int, int > cell_count;
+        for( size_t i = 0; i < source_incidence.size(); ++i ) ++cell_count[source_incidence[i].edge_global_id];
+        for( std::map< int, int >::const_iterator it = cell_count.begin(); it != cell_count.end(); ++it )
+            if( it->second == 1 ) boundary_edges.insert( it->first );
+    }
+    double longest_target_edge = 1.0e-6;  // keeps the search grid's integer coordinates small
+    for( size_t i = 0; id_ordered && i < target_topology.edges().size(); ++i )
+    {
+        const EntityHandle ends[2] = { target_topology.edges()[i].low_vertex, target_topology.edges()[i].high_vertex };
+        double xyz[6];
+        MB_CHK_SET_ERR( mb->get_coords( ends, 2, xyz ), "Failed to get target edge coordinates" );
+        longest_target_edge = std::max( longest_target_edge, angle_robust( CartVect( xyz ), CartVect( xyz + 3 ) ) );
+    }
+    SourceBoundary source_boundary( longest_target_edge );
+    for( std::map< int, std::vector< int > >::const_iterator it = cell_gids_by_edge.begin();
+         it != cell_gids_by_edge.end(); ++it )
+    {
+        if( !boundary_edges.count( it->first ) ) continue;
+        if( it->second.size() != 1 )
+            MB_CHK_SET_ERR( MB_FAILURE, "Source boundary edge global ID " << it->first << " has more than one cell" );
+        const EntityHandle ends[2] = { source_edges[it->first]->low_vertex, source_edges[it->first]->high_vertex };
+        double xyz[6];
+        MB_CHK_SET_ERR( mb->get_coords( ends, 2, xyz ), "Failed to get source edge coordinates" );
+        source_boundary.add( it->second[0], CartVect( xyz ), CartVect( xyz + 3 ) );
+    }
+    source_boundary.build_grid();
+
+    // The conforming harmonic basis uses the traces of all edge neighbours of a cell.
+    const auto check_neighbors = [&boundary_edges]( int cell_gid, const SphericalP0Reconstruction& cell ) {
+        for( size_t k = 0; k < cell.neighbors.size(); ++k )
+            if( !cell.neighbors[k] && !boundary_edges.count( cell.source_edge_gids[k] ) )
+                MB_CHK_SET_ERR( MB_FAILURE, "The conforming harmonic basis needs the neighbour of source cell "
+                                                << "global ID " << cell_gid << " across edge global ID " << cell.source_edge_gids[k]
+                                                << ", which is not in this rank's covering mesh. Build the covering "
+                                                   "mesh with nb_ghost_layers >= 1" );
+        return MB_SUCCESS;
+    };
     std::map< std::pair< int, int >, double > entries;
     std::set< EntityHandle > covered;
     map.target_edge_fractions.assign( target_topology.edges().size(), 0.0 );
@@ -1110,6 +1410,63 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                                                          << " is outside [0, 1] for edge "
                                                                          << record.target_edge );
         double recovered_length = 0.0;
+        if( id_ordered )
+        {
+            const EdgeDof& edge             = target_topology.edges()[row_it->second];
+            const EntityHandle edge_ends[2] = { edge.low_vertex, edge.high_vertex };
+            double ends[6];
+            MB_CHK_SET_ERR( mb->get_coords( edge_ends, 2, ends ), "Failed to get target edge coordinates" );
+            const CartVect low( ends ), high( ends + 3 );
+            std::vector< OrderedPiece > pieces;
+            for( size_t k = 0; k < record.segments.size(); ++k )
+            {
+                OrderedPiece piece;
+                bool on_boundary = false;
+                MB_CHK_SET_ERR( id_ordered_segment_owner( mb, record.segments[k], reconstructions, source_edges,
+                                                          cell_gids_by_edge, boundary_edges, piece.source_cell_gid,
+                                                          on_boundary ),
+                                "Failed to choose the source cell of a segment of target edge " << edge.global_id );
+                if( on_boundary ) continue;  // found from the boundary edge below, on every rank alike
+                if( !piece.source_cell_gid )
+                    MB_CHK_SET_ERR( MB_FAILURE, "No source parent holds a segment of target edge " << edge.global_id );
+                EntityHandle piece_ends[2] = { record.segments[k].start_vertex, record.segments[k].end_vertex };
+                if( target_orientations[record.target_edge] < 0 ) std::swap( piece_ends[0], piece_ends[1] );
+                double xyz[6];
+                MB_CHK_SET_ERR( mb->get_coords( piece_ends, 2, xyz ), "Failed to get segment coordinates" );
+                piece.start    = CartVect( xyz );
+                piece.end      = CartVect( xyz + 3 );
+                piece.position = angle_robust( low, piece.start );
+                pieces.push_back( piece );
+            }
+            source_boundary.append_pieces( low, high, pieces );
+            std::sort( pieces.begin(), pieces.end(), []( const OrderedPiece& x, const OrderedPiece& y ) {
+                return x.position < y.position;
+            } );
+            double covered = 0.0;
+            for( size_t k = 0; k < pieces.size(); ++k )
+            {
+                const SphericalP0Reconstruction& cell = reconstructions[pieces[k].source_cell_gid];
+                MB_CHK_ERR( check_neighbors( pieces[k].source_cell_gid, cell ) );
+                Eigen::RowVectorXd functional;
+                MB_CHK_SET_ERR( segment_functional_local( cell, pieces[k].start, pieces[k].end, functional ),
+                                "Failed to build segment functional for source cell " << pieces[k].source_cell_gid );
+                for( Eigen::Index c = 0; c < functional.size(); ++c )
+                    entries[std::make_pair( static_cast< int >( row_it->second ),
+                                            cell.global_columns[static_cast< size_t >( c )] )] += functional( c );
+                covered += angle_robust( pieces[k].start, pieces[k].end );
+            }
+            // Boundary edges can add to what this rank's decomposition covers, but nothing may be lost.
+            const double length = angle_robust( low, high );
+            const double slack  = std::max( tolerance, 10.0 * along_tolerance );
+            if( covered < record.recovered_fraction * length - slack || covered > length + slack )
+                MB_CHK_SET_ERR( MB_FAILURE, "The pieces of target edge "
+                                                << edge.global_id << " cover " << covered << " of its length " << length
+                                                << ", but its decomposition covers the fraction "
+                                                << record.recovered_fraction );
+            const bool whole = std::abs( covered - length ) <= tolerance * std::max( 1.0, length );
+            map.target_edge_fractions[row_it->second] = whole ? 1.0 : std::min( 1.0, covered / length );
+            continue;
+        }
         for( size_t segment_index = 0; segment_index < record.segments.size(); ++segment_index )
         {
             const EdgeIntersectionSegment& segment = record.segments[segment_index];
@@ -1152,16 +1509,7 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                 }
             }
             if( !selected ) MB_CHK_SET_ERR( MB_FAILURE, "No source parent owns either side of target segment" );
-            if( !source_rim_is_boundary )
-                for( size_t k = 0; k < selected->neighbors.size(); ++k )
-                    if( !selected->neighbors[k] )
-                        MB_CHK_SET_ERR(
-                            MB_FAILURE,
-                            "The conforming harmonic basis needs the neighbour of source cell global ID "
-                                << selected_gid << " across edge global ID " << selected->source_edge_gids[k]
-                                << ", which is not in this rank's covering mesh. Build the covering mesh with "
-                                   "nb_ghost_layers >= 1. If the edge is on the source mesh boundary, "
-                                   "this basis supports it only on one rank" );
+            MB_CHK_ERR( check_neighbors( selected_gid, *selected ) );
             Eigen::RowVectorXd functional;
             MB_CHK_SET_ERR( segment_functional_local( mb, *selected, segment.start_vertex, segment.end_vertex,
                                                       functional ),
@@ -2086,7 +2434,239 @@ ErrorCode materialize_hdiv_conforming_map( const RawUniqueEdgeMap& raw_map,
     return MB_SUCCESS;
 }
 
+ErrorCode materialize_raw_edge_map( const RawUniqueEdgeMap& raw_map,
+                                    const TargetIncidenceOperator& incidence,
+                                    const Eigen::SparseMatrix< double, Eigen::RowMajor >& divergence_operator,
+                                    const std::vector< int >& divergence_target_cell_gids,
+                                    MaterializedConformingMap& materialized,
+                                    double residual_tolerance )
+{
+    if( raw_map.weights.rows() != incidence.A.cols() || raw_map.weights.cols() != divergence_operator.cols() ||
+        incidence.A.rows() != divergence_operator.rows() || divergence_target_cell_gids != incidence.target_cell_gids )
+        MB_CHK_SET_ERR( MB_FAILURE, "Raw map, incidence operator and divergence operator do not match" );
+
+    materialized                  = MaterializedConformingMap();
+    materialized.matrix           = raw_map.weights;
+    materialized.target_edge_gids = raw_map.target_edge_gids;
+    materialized.source_edge_gids = raw_map.source_edge_gids;
+    materialized.raw_nonzeros = materialized.corrected_nonzeros = static_cast< size_t >( raw_map.weights.nonZeros() );
+    materialized.fill_ratio      = materialized.raw_nonzeros > 0 ? 1.0 : 0.0;
+    materialized.estimated_bytes =
+        static_cast< double >( materialized.raw_nonzeros ) * ( sizeof( double ) + sizeof( int ) ) +
+        static_cast< double >( raw_map.weights.rows() + 1 ) * sizeof( int );
+    materialized.assembly_seconds = 0.0;
+
+    ConformingMapDiagnostics& d = materialized.diagnostics;
+    std::vector< size_t > per_column( static_cast< size_t >( raw_map.weights.cols() ), 0 );
+    for( Eigen::Index row = 0; row < raw_map.weights.outerSize(); ++row )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( raw_map.weights, row ); it; ++it )
+            ++per_column[static_cast< size_t >( it.col() )];
+    if( !per_column.empty() )
+    {
+        d.max_entries_per_column  = *std::max_element( per_column.begin(), per_column.end() );
+        d.min_entries_per_column  = *std::min_element( per_column.begin(), per_column.end() );
+        d.mean_entries_per_column = static_cast< double >( materialized.raw_nonzeros ) / per_column.size();
+    }
+
+    const Eigen::SparseMatrix< double, Eigen::RowMajor > divergence = incidence.A * raw_map.weights;
+    const Eigen::SparseMatrix< double, Eigen::RowMajor > residual   = divergence - divergence_operator;
+    int worst_cell                                                  = 0;
+    for( Eigen::Index row = 0; row < residual.outerSize(); ++row )
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( residual, row ); it; ++it )
+        {
+            const double size = std::isfinite( it.value() ) ? std::abs( it.value() )
+                                                            : std::numeric_limits< double >::infinity();
+            if( size <= d.max_conservation_residual ) continue;
+            d.max_conservation_residual = size;
+            worst_cell                  = incidence.target_cell_gids[static_cast< size_t >( row )];
+        }
+    if( d.max_conservation_residual > residual_tolerance )
+        MB_CHK_SET_ERR( MB_FAILURE, "The raw map misses the divergence of target cell global ID "
+                                        << worst_cell << " by " << d.max_conservation_residual << ", more than "
+                                        << residual_tolerance << ", so it cannot be used without the projection" );
+    return MB_SUCCESS;
+}
+
 #ifdef MOAB_HAVE_MPI
+ParallelErrorSync::ParallelErrorSync( ParallelComm* pcomm )
+    : comm_( pcomm && pcomm->size() > 1 ? pcomm->comm() : MPI_COMM_NULL ), open_( comm_ != MPI_COMM_NULL ),
+      failed_( false )
+{
+}
+
+ParallelErrorSync::~ParallelErrorSync()
+{
+    if( open_ ) agree( MB_FAILURE );
+}
+
+ErrorCode ParallelErrorSync::agree( ErrorCode local )
+{
+    if( failed_ ) return MB_FAILURE;  // MB_CHK_SET_ERR evaluates a failing call twice
+    if( comm_ == MPI_COMM_NULL ) return local;
+    int failed = local != MB_SUCCESS, any = 0;
+    MPI_Allreduce( &failed, &any, 1, MPI_INT, MPI_MAX, comm_ );
+    if( !any ) return MB_SUCCESS;
+    open_   = false;  // every rank now returns an error, so nobody waits for this one again
+    failed_ = true;
+    return local != MB_SUCCESS ? local : MB_FAILURE;
+}
+
+ErrorCode ParallelErrorSync::finish()
+{
+    const ErrorCode rval = agree( MB_SUCCESS );
+    open_                = false;
+    return rval;
+}
+
+ErrorCode find_source_boundary_edges( Interface* mb,
+                                      ParallelComm* pcomm,
+                                      EntityHandle source_set,
+                                      const EdgeDofTopology& covering_topology,
+                                      std::set< int >& boundary_edge_gids,
+                                      const std::string& edge_id_tag_name )
+{
+    boundary_edge_gids.clear();
+    if( !mb || !pcomm ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot find source boundary edges with a null argument" );
+    ParallelErrorSync sync( pcomm );
+    const int size = static_cast< int >( pcomm->size() );
+
+    // Every rank tells the rank edge ID % size which cells of its own part are on which edge, and
+    // asks it about the edges with one cell here. A question carries cell ID 0.
+    std::set< std::pair< int, int > > entries;
+    Tag edge_id;
+    MB_CHK_SET_ERR( mb->tag_get_handle( edge_id_tag_name.c_str(), edge_id ), "Failed to get the source edge ID tag" );
+    Range cells;
+    MB_CHK_SET_ERR( mb->get_entities_by_dimension( source_set, 2, cells ), "Failed to get this rank's source cells" );
+    for( Range::const_iterator it = cells.begin(); it != cells.end(); ++it )
+    {
+        int cell_gid = 0;
+        MB_CHK_SET_ERR( mb->tag_get_data( mb->globalId_tag(), &( *it ), 1, &cell_gid ), "Failed to read a cell ID" );
+        const EntityHandle* conn = NULL;
+        int corners              = 0;
+        MB_CHK_SET_ERR( mb->get_connectivity( *it, conn, corners ), "Failed to get a source cell's vertices" );
+        for( int k = 0; k < corners; ++k )
+        {
+            const EntityHandle ends[2] = { conn[k], conn[( k + 1 ) % corners] };
+            if( ends[0] == ends[1] ) continue;  // a padded polygon repeats its last vertex
+            Range edge;
+            MB_CHK_SET_ERR( mb->get_adjacencies( ends, 2, 1, false, edge ), "Failed to get a source cell's edges" );
+            if( edge.empty() )
+                MB_CHK_SET_ERR( MB_FAILURE,
+                                "Source cell global ID " << cell_gid << " has no explicit edge on side " << k );
+            int edge_gid = 0;
+            MB_CHK_SET_ERR( mb->tag_get_data( edge_id, &edge.front(), 1, &edge_gid ), "Failed to read an edge ID" );
+            if( cell_gid <= 0 || edge_gid <= 0 )
+                MB_CHK_SET_ERR( MB_FAILURE, "A source cell or edge has a missing or nonpositive global ID" );
+            entries.insert( std::make_pair( edge_gid, cell_gid ) );
+        }
+    }
+    std::map< int, int > local_cells;
+    const std::vector< CellEdgeIncidence >& incidences = covering_topology.incidences();
+    for( size_t i = 0; i < incidences.size(); ++i ) ++local_cells[incidences[i].edge_global_id];
+    for( std::map< int, int >::const_iterator it = local_cells.begin(); it != local_cells.end(); ++it )
+        if( it->second == 1 ) entries.insert( std::make_pair( it->first, 0 ) );
+
+    TupleList tuples;
+    tuples.initialize( 3, 0, 0, 0, static_cast< uint >( entries.size() + 1 ) );
+    tuples.enableWriteAccess();
+    for( std::set< std::pair< int, int > >::const_iterator it = entries.begin(); it != entries.end(); ++it )
+    {
+        const uint n          = tuples.get_n();
+        tuples.vi_wr[3 * n]     = it->first % size;
+        tuples.vi_wr[3 * n + 1] = it->first;
+        tuples.vi_wr[3 * n + 2] = it->second;
+        tuples.inc_n();
+    }
+    MB_CHK_SET_ERR( sync.agree( MB_SUCCESS ), "Another rank failed to list the cells on its source edges" );
+    ErrorCode rval = pcomm->proc_config().crystal_router()->gs_transfer( 1, tuples, 0 );
+    MB_CHK_SET_ERR( rval, "Failed to send the cells on the source edges" );
+
+    std::map< int, std::set< int > > cells_on_edge;
+    std::vector< std::pair< int, int > > questions;  // rank, edge ID
+    for( uint n = 0; n < tuples.get_n(); ++n )
+        if( tuples.vi_rd[3 * n + 2] > 0 )
+            cells_on_edge[tuples.vi_rd[3 * n + 1]].insert( tuples.vi_rd[3 * n + 2] );
+        else
+            questions.push_back( std::make_pair( tuples.vi_rd[3 * n], tuples.vi_rd[3 * n + 1] ) );
+    TupleList answers;
+    answers.initialize( 3, 0, 0, 0, static_cast< uint >( questions.size() + 1 ) );
+    answers.enableWriteAccess();
+    for( size_t i = 0; i < questions.size(); ++i )
+    {
+        answers.vi_wr[3 * i]     = questions[i].first;
+        answers.vi_wr[3 * i + 1] = questions[i].second;
+        answers.vi_wr[3 * i + 2] = static_cast< int >( cells_on_edge[questions[i].second].size() );
+        answers.inc_n();
+    }
+    MB_CHK_SET_ERR( sync.agree( MB_SUCCESS ), "Another rank failed to count the cells on the source edges" );
+    rval = pcomm->proc_config().crystal_router()->gs_transfer( 1, answers, 0 );
+    MB_CHK_SET_ERR( rval, "Failed to return the number of cells on the source edges" );
+    for( uint n = 0; n < answers.get_n(); ++n )
+    {
+        const int count = answers.vi_rd[3 * n + 2];
+        if( count < 1 || count > 2 )
+            MB_CHK_SET_ERR( MB_FAILURE, "Covering edge global ID " << answers.vi_rd[3 * n + 1] << " has " << count
+                                                                   << " cells in the source mesh, not 1 or 2" );
+        if( count == 1 ) boundary_edge_gids.insert( answers.vi_rd[3 * n + 1] );
+    }
+    MB_CHK_SET_ERR( sync.finish(), "Another rank failed to find its source boundary edges" );
+    return MB_SUCCESS;
+}
+
+ErrorCode check_shared_target_rows( ParallelComm* pcomm,
+                                    const EdgeDofTopology& target_topology,
+                                    const RawUniqueEdgeMap& map )
+{
+    if( !pcomm ) MB_CHK_SET_ERR( MB_FAILURE, "Cannot check shared rows with a null ParallelComm" );
+    ParallelErrorSync sync( pcomm );
+    const std::vector< EdgeDof >& edges = target_topology.edges();
+    if( map.weights.rows() != static_cast< Eigen::Index >( edges.size() ) )
+        MB_CHK_SET_ERR( MB_FAILURE, "Raw map rows and target edges do not match" );
+    std::map< int, int > local_cells;
+    const std::vector< CellEdgeIncidence >& incidences = target_topology.incidences();
+    for( size_t i = 0; i < incidences.size(); ++i ) ++local_cells[incidences[i].edge_global_id];
+
+    TupleList tuples;
+    tuples.initialize( 2, 0, 1, 0, static_cast< uint >( edges.size() + 1 ) );
+    tuples.enableWriteAccess();
+    for( size_t i = 0; i < edges.size(); ++i )
+    {
+        if( local_cells[edges[i].global_id] != 1 ) continue;
+        // FNV 1a hash over the row's source edge IDs and the bits of its weights and fraction.
+        unsigned long long hash = 1469598103934665603ULL;
+        const auto mix          = [&hash]( const void* data, size_t bytes ) {
+            for( size_t b = 0; b < bytes; ++b )
+                hash = ( hash ^ static_cast< const unsigned char* >( data )[b] ) * 1099511628211ULL;
+        };
+        mix( &map.target_edge_fractions[i], sizeof( double ) );
+        const Eigen::Index row = static_cast< Eigen::Index >( i );
+        for( Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator it( map.weights, row ); it; ++it )
+        {
+            const double weight = it.value();
+            mix( &map.source_edge_gids[static_cast< size_t >( it.col() )], sizeof( int ) );
+            mix( &weight, sizeof( double ) );
+        }
+        const uint n            = tuples.get_n();
+        tuples.vi_wr[2 * n]     = edges[i].global_id % static_cast< int >( pcomm->size() );
+        tuples.vi_wr[2 * n + 1] = edges[i].global_id;
+        tuples.vul_wr[n]        = static_cast< Ulong >( hash );
+        tuples.inc_n();
+    }
+    MB_CHK_SET_ERR( sync.agree( MB_SUCCESS ), "Another rank failed to list its shared rows" );
+    const ErrorCode rval = pcomm->proc_config().crystal_router()->gs_transfer( 1, tuples, 0 );
+    MB_CHK_SET_ERR( rval, "Failed to send the shared rows' hashes" );
+    std::map< int, Ulong > first;
+    for( uint n = 0; n < tuples.get_n(); ++n )
+        if( first.insert( std::make_pair( tuples.vi_rd[2 * n + 1], tuples.vul_rd[n] ) ).first->second !=
+            tuples.vul_rd[n] )
+            MB_CHK_SET_ERR( MB_FAILURE, "The ranks that share target edge global ID "
+                                            << tuples.vi_rd[2 * n + 1]
+                                            << " have different rows for it. Build the covering mesh with "
+                                               "nb_ghost_layers >= 1" );
+    MB_CHK_SET_ERR( sync.finish(), "Another rank found different rows for a shared target edge" );
+    return MB_SUCCESS;
+}
+
 ErrorCode validate_shared_edge_global_ids( Interface* mb, ParallelComm* pcomm, const EdgeDofTopology& topology )
 {
     if( !mb || !pcomm )

@@ -733,6 +733,109 @@ void test_conforming_harmonic_missing_neighbor_and_nonconvex_cell()
                                                                 MIMETIC_CONFORMING_HARMONIC_BASIS ) );
 }
 
+// In global ID order the raw map must not depend on the target edge's connectivity, on which
+// side's cell the decomposition names for a segment along a source edge, or on handle order.
+void test_id_ordered_raw_map_ignores_local_numbering()
+{
+    // Two source quads that share the edge at x = 0, and a target quad with its left edge on it.
+    const double source_xy[12] = { -0.41, -0.33, 0.0, -0.35, 0.0, 0.37, -0.39, 0.36, 0.42, -0.31, 0.38, 0.37 };
+    const double target_xy[8]  = { 0.0, -0.13, 0.21, -0.17, 0.19, 0.23, 0.0, 0.18 };
+    const MimeticEdgeBasis bases[3] = { MIMETIC_HARMONIC_BASIS, MIMETIC_WACHSPRESS_BASIS,
+                                        MIMETIC_CONFORMING_HARMONIC_BASIS };
+    for( int b = 0; b < 3; ++b )
+    {
+        Eigen::MatrixXd ordered[2], plain[2];
+        for( int variant = 0; variant < 2; ++variant )
+        {
+            Core core;
+            TwoQuadMesh source;
+            SphericalQuad target;
+            if( variant == 1 ) CHECK_ERR( make_spherical_quad( &core, target_xy, 81, 301, 401, target ) );
+            CHECK_ERR( make_two_quad_mesh_at( &core, source_xy, source ) );
+            if( variant == 0 ) CHECK_ERR( make_spherical_quad( &core, target_xy, 81, 301, 401, target ) );
+            int cell_gids[2];
+            CHECK_ERR( core.tag_get_data( core.globalId_tag(), source.cells, 2, cell_gids ) );
+            std::vector< EdgeIntersectionRecord > records = whole_edge_records( target, cell_gids[1] );
+            EdgeDofTopology source_topology, target_topology;
+            CHECK_ERR( source_topology.build( &core, source.set ) );
+            CHECK_ERR( target_topology.build( &core, target.set ) );
+            bind_record_edges( target_topology, records );
+            // Cut every edge in two at its middle.
+            for( size_t r = 0; r < records.size(); ++r )
+            {
+                EdgeIntersectionSegment first = records[r].segments[0], second = first;
+                double xyz[6];
+                const EntityHandle ends[2] = { first.start_vertex, first.end_vertex };
+                CHECK_ERR( core.get_coords( ends, 2, xyz ) );
+                CartVect middle = CartVect( xyz ) + CartVect( xyz + 3 );
+                middle.normalize();
+                EntityHandle cut;
+                CHECK_ERR( core.create_vertex( middle.array(), cut ) );
+                first.end_vertex = second.start_vertex = cut;
+                // Edge 3 runs along the source edge: name the other cell in the second variant.
+                if( r == 3 && variant == 1 )
+                    first.source_parent_gids[0] = second.source_parent_gids[0] = cell_gids[0];
+                records[r].segments[0] = first;
+                records[r].segments.push_back( second );
+                if( variant == 0 ) continue;
+                // Second variant: turn the edge and its segments around.
+                std::reverse( records[r].segments.begin(), records[r].segments.end() );
+                for( size_t s = 0; s < 2; ++s )
+                    std::swap( records[r].segments[s].start_vertex, records[r].segments[s].end_vertex );
+                const EntityHandle* conn = NULL;
+                int count                = 0;
+                CHECK_ERR( core.get_connectivity( records[r].target_edge, conn, count ) );
+                EntityHandle turned[2] = { conn[1], conn[0] };
+                CHECK_ERR( core.set_connectivity( records[r].target_edge, turned, 2 ) );
+            }
+            RawUniqueEdgeMap map;
+            CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map, 5.0e-13,
+                                                     bases[b], true, true ) );
+            ordered[variant] = map.weights;
+            CHECK_ERR( assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map, 5.0e-13,
+                                                     bases[b], true ) );
+            plain[variant] = map.weights;
+            // A part of a distributed source mesh has both cells of the shared edge here.
+            CHECK_EQUAL( b == 2 ? MB_FAILURE : MB_SUCCESS,
+                         assemble_raw_unique_edge_map( &core, source_topology, target_topology, records, map, 5.0e-13,
+                                                       bases[b], false, true ) );
+        }
+        CHECK( ( ordered[0].array() == ordered[1].array() ).all() );
+        // The harmonic traces of the two cells differ on the shared edge, so the choice of cell matters.
+        const double moved = std::max( ( ordered[0] - plain[0] ).cwiseAbs().maxCoeff(),
+                                       ( ordered[1] - plain[1] ).cwiseAbs().maxCoeff() );
+        CHECK( b == 0 ? moved > 1.0e-6 : moved < 1.0e-14 );
+    }
+}
+
+// The raw map may stand in for the projected one only if it meets the divergence constraint.
+void test_raw_edge_map_is_checked_not_corrected()
+{
+    Core core;
+    const double xy[8] = { -0.32, -0.21, 0.28, -0.24, 0.35, 0.27, -0.26, 0.31 };
+    SphericalQuad mesh;
+    CHECK_ERR( make_spherical_quad( &core, xy, 71, 101, 201, mesh ) );
+    EdgeDofTopology topology;
+    CHECK_ERR( topology.build( &core, mesh.set ) );
+    std::vector< EdgeIntersectionRecord > records = whole_edge_records( mesh, 71 );
+    bind_record_edges( topology, records );
+    RawUniqueEdgeMap raw;
+    CHECK_ERR( assemble_raw_unique_edge_map( &core, topology, topology, records, raw, 5.0e-13,
+                                             MIMETIC_WACHSPRESS_BASIS, true, true ) );
+    TargetIncidenceOperator incidence;
+    CHECK_ERR( assemble_target_incidence_operator( &core, topology, incidence ) );
+    // For the identity map the required divergence is the incidence operator itself.
+    MaterializedConformingMap map;
+    CHECK_ERR( materialize_raw_edge_map( raw, incidence, incidence.A, incidence.target_cell_gids, map ) );
+    CHECK( ( Eigen::MatrixXd( map.matrix ).array() == Eigen::MatrixXd( raw.weights ).array() ).all() );
+    CHECK( map.diagnostics.max_conservation_residual < 1.0e-14 );
+    CHECK_EQUAL( static_cast< size_t >( raw.weights.nonZeros() ), map.corrected_nonzeros );
+    raw.weights.coeffRef( 1, 1 ) += 1.0e-9;
+    CHECK_EQUAL( MB_FAILURE, materialize_raw_edge_map( raw, incidence, incidence.A, incidence.target_cell_gids, map ) );
+    raw.weights.coeffRef( 1, 1 ) = std::numeric_limits< double >::quiet_NaN();
+    CHECK_EQUAL( MB_FAILURE, materialize_raw_edge_map( raw, incidence, incidence.A, incidence.target_cell_gids, map ) );
+}
+
 void test_nonmatching_raw_map_matches_direct_segment_transfer()
 {
     Core core;
@@ -2929,6 +3032,8 @@ int main()
     failures += RUN_TEST( test_overlap_area_in_source_chart_matches_full_cell_and_partitions );
     failures += RUN_TEST( test_overlap_area_in_source_chart_rejects_degenerate_input );
     failures += RUN_TEST( test_raw_unique_edge_identity_map );
+    failures += RUN_TEST( test_id_ordered_raw_map_ignores_local_numbering );
+    failures += RUN_TEST( test_raw_edge_map_is_checked_not_corrected );
     failures += RUN_TEST( test_nonmatching_raw_map_matches_direct_segment_transfer );
     failures += RUN_TEST( test_raw_map_accepts_very_short_sub_arcs );
     failures += RUN_TEST( test_raw_map_partial_and_uncovered_rows );
