@@ -57,6 +57,8 @@ set(MOAB_LIB_SOURCES
         DebugOutput.hpp DebugOutput.cpp
         DenseTag.hpp    DenseTag.cpp
         DualTool.cpp
+        DiscreteGeometry/DGMSolver.cpp
+        DiscreteGeometry/HiReconstruction.cpp
         ElementSequence.hpp
         EntitySequence.hpp  EntitySequence.cpp
         ErrorHandler.cpp
@@ -183,6 +185,7 @@ set( MOAB_INSTALL_HEADERS
         moab/LloydSmoother.hpp
         moab/point_locater/tree/common_tree.hpp
         moab/point_locater/tree/element_tree.hpp
+        moab/point_locater/tree/initialize_tree.hpp
         moab/point_locater/tree/bvh_tree.hpp
         moab/point_locater/io.hpp
         moab/point_locater/element_maps/linear_hex_map.hpp
@@ -326,22 +329,40 @@ else()
     VERSION ${MOAB_VERSION}
     SOVERSION ${MOAB_VERSION_MAJOR}
     )
+  if(APPLE)
+    # Keep the Mach-O versions libtool gave libMOAB.5.dylib (-version-info
+    # 5:7:0 -> compatibility 6.0.0, current 6.7.0), so that binaries linked
+    # against the autotools build still load this one on macOS < 12.
+    set_target_properties(
+      MOAB
+      PROPERTIES
+      MACHO_COMPATIBILITY_VERSION 6.0.0
+      MACHO_CURRENT_VERSION 6.7.0
+      )
+  endif()
 endif()
 
 set(MOAB_ALL_LIBS ${MOAB_LIBRARIES} ${TEMPESTREMAP_LIBRARIES} ${NETCDF_LIBRARIES} ${PNETCDF_LIBRARIES} ${HDF5_LIBRARIES} ${ZOLTAN_LIBRARIES} ${PARMETIS_LIBRARIES} ${METIS_LIBRARIES} ${MPI_LIBRARIES} ${LAPACK_LIBRARIES} ${BLAS_LIBRARIES} )
 
-# When Fortran-driven executables link against libMOAB (a C++ static library),
-# the Fortran linker may not automatically include the C++ standard library.
-# This is common with NVHPC/PGI and Intel Fortran compilers, and with Cray
-# compiler wrappers where CMAKE_CXX_IMPLICIT_LINK_LIBRARIES is empty.
-# Add the C++ standard library explicitly so it propagates transitively.
-if (ENABLE_FORTRAN)
-  include(CheckCXXSourceCompiles)
-  set(CMAKE_REQUIRED_LIBRARIES "stdc++")
-  check_cxx_source_compiles("int main() { return 0; }" MOAB_HAVE_LIBSTDCXX)
-  unset(CMAKE_REQUIRED_LIBRARIES)
-  if (MOAB_HAVE_LIBSTDCXX)
+# When Fortran-driven executables link against a static libMOAB, the Fortran
+# linker may not add the C++ standard library. This is common with NVHPC/PGI and
+# Intel Fortran compilers, and with Cray compiler wrappers where
+# CMAKE_CXX_IMPLICIT_LINK_LIBRARIES is empty. Add the C++ runtime the compiler
+# actually uses (libstdc++ or libc++), so it propagates transitively. A shared
+# libMOAB already depends on it, so nothing is added there.
+if (ENABLE_FORTRAN AND NOT BUILD_SHARED_LIBS)
+  if ("c++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+    list(APPEND MOAB_ALL_LIBS c++)
+  elseif ("stdc++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
     list(APPEND MOAB_ALL_LIBS stdc++)
+  else ()
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES "stdc++")
+    check_cxx_source_compiles("int main() { return 0; }" MOAB_HAVE_LIBSTDCXX)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if (MOAB_HAVE_LIBSTDCXX)
+      list(APPEND MOAB_ALL_LIBS stdc++)
+    endif()
   endif()
 endif()
 
@@ -356,6 +377,19 @@ filter_link_libraries(MOAB_ALL_LIBS)
 
 include(../config/CleanLibraryList.cmake)
 clean_library_list(MOAB_ALL_LIBS)
+# Drop -l<name> when lib<name> is already listed by full path (e.g. -lm next to
+# libm.tbd), which makes every link print "ignoring duplicate libraries".
+foreach (_lib IN LISTS MOAB_ALL_LIBS)
+  if (_lib MATCHES "^-l([A-Za-z0-9_+.-]+)$")
+    set(_name "${CMAKE_MATCH_1}")
+    foreach (_other IN LISTS MOAB_ALL_LIBS)
+      if (_other MATCHES "/lib${_name}\\.(tbd|dylib|so|a)$")
+        list(REMOVE_ITEM MOAB_ALL_LIBS "${_lib}")
+        break()
+      endif ()
+    endforeach ()
+  endif ()
+endforeach ()
 target_link_libraries(MOAB ${MOAB_ALL_LIBS})
 
 # If using clang-tidy, set the target property so that

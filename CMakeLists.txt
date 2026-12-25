@@ -137,6 +137,7 @@ option( BUILD_DOCUMENTATION "Build Doxygen documentation"                       
 option( ENABLE_CPM          "Should build with C++/CMake Package Manager (CPM) support?"  OFF ) #
 option( ENABLE_BLASLAPACK   "Use BLAS/LAPACK when found (required with TempestRemap)?"   ON  ) #
 option( ENABLE_EIGEN       "Should require Eigen3 header-only library?"                  OFF ) #
+option( DOWNLOAD_EIGEN     "Download Eigen 5.0.1 (with CPM) if no Eigen location is given?" OFF ) #
 option( ENABLE_CGNS         "Should build with CGNS support?"                             OFF ) #
 option( ENABLE_MPI          "Should MOAB be compiled with MPI support?"                   OFF ) #
 option( ENABLE_HDF5         "Include HDF I/O interfaces in the build?"                    OFF ) #
@@ -151,7 +152,7 @@ option( ENABLE_PYMOAB       "Build python interface to MOAB?"                   
 option( ENABLE_TESTING      "Enable Testing"                                              ON  ) #
 option( MOAB_BUILD_MBTEMPEST_TESTS  "Build mbtempest regression test suite (requires TempestRemap)" OFF ) #
 option( MOAB_FORCE_32_BIT_HANDLES "Force MBEntityHandle to be 32 bits (uint32_t)"         OFF ) #
-option( MOAB_FORCE_64_BIT_HANDLES "Force MBEntityHandle to be 64 bits (uint64_t)"         ON  ) #
+option( MOAB_FORCE_64_BIT_HANDLES "Force MBEntityHandle to be 64 bits (uint64_t)"         OFF ) #
 #################################################################################################
 
 add_feature_info(SharedLibs BUILD_SHARED_LIBS "Should shared or static libraries be created?")
@@ -167,6 +168,10 @@ auto_enable_package(METIS)
 auto_enable_package(PARMETIS)
 auto_enable_package(ZOLTAN)
 auto_enable_package(EIGEN Eigen3_DIR Eigen3_ROOT EIGEN3_DIR EIGEN3_ROOT EIGEN3_INCLUDE_DIR)
+if (DOWNLOAD_EIGEN AND NOT ENABLE_EIGEN)
+  message(STATUS "Enabling EIGEN: DOWNLOAD_EIGEN=ON")
+  set(ENABLE_EIGEN ON CACHE BOOL "Should require Eigen3 header-only library?" FORCE)
+endif()
 auto_enable_package(TEMPESTREMAP)
 # MOAB's TempestRemap interface requires Eigen3
 if (ENABLE_TEMPESTREMAP AND NOT ENABLE_EIGEN)
@@ -267,11 +272,37 @@ if ( NOT MOAB_FORCE_64_BIT_HANDLES AND NOT MOAB_FORCE_32_BIT_HANDLES )
   set ( HAVE_PTRDIFF_T ${MOAB_HAVE_PTRDIFF_T} )
 endif ( NOT MOAB_FORCE_64_BIT_HANDLES AND NOT MOAB_FORCE_32_BIT_HANDLES )
 
-# Check of presence of finite or isfinite macros
-include (CheckFunctionExists)
-CHECK_FUNCTION_EXISTS(std::isfinite MOAB_HAVE_STDISFINITE)
-CHECK_FUNCTION_EXISTS(isfinite MOAB_HAVE_ISFINITE)
-CHECK_FUNCTION_EXISTS(finite MOAB_HAVE_FINITE)
+################################################################################
+# The remaining checks configure.ac makes, so that MOABConfig.h defines the
+# same macros in both builds: SparseTag, VarLenTag, DebugOutput and Util.cpp
+# select their implementation from them.
+################################################################################
+include(CheckFunctionExists)
+include(CheckSymbolExists)
+include(CheckCXXSourceCompiles)
+foreach(_moab_hdr string.h strings.h unistd.h sys/stat.h sys/ioctl.h termios.h dlfcn.h stdio.h)
+  string(TOUPPER "${_moab_hdr}" _moab_var)
+  string(REGEX REPLACE "[/.]" "_" _moab_var "${_moab_var}")
+  check_include_file(${_moab_hdr} MOAB_HAVE_${_moab_var})
+endforeach()
+set(MOAB_STDC_HEADERS 1)
+foreach(_moab_fn vsnprintf vsprintf times cbrt clock)
+  string(TOUPPER "${_moab_fn}" _moab_var)
+  check_function_exists(${_moab_fn} MOAB_HAVE_${_moab_var})
+endforeach()
+# isfinite is a macro (C) or a function template (C++), so test that it compiles
+check_cxx_source_compiles("#include <cmath>\nint main() { return std::isfinite(1.0) ? 0 : 1; }" MOAB_HAVE_STDISFINITE)
+check_cxx_source_compiles("#include <math.h>\nint main() { return isfinite(1.0) ? 0 : 1; }" MOAB_HAVE_ISFINITE)
+check_symbol_exists(finite "math.h" MOAB_HAVE_FINITE)
+# C++14 is required, so its containers and template specializations are there
+set(MOAB_HAVE_CXX14 1)
+set(MOAB_HAVE_UNORDERED_MAP unordered_map)
+set(MOAB_HAVE_UNORDERED_SET unordered_set)
+set(MOAB_UNORDERED_MAP_NS std)
+set(MOAB_TEMPLATE_SPECIALIZATION 1)
+set(MOAB_TEMPLATE_FUNC_SPECIALIZATION 1)
+include(CheckTypeSize)
+check_type_size("void*" MOAB_SIZEOF_VOID_P)
 
 ################################################################################
 # Find packages
@@ -280,6 +311,9 @@ CHECK_FUNCTION_EXISTS(finite MOAB_HAVE_FINITE)
 set(CMAKE_THREAD_PREFER_PTHREAD TRUE)
 set(THREADS_PREFER_PTHREAD_FLAG TRUE)
 find_package(Threads REQUIRED)
+if (CMAKE_USE_PTHREADS_INIT)
+  set(MOAB_HAVE_PTHREAD 1)
+endif ()
 
 include(config/CMakeLibraryFuncs.cmake)
 include(GenerateExportHeader)
@@ -384,67 +418,115 @@ if ( ENABLE_BLASLAPACK  )
 endif (ENABLE_BLASLAPACK)
 
 # Check for Eigen3 availability
+#
+# Names used here:
+#   ENABLE_EIGEN, DOWNLOAD_EIGEN    the options (as since 5.7.0)
+#   Eigen3_DIR, Eigen3_ROOT         where to look: CMake's own find_package(Eigen3) inputs
+#   EIGEN3_INCLUDE_DIR, EIGEN3_VERSION, EIGEN3_FOUND
+#                                   what was found; EIGEN3 is the prefix MOAB_HAVE_EIGEN3 and
+#                                   the source-level guards use
+# EIGEN_DIR, EIGEN_ROOT, EIGEN3_DIR and EIGEN3_ROOT (cache or environment) are older spellings
+# of Eigen3_ROOT and are only translated to it below.
 if ( ENABLE_EIGEN )
 
-  message("Checking if we need to download Eigen3")
-  ## Use CPM to auto-download Eigen3 directly
-  if ( DOWNLOAD_EIGEN AND ENABLE_CPM )
+  if (NOT Eigen3_ROOT AND NOT Eigen3_DIR)
+    foreach (_moab_alias EIGEN3_ROOT EIGEN3_DIR EIGEN_ROOT EIGEN_DIR)
+      if (${_moab_alias})
+        set(_moab_eigen_root "${${_moab_alias}}")
+      elseif (DEFINED ENV{${_moab_alias}} AND NOT "$ENV{${_moab_alias}}" STREQUAL "")
+        set(_moab_eigen_root "$ENV{${_moab_alias}}")
+      endif ()
+      if (_moab_eigen_root)
+        message(STATUS "Eigen: using ${_moab_alias}=${_moab_eigen_root} as Eigen3_ROOT (${_moab_alias} is deprecated)")
+        set(Eigen3_ROOT "${_moab_eigen_root}")
+        break()
+      endif ()
+    endforeach ()
+  endif ()
+
+  if ( DOWNLOAD_EIGEN AND NOT Eigen3_ROOT AND NOT Eigen3_DIR AND NOT EIGEN3_INCLUDE_DIR )
+    # Eigen is header-only: fetch the release and use its source tree as the include directory.
+    # 5.0.x is the last Eigen series that supports C++14 (https://libeigen.gitlab.io/releases/5.0/);
+    # the archive is the source asset of the 5.0.1 release on GitLab.
+    if (NOT COMMAND CPMAddPackage)
+      set(CPM_SOURCE_CACHE "${PROJECT_BINARY_DIR}/sandbox/archives" CACHE PATH "CPM download cache")
+      include(config/CPM.cmake)
+    endif ()
     CPMAddPackage(
-      NAME Eigen
-      VERSION 3.4.0
-      URL https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz
-      # Eigen's CMakelists are not intended for library use
-      DOWNLOAD_ONLY YES
+      NAME Eigen3
+      VERSION 5.0.1
+      URL https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz
+      URL_HASH SHA256=e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec
+      DOWNLOAD_ONLY YES   # Eigen's own CMakeLists.txt is not meant for add_subdirectory()
     )
-    
-    if(Eigen_ADDED)
-      add_library(Eigen INTERFACE IMPORTED)
-      target_include_directories(Eigen INTERFACE ${Eigen_SOURCE_DIR})   
-    endif()
-  endif ( DOWNLOAD_EIGEN AND ENABLE_CPM )
+    set(EIGEN3_INCLUDE_DIR "${Eigen3_SOURCE_DIR}" CACHE PATH "Eigen3 include directory" FORCE)
+  endif ()
 
-  # Prefer the Eigen3Config.cmake an Eigen install provides (Eigen3_DIR or
-  # CMAKE_PREFIX_PATH). Eigen's SameMajorVersion package rejects ranges
-  # spanning major versions.
-  find_package(Eigen3 3.4 NO_MODULE QUIET)
+  # Prefer the Eigen3Config.cmake an Eigen install provides. Ask for no version:
+  # Eigen's version file accepts only the same major version, so "3.4" would
+  # reject Eigen 5 (semantic versioning since 5.0). The minimum, 3.4, is checked
+  # below. A given Eigen3_ROOT is searched alone, so an Eigen3Config.cmake
+  # elsewhere (e.g. in the user package registry) cannot win over it; the header
+  # search below covers header-only trees there.
+  if (NOT EIGEN3_INCLUDE_DIR)
+    if (Eigen3_ROOT AND NOT Eigen3_DIR)
+      find_package(Eigen3 NO_MODULE QUIET HINTS ${Eigen3_ROOT}
+                   PATH_SUFFIXES share/eigen3/cmake lib/cmake/eigen3 cmake NO_DEFAULT_PATH)
+    else ()
+      find_package(Eigen3 NO_MODULE QUIET)
+    endif ()
+  endif ()
 
-  # Bridge find_package(Eigen3) variables to the EIGEN3_ naming convention
-  # used by SET_VARS_IF_FOUND (which sets MOAB_HAVE_EIGEN3) and all source
-  # code #ifdef guards
   if (Eigen3_FOUND)
-    set(EIGEN3_FOUND TRUE)
     get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
-  else()
-    # Header-only installs without CMake package files (e.g. a copied
-    # include/eigen3 tree, or a distro package): locate Eigen/Dense from the
-    # usual hints and check the version from Eigen/src/Core/util/Macros.h.
-    find_path(EIGEN3_INCLUDE_DIR NAMES Eigen/Dense signature_of_eigen3_matrix_library
-      HINTS ${EIGEN3_INCLUDE_DIR} ${EIGEN3_DIR} ${EIGEN3_ROOT} ${EIGEN_DIR} ${EIGEN_ROOT} ${Eigen3_DIR} ${Eigen3_ROOT}
-            ENV EIGEN3_DIR ENV EIGEN3_ROOT ENV EIGEN_DIR ENV EIGEN_ROOT
-      PATH_SUFFIXES include/eigen3 eigen3 include)
-    if (EIGEN3_INCLUDE_DIR AND EXISTS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
-      file(STRINGS "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h" _moab_eigen_ver
-           REGEX "#define[ \t]+EIGEN_(WORLD|MAJOR|MINOR)_VERSION[ \t]+[0-9]+")
-      string(REGEX REPLACE ".*EIGEN_WORLD_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ew "${_moab_eigen_ver}")
-      string(REGEX REPLACE ".*EIGEN_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_em "${_moab_eigen_ver}")
-      string(REGEX REPLACE ".*EIGEN_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_en "${_moab_eigen_ver}")
+    set(EIGEN3_VERSION "${Eigen3_VERSION}")
+  else ()
+    # Header-only trees without CMake package files (a copied include/eigen3, a
+    # distro package, the DOWNLOAD_EIGEN source tree): find Eigen/Dense and read
+    # the version from the headers.
+    if (Eigen3_ROOT OR Eigen3_DIR)
+      set(_moab_eigen_scope NO_DEFAULT_PATH)   # a given location is not second-guessed
+    endif ()
+    find_path(EIGEN3_INCLUDE_DIR NAMES Eigen/Dense
+      HINTS ${Eigen3_ROOT} ${Eigen3_DIR}
+      PATH_SUFFIXES include/eigen3 eigen3 include ${_moab_eigen_scope})
+    # Eigen 3.x keeps its version in Macros.h (3.<MAJOR>.<MINOR>); Eigen 5 and
+    # later in Eigen/Version (<MAJOR>.<MINOR>.<PATCH>, WORLD stays 3).
+    set(_moab_eigen_vfile "${EIGEN3_INCLUDE_DIR}/Eigen/Version")
+    if (NOT EXISTS "${_moab_eigen_vfile}")
+      set(_moab_eigen_vfile "${EIGEN3_INCLUDE_DIR}/Eigen/src/Core/util/Macros.h")
+    endif ()
+    if (NOT EIGEN3_INCLUDE_DIR OR NOT EXISTS "${_moab_eigen_vfile}")
+      message(FATAL_ERROR "ENABLE_EIGEN is on but Eigen was not found: set Eigen3_DIR to the directory holding "
+                          "Eigen3Config.cmake, Eigen3_ROOT to an Eigen install prefix or include directory, "
+                          "or DOWNLOAD_EIGEN=ON")
+    endif ()
+    file(STRINGS "${_moab_eigen_vfile}" _moab_eigen_ver
+         REGEX "#define[ \t]+EIGEN_(WORLD|MAJOR|MINOR|PATCH)_VERSION[ \t]+[0-9]+")
+    string(REGEX REPLACE ".*EIGEN_WORLD_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ew "${_moab_eigen_ver}")
+    string(REGEX REPLACE ".*EIGEN_MAJOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_em "${_moab_eigen_ver}")
+    string(REGEX REPLACE ".*EIGEN_MINOR_VERSION[ \t]+([0-9]+).*" "\\1" _moab_en "${_moab_eigen_ver}")
+    if (_moab_em GREATER_EQUAL 5)
+      string(REGEX REPLACE ".*EIGEN_PATCH_VERSION[ \t]+([0-9]+).*" "\\1" _moab_ep "${_moab_eigen_ver}")
+      set(EIGEN3_VERSION "${_moab_em}.${_moab_en}.${_moab_ep}")
+    else ()
       set(EIGEN3_VERSION "${_moab_ew}.${_moab_em}.${_moab_en}")
-      if (EIGEN3_VERSION VERSION_LESS 3.4 OR NOT _moab_ew EQUAL 3)
-        message(FATAL_ERROR "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or a later 3.x")
-      endif()
-      set(EIGEN3_FOUND TRUE)
-      if (NOT TARGET Eigen3::Eigen)
-        add_library(Eigen3::Eigen INTERFACE IMPORTED)
-        set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
-      endif()
-      message(STATUS "Found Eigen3 ${EIGEN3_VERSION} headers (no Eigen3Config.cmake): ${EIGEN3_INCLUDE_DIR}")
-    else()
-      message(FATAL_ERROR "ENABLE_EIGEN is on but Eigen3 was not found: set Eigen3_DIR to the directory holding "
-                          "Eigen3Config.cmake, or EIGEN3_DIR to an Eigen install prefix or include directory")
-    endif()
-  endif()
+    endif ()
+    if (NOT TARGET Eigen3::Eigen)
+      add_library(Eigen3::Eigen INTERFACE IMPORTED)
+      set_target_properties(Eigen3::Eigen PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${EIGEN3_INCLUDE_DIR}")
+    endif ()
+  endif ()
+  if (EIGEN3_VERSION VERSION_LESS 3.4)
+    message(FATAL_ERROR "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: MOAB needs Eigen 3.4 or newer")
+  endif ()
+  if (EIGEN3_VERSION VERSION_GREATER_EQUAL 5.1 AND CMAKE_CXX_STANDARD LESS 17)
+    message(WARNING "Eigen ${EIGEN3_VERSION} at ${EIGEN3_INCLUDE_DIR}: Eigen releases after 5.0 require C++17, "
+                    "but MOAB is compiled as C++${CMAKE_CXX_STANDARD}; use Eigen 3.4 or 5.0")
+  endif ()
+  set(EIGEN3_FOUND TRUE)
 
-  message(STATUS "Found Eigen3: ${EIGEN3_INCLUDE_DIR}")
+  message(STATUS "Found Eigen ${EIGEN3_VERSION}: ${EIGEN3_INCLUDE_DIR}")
   # Use the upper-case package name so the macro defines MOAB_HAVE_EIGEN3,
   # the symbol the config header and all source-level guards test for.
   SET_VARS_IF_FOUND(EIGEN3 RECOMMENDED "Eigen3" "Eigen3 headers as supplement to BLAS/LAPACK implementations" EIGEN3_INCLUDE_DIR EIGEN3_LIBRARIES )
@@ -553,8 +635,27 @@ if ( ENABLE_HDF5 )
   endif( MOAB_HAVE_MPI )
   set(HDF5_FIND_DEBUG true)
 
+  # Use the h5cc/h5pcc wrappers rather than hdf5-config.cmake: with the config
+  # file, HDF5_LIBRARIES holds imported targets (hdf5-shared, ...) that end up in
+  # MOAB's exported link interface but that MOABConfig.cmake cannot define for
+  # downstream projects. Set HDF5_NO_FIND_PACKAGE_CONFIG_FILE=OFF to override.
+  if (NOT DEFINED HDF5_NO_FIND_PACKAGE_CONFIG_FILE)
+    set(HDF5_NO_FIND_PACKAGE_CONFIG_FILE ON)
+  endif()
   # Call CMake-native FindHDF5 module and specify the components to check
   find_package( HDF5 REQUIRED COMPONENTS C HL )
+  # A wrapper's -I flags include whatever CPPFLAGS HDF5 itself was built with;
+  # keep only directories that hold HDF5 headers, since MOAB exports them.
+  set(_moab_hdf5_incs "")
+  foreach(_moab_dir IN LISTS HDF5_INCLUDE_DIRS)
+    if (EXISTS "${_moab_dir}/hdf5.h" OR EXISTS "${_moab_dir}/H5pubconf.h" OR EXISTS "${_moab_dir}/hdf5_hl.h")
+      list(APPEND _moab_hdf5_incs "${_moab_dir}")
+    endif()
+  endforeach()
+  if (_moab_hdf5_incs)
+    list(REMOVE_DUPLICATES _moab_hdf5_incs)
+    set(HDF5_INCLUDE_DIRS ${_moab_hdf5_incs})
+  endif()
 
   if ( HDF5_FOUND )
     if ( HDF5_IS_PARALLEL )
@@ -568,11 +669,20 @@ if ( ENABLE_HDF5 )
 
     set(HDF5_LIBRARIES ${HDF5_C_HL_LIBRARIES} ${HDF5_C_LIBRARIES})
 
-    # check for CURL as well
-    find_package( CURL )
-    if ( CURL_FOUND )
-      set( HDF5_LIBRARIES ${HDF5_LIBRARIES} ${CURL_LIBRARIES} )
-    endif ( CURL_FOUND )
+    # A shared HDF5 brings its own dependencies; only a static one (e.g. built
+    # with the ROS3 driver) needs CURL on MOAB's link line.
+    set(_moab_hdf5_static FALSE)
+    foreach(_moab_lib IN LISTS HDF5_C_LIBRARIES)
+      if (_moab_lib MATCHES "\\${CMAKE_STATIC_LIBRARY_SUFFIX}$")
+        set(_moab_hdf5_static TRUE)
+      endif()
+    endforeach()
+    if (_moab_hdf5_static)
+      find_package( CURL )
+      if ( CURL_FOUND )
+        set( HDF5_LIBRARIES ${HDF5_LIBRARIES} ${CURL_LIBRARIES} )
+      endif ( CURL_FOUND )
+    endif()
 
     include_directories( src/io/mhdf/include )
 
@@ -875,14 +985,7 @@ endif()
 # ctest banners (io / core / performance / general). Included before any directory that
 # registers tests, so the helpers are visible in all of them.
 include(config/TestBanners.cmake)
-add_subdirectory( src )
-if (NOT WIN32 OR MSYS OR MINGW) # Need further work to prepare for windows
-  add_subdirectory( tools )
-endif ()
 
-################################################################################
-# Testing Related Settings
-################################################################################
 #turn on ctest if we want testing
 if ( ENABLE_TESTING )
   # Auto-derive CTEST_SITE / CTEST_BUILD_NAME from the resolved feature
@@ -892,7 +995,16 @@ if ( ENABLE_TESTING )
   # include(CTest) implies enable_testing() and also generates
   # DartConfiguration.tcl in the build dir so `ctest -D Experimental` and
   # friends can submit to the CDash target defined in CTestConfig.cmake.
+  # It must come before any add_subdirectory() that calls add_test()
+  # (tools/mbcoupler does), or those tests are silently dropped.
   include(CTest)
+endif()
+
+add_subdirectory( src )
+if (NOT WIN32 OR MSYS OR MINGW) # Need further work to prepare for windows
+  add_subdirectory( tools )
+endif ()
+if ( ENABLE_TESTING )
   add_subdirectory( test )
 endif()
 
@@ -941,20 +1053,18 @@ if (ENABLE_FORTRAN)
     CMAKE_Fortran_COMPILER )
 endif (ENABLE_FORTRAN)
 
-set(CPPFLAGS "${CMAKE_CXX_FLAGS} ${MOAB_DEFINES}")
-IF (CMAKE_BUILD_TYPE MATCHES "Debug")
-  set(CXXFLAGS ${CMAKE_CXX_FLAGS_DEBUG})
-  set(CFLAGS ${CMAKE_C_FLAGS_DEBUG})
-  if (ENABLE_FORTRAN)
-    set(FFLAGS ${CMAKE_Fortran_FLAGS_DEBUG})
-  endif (ENABLE_FORTRAN)
-ELSE (CMAKE_BUILD_TYPE MATCHES "Debug")
-  set(CXXFLAGS ${CMAKE_CXX_FLAGS_RELEASE})
-  set(CFLAGS ${CMAKE_C_FLAGS_RELEASE})
-  if (ENABLE_FORTRAN)
-    set(FFLAGS ${CMAKE_Fortran_FLAGS_RELEASE})
-  endif (ENABLE_FORTRAN)
-ENDIF (CMAKE_BUILD_TYPE MATCHES "Debug")
+# Flags handed to consumers through moab.make, MOAB.pc and MOABConfig.cmake: the
+# optimization flags of this build type and the C++ standard MOAB's headers need
+# (as the autotools build exports), not MOAB's own warning flags. The include
+# flags of the TPLs (MOAB_CPPFLAGS) are added where those files are generated.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _moab_cfg)
+set(CXXFLAGS "${CMAKE_CXX_FLAGS_${_moab_cfg}} ${CMAKE_CXX${CMAKE_CXX_STANDARD}_STANDARD_COMPILE_OPTION}")
+set(CFLAGS "${CMAKE_C_FLAGS_${_moab_cfg}}")
+if (ENABLE_FORTRAN)
+  set(FFLAGS "${CMAKE_Fortran_FLAGS_${_moab_cfg}}")
+endif (ENABLE_FORTRAN)
+string(STRIP "${CXXFLAGS}" CXXFLAGS)
+string(STRIP "${CFLAGS}" CFLAGS)
 
 LIST(APPEND LOGGING_WATCHED_VARIABLES
     MOAB_DEFINES
@@ -1066,6 +1176,9 @@ set(MOAB_TPL_LINK_LIBRARIES "")
 foreach(_moab_lib IN LISTS MOAB_LIBRARIES)
   if(_moab_lib STREQUAL "" OR _moab_lib MATCHES "::" OR _moab_lib MATCHES "^\\$<")
     continue() # imported targets / generator expressions mean nothing to make
+  elseif(_moab_lib MATCHES "^(.*)/([^/]+)\\.framework/?$")
+    # A framework (e.g. Accelerate from FindLAPACK) is a directory: the linker needs -F/-framework
+    list(APPEND MOAB_TPL_LINK_LIBRARIES "-F${CMAKE_MATCH_1}" "-framework ${CMAKE_MATCH_2}")
   elseif(_moab_lib MATCHES "^[-/]" OR _moab_lib MATCHES "^[A-Za-z]:")
     list(APPEND MOAB_TPL_LINK_LIBRARIES "${_moab_lib}")
   else()
@@ -1080,6 +1193,7 @@ foreach(_moab_def IN LISTS MOAB_TPL_DEFINITIONS)
   string(APPEND MOAB_TPL_INCLUDE_FLAGS " -D${_moab_def}")
 endforeach()
 string(STRIP "${MOAB_TPL_INCLUDE_FLAGS}" MOAB_TPL_INCLUDE_FLAGS)
+set(CPPFLAGS "${MOAB_TPL_INCLUDE_FLAGS}")
 list(JOIN MOAB_TPL_LINK_LIBRARIES " " MOAB_TPL_LINK_FLAGS)
 # Feature flags in moab.make read yes/no, as in the autotools moab.make.
 foreach(_moab_feat MPI HDF5 NETCDF PNETCDF TEMPESTREMAP METIS PARMETIS ZOLTAN)
@@ -1154,7 +1268,8 @@ endif()
 ####################
 
 SET(MOAB_DOCS ${MOAB_DOCS}
-  LICENSE README.md RELEASE_NOTES.md TODO.md
+  AUTHORS LICENSE README.md RELEASE_NOTES.md TODO.md
+  CODE_OF_CONDUCT.md CONTRIBUTING.md FAQ.md
 )
 install(FILES ${MOAB_DOCS} DESTINATION ${MOABDocLocation})
 
@@ -1165,7 +1280,9 @@ install(FILES ${PROJECT_BINARY_DIR}/share/examples/makefile.config
 SET(MOAB_EXAMPLES
   examples/makefile
   examples/makefile.config.in
-  examples/CMakeLists.txt )
+  examples/makefile.config.cmake
+  examples/CMakeLists.txt
+  examples/cmake/CMakeLists.txt )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/beginner/README
   examples/beginner/makefile
@@ -1175,10 +1292,12 @@ SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/beginner/mbex4.cpp )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/basic/makefile
+  examples/basic/DeleteEdges.cpp
   examples/basic/ErrorHandlingSimulation.cpp
   examples/basic/GetEntities.cpp
   examples/basic/HelloMOAB.cpp
   examples/basic/HelloParMOAB.cpp
+  examples/basic/ReadPartFile.cpp
   examples/basic/ReadWriteTest.cpp
   examples/basic/SetsNTags.cpp
   examples/basic/StructuredMeshSimple.cpp
@@ -1188,37 +1307,75 @@ SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/basic/UniformRefinement.cpp )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/intermediate/makefile
+  examples/intermediate/ComputeTriDual.cpp
   examples/intermediate/DirectAccessNoHoles.cpp
   examples/intermediate/DirectAccessWithHoles.cpp
+  examples/intermediate/ExtractClose.cpp
+  examples/intermediate/FixPolys.cpp
   examples/intermediate/LoadPartial.cpp
   examples/intermediate/PointInElementSearch.cpp
+  examples/intermediate/QuadTriConv.cpp
   examples/intermediate/ReduceExchangeTags.cpp )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/advanced/makefile
+  examples/advanced/CoupleMGen.cpp
   examples/advanced/CrystalRouterExample.cpp
   examples/advanced/ExtrudePoly.cpp
   examples/advanced/GenLargeMesh.cpp
   examples/advanced/LloydRelaxation.cpp
   examples/advanced/VisTags.cpp
-  examples/advanced/CoupleMGen.cpp )
+  examples/advanced/smoothing/makefile
+  examples/advanced/smoothing/LaplacianSmoother.cpp
+  examples/advanced/smoothing/OptimizeMeshMesquite.cpp )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/fortran/makefile
   examples/fortran/DirectAccessNoHolesF90.F90
   examples/fortran/PushParMeshIntoMoabF90.F90
-  examples/fortran/MigrateMesh.F90 )
+  examples/fortran/MigrateMesh.F90
+  examples/fortran/spherecube.h5m )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
   examples/python/makefile
-  examples/python/laplaciansmoother.py )
+  examples/python/H5MToScrip.py
+  examples/python/ScripToH5M.py
+  examples/python/gr3rd.py
+  examples/python/interrogate_mesh.py
+  examples/python/laplaciansmoother.py
+  examples/python/scrip3d.py )
 SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
-  examples/apps/makefile )
-SET(MOAB_EXAMPLES ${MOAB_EXAMPLES}
+  examples/apps/makefile
   examples/apps/earth/makefile
-  examples/apps/earth/ContinentsOnGlobe.cpp
+  examples/apps/earth/AddFieldtoPG2.cpp
   examples/apps/earth/BoundaryContinents.cpp
-  examples/apps/earth/addPCdata.cpp )
+  examples/apps/earth/ContinentsOnGlobe.cpp
+  examples/apps/earth/addPCdata.cpp
+  examples/apps/earth/copyPartition.cpp )
 
-include(AutoconfHeader)
-moab_install_docs(${MOAB_EXAMPLES})
+# The example makefiles include ../makefile.config, so the examples go in the
+# same directory as makefile.config (as in the autotools install).
+foreach (file ${MOAB_EXAMPLES})
+  get_filename_component(_exdir ${file} DIRECTORY)
+  string(REGEX REPLACE "^examples" "" _exdir "${_exdir}")
+  install(FILES ${file} DESTINATION ${CMAKE_INSTALL_DATADIR}/examples${_exdir})
+endforeach()
+
+# lib/moab.config: the options this MOAB was configured with, one per line
+# (autotools writes the configure arguments there).
+set(_moab_config_lines "")
+get_cmake_property(_moab_cache_vars CACHE_VARIABLES)
+foreach (_v ${_moab_cache_vars})
+  get_property(_t CACHE ${_v} PROPERTY TYPE)
+  if (_t STREQUAL "INTERNAL" OR _t STREQUAL "STATIC" OR _t STREQUAL "UNINITIALIZED")
+    continue()
+  endif ()
+  if (_v MATCHES "^(ENABLE_|MOAB_FORCE_|BUILD_SHARED_LIBS$|CMAKE_BUILD_TYPE$|CMAKE_INSTALL_PREFIX$|CMAKE_(C|CXX|Fortran)_COMPILER$|[A-Za-z0-9]+_(DIR|ROOT)$)"
+      AND NOT "${${_v}}" STREQUAL "" AND NOT "${${_v}}" MATCHES "-NOTFOUND$")
+    string(APPEND _moab_config_lines "-D${_v}=${${_v}}\n")
+  endif ()
+endforeach ()
+file(WRITE "${PROJECT_BINARY_DIR}/moab.config" "${_moab_config_lines}")
+if (NOT SKBUILD)
+  install(FILES "${PROJECT_BINARY_DIR}/moab.config" DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif ()
 
 ###################
 # Doxygen Documentation
