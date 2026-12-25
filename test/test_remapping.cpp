@@ -46,6 +46,9 @@ static const double surface_area         = 4.0 * MOAB_PI * radius * radius;
 static const std::string outFilenames[5] = { "outTempestCS.g", "outTempestRLL.g", "outTempestICO.g", "outTempestICOD.g",
                                              "outTempestOV.g" };
 
+#ifdef MOAB_HAVE_HDF5
+void test_h5m_map_monotonicity();
+#endif
 void test_tempest_cs_create();
 void test_tempest_rll_create();
 void test_tempest_ico_create();
@@ -73,6 +76,10 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_tempest_mpas_create );
     REGISTER_TEST( test_tempest_overlap_combinations );
     REGISTER_TEST( test_tempest_to_moab_convert );
+#endif
+
+#ifdef MOAB_HAVE_HDF5
+    REGISTER_TEST( test_h5m_map_monotonicity );
 #endif
 
     // Full SCRIP map I/O round-trip via PnetCDF (no NetCDF required): generate meshes
@@ -256,6 +263,65 @@ void test_tempest_to_moab_convert()
 }
 
 #endif  // MOAB_HAVE_NETCDF
+
+#ifdef MOAB_HAVE_HDF5
+// The SMAT_DATA tag of an h5m map records the monotonicity the weights were generated with.
+void test_h5m_map_monotonicity()
+{
+    int wrank = 0;
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm_rank( MPI_COMM_WORLD, &wrank );
+#endif
+    for( int monotone = 0; monotone < 2; ++monotone )
+    {
+        moab::Core* mb = new moab::Core;
+#ifdef MOAB_HAVE_MPI
+        moab::ParallelComm* pcomm       = new moab::ParallelComm( mb, MPI_COMM_SELF );
+        moab::TempestRemapper* remapper = new moab::TempestRemapper( mb, pcomm );
+#else
+        moab::TempestRemapper* remapper = new moab::TempestRemapper( mb );
+#endif
+        remapper->meshValidate = true;
+        CHECK_ERR( remapper->initialize() );
+        Mesh* source = new Mesh();  // owned by the remapper
+        Mesh* target = new Mesh();
+        CHECK_EQUAL( 0, GenerateCSMesh( *source, 4, "", "NetCDF4" ) );
+        CHECK_EQUAL( 0, GenerateCSMesh( *target, 5, "", "NetCDF4" ) );
+        remapper->SetMesh( moab::Remapper::SourceMesh, source );
+        CHECK_ERR( remapper->ConvertTempestMesh( moab::Remapper::SourceMesh ) );
+        remapper->SetMesh( moab::Remapper::TargetMesh, target );
+        CHECK_ERR( remapper->ConvertTempestMesh( moab::Remapper::TargetMesh ) );
+        CHECK_ERR( remapper->ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0 ) );
+        CHECK_ERR( remapper->ComputeOverlapMesh( true, false ) );
+
+        moab::TempestOnlineMap* map = new moab::TempestOnlineMap( remapper );
+        GenerateOfflineMapAlgorithmOptions options;
+        options.nPin      = 1;
+        options.nPout     = 1;
+        options.fMonotone = ( monotone == 1 );
+        options.fNoCheck  = true;
+        CHECK_ERR( map->GenerateRemappingWeights( "fv", "fv", options ) );
+        const std::string file = "monotonicity_map_" + std::to_string( wrank ) + ".h5m";
+        CHECK_ERR( map->WriteParallelMap( file, std::map< std::string, std::string >() ) );
+        delete map;
+        delete remapper;
+#ifdef MOAB_HAVE_MPI
+        delete pcomm;
+#endif
+        delete mb;
+
+        moab::Core reader;
+        CHECK_ERR( reader.load_file( file.c_str() ) );
+        moab::Tag metadata;
+        int values[13];
+        const moab::EntityHandle root = 0;
+        CHECK_ERR( reader.tag_get_handle( "SMAT_DATA", 13, moab::MB_TYPE_INTEGER, metadata ) );
+        CHECK_ERR( reader.tag_get_data( metadata, &root, 1, values ) );
+        CHECK_EQUAL( monotone, values[12] );
+        remove( file.c_str() );
+    }
+}
+#endif  // MOAB_HAVE_HDF5
 
 #ifdef MOAB_HAVE_PNETCDF
 // End-to-end PnetCDF round-trip that verifies the whole toolchain without NetCDF:

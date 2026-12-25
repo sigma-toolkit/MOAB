@@ -195,7 +195,7 @@ int main( int argc, char* argv[] )
         //   12. conserved: Flag to specify whether the remap operator has conservation constraints:
         //   [0, 1]
         //   13. monotonicity: Flags to specify whether the remap operator has monotonicity
-        //   constraints: [0, 1, 2]
+        //   constraints: [0, 1, 2, 3]
         //
         ///////////////////////////////////////////////////////////////////////////
         Tag smatMetadataTag;

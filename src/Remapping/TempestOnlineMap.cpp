@@ -1034,6 +1034,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 _EXCEPTION1( "Invalid --method argument \"%s\"", it.c_str() );
             }
         }
+        m_iMonotonicity = nMonotoneType;
 
         m_nDofsPEl_Src =
             ( m_eInputType == DiscretizationType_FV || m_eInputType == DiscretizationType_PCLOUD ? 1
