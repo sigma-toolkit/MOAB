@@ -4,6 +4,8 @@
 #include "WriteHDF5.hpp"
 #include <H5Spublic.h>
 #include <map>
+#include <utility>
+#include <vector>
 
 namespace moab
 {
@@ -52,6 +54,17 @@ class WriteHDF5Parallel : public WriteHDF5
     //!                  referenced by other entities that are
     //!                  to be written.
     ErrorCode gather_interface_meshes( Range& non_local_ents );
+
+    //! Pick the nonowned entities that this process writes because
+    //! their owner does not export them.  Sets adoptedEnts and
+    //! adoptedCopies.
+    //!\param nonowned Exported entities that this process does not own.
+    ErrorCode adopt_unwritten_entities( const Range& nonowned );
+
+    //! Send the file ids of adopted entities to the other processes
+    //! that export them.
+    //!\param received File ids sent to this process, by local handle.
+    ErrorCode send_adopted_file_ids( std::map< EntityHandle, EntityHandle >& received );
 
     //! For entities that will be written by another
     //! processor but are referenced by entities on this
@@ -184,6 +197,12 @@ class WriteHDF5Parallel : public WriteHDF5
 
     //! Operation to use to append hyperslab selections
     H5S_seloper_t hslabOp;
+
+    //! Nonowned entities written by this process because their owner does not export them
+    Range adoptedEnts;
+    //! For each adopted entity and each other process that exports it: the entity, and that
+    //! process with its handle for it
+    std::vector< std::pair< EntityHandle, std::pair< int, EntityHandle > > > adoptedCopies;
 };
 
 }  // namespace moab

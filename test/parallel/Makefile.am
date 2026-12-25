@@ -53,7 +53,7 @@ TESTS = pcomm_unit \
         $(MBCSLAM_TESTS) $(IMOAB_TESTS)
 
 if HAVE_HDF5_PARALLEL
-  HDF5_TESTS += parallel_hdf5_test mhdf_parallel parallel_write_test \
+  HDF5_TESTS += parallel_hdf5_test mhdf_parallel parallel_write_test parallel_write_subset_test \
          parallel_adj parmerge_test augment_with_ghosts uref_hirec_test_parallel migrate_test \
          ghost_thin_layers commgraph_test
 
@@ -217,6 +217,7 @@ mhdf_parallel_SOURCES = mhdf_parallel.c
 mhdf_parallel_LDADD = $(LDADD) $(HDF5_LIBS)
 parallel_unit_tests_SOURCES = parallel_unit_tests.cpp
 parallel_write_test_SOURCES = parallel_write_test.cpp
+parallel_write_subset_test_SOURCES = parallel_write_subset_test.cpp
 uber_parallel_test_SOURCES = uber_parallel_test.cpp
 pcomm_serial_SOURCES = pcomm_serial.cpp
 mbparallelcomm_test_SOURCES = mbparallelcomm_test.cpp
