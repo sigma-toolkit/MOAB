@@ -1402,7 +1402,7 @@ moab::ErrorCode moab::TempestOnlineMap::WriteHDF5MapFile( const std::string& str
     //   12. conserved: Flag to specify whether the remap operator has conservation constraints: [0,
     //   1]
     //   13. monotonicity: Flags to specify whether the remap operator has monotonicity constraints:
-    //   [0, 1, 2]
+    //   [0, 1, 2, 3]
     //
     ///////////////////////////////////////////////////////////////////////////
     int map_disc_details[6];

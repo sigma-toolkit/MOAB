@@ -973,7 +973,9 @@ class TempestOnlineMap : public OfflineMap
     /// fNoBubble the weights were generated with; the writer regenerates GLL metadata and must
     /// use the same value or area_a/area_b describe a different quadrature than the weights.
     bool m_bNoBubble = false;
-    int m_iMonotonicity;
+    /// Monotonicity constraint the weights were generated with: 0 = none, 1 = low order,
+    /// 2 = piecewise constant, 3 = piecewise linear (0 if they were not generated here).
+    int m_iMonotonicity = 0;
 
     Mesh* m_meshInput;
     Mesh* m_meshInputCov;
