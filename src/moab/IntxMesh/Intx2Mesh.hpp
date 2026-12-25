@@ -307,6 +307,8 @@ class Intx2Mesh
     double coverage_box_error;
     // Longest side of the source cells in the 3D coverage boxes, set if the gnomonic boxes take some of these
     // cells away. The tolerances of the intersection come from it, and have to be the same for both.
+    // Set in Intx2MeshOnSphere.cpp and read in Intx2Mesh.cpp; not visible to header-only analysis.
+    // cppcheck-suppress unusedStructMember
     double longest_covering_side;
     // Coverage margin actually in force. Falls back to box_error when the coverage boxes were
     // never built (serial paths, in-plane intersection), so behaviour there is unchanged.
