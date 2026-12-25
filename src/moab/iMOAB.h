@@ -1128,10 +1128,14 @@ ErrCode iMOAB_SetMapGhostLayers( iMOAB_AppID pid, int* n_src_ghost_layers, int* 
 /**
  * @brief Choose how covering-set membership is decided for the next coverage computation.
  *
- * The gnomonic method keeps one 2D bounding box per cube panel: tighter around a curved
- * patch, so fewer source cells are migrated. The 3D method keeps a single axis-aligned box
- * per rank: simpler, but a poor fit on a sphere, so it over-selects and migrates more. This
- * mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
+ * The 3D method keeps a single axis-aligned box per rank, with a margin of the largest source
+ * cell. It is a poor fit on a sphere, so it over-selects. The gnomonic method also keeps one 2D
+ * bounding box per cube panel, and leaves out the cells of the 3D method that cannot overlap the
+ * target cells of the rank. So fewer source cells are migrated, and the map is the same in every
+ * bit. The order of the cells in the overlap mesh can differ. A finite volume source of order 2 or
+ * more, and the limiters with bounds from adjacent cells, read the neighbors of the overlapping
+ * cells. Without ghost layers they need the 3D method, and return an error with the gnomonic one.
+ * This mirrors mbtempest's --gnomonic option, which defaults to the 3D method whereas iMOAB
  * defaults to gnomonic.
  *
  * Requesting one or more source ghost layers forces the 3D method regardless of this setting.

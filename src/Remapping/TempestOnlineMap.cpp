@@ -985,6 +985,13 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             }
         }
 
+        // The reconstruction in a source cell reads the cells around it, where the inverse distance, Delaunay
+        // and bilinear kernels check their stencils by themselves.
+        const bool reconstructs = m_eInputType == DiscretizationType_FV && mapOptions.nPin > 1 &&
+                                  !( mapOptions.fMonotone && m_eOutputType == DiscretizationType_FV ) &&
+                                  ( strMapAlgorithm.empty() || strMapAlgorithm == "volumetric" );
+        if( reconstructs ) MB_CHK_ERR( this->CheckCoverageHasNeighbors( "a finite volume source of order 2 or more" ) );
+
         m_nDofsPEl_Src =
             ( m_eInputType == DiscretizationType_FV || m_eInputType == DiscretizationType_PCLOUD ? 1
                                                                                                  : mapOptions.nPin );
@@ -2392,12 +2399,25 @@ moab::ErrorCode moab::TempestOnlineMap::CheckEmptyApplyContext( size_t nCovSrcEn
     return moab::MB_SUCCESS;
 }
 
+moab::ErrorCode moab::TempestOnlineMap::CheckCoverageHasNeighbors( const char* what ) const
+{
+    if( !m_remapper->CoverageHasNeighbors() )
+        MB_SET_ERR( MB_FAILURE, "The gnomonic coverage mesh has no neighbors of the overlapping source cells, and "
+                                    << what
+                                    << " needs them. Ask for source ghost layers (iMOAB_SetMapGhostLayers, or --ghost "
+                                       "in mbtempest), or for the 3D coverage boxes (iMOAB_SetCoverageMethod)." );
+    return moab::MB_SUCCESS;
+}
+
 moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       moab::Tag tgtSolutionTag,
                                                       bool transpose,
                                                       CAASType caasType,
                                                       double default_projection )
 {
+    if( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT )
+        MB_CHK_ERR( CheckCoverageHasNeighbors( "a limiter with bounds from the adjacent cells" ) );
+
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 

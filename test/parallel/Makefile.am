@@ -45,6 +45,7 @@ TESTS = pcomm_unit \
         pcomm_serial \
         par_spatial_locator_test \
         parallel_unit_tests \
+        gnomonic_covering_test \
         uber_parallel_test \
         hireconst_test_parallel \
         $(NETCDF_TESTS) \
@@ -213,6 +214,7 @@ parallel_hdf5_test_SOURCES = parallel_hdf5_test.cpp
 mhdf_parallel_SOURCES = mhdf_parallel.c
 mhdf_parallel_LDADD = $(LDADD) $(HDF5_LIBS)
 parallel_unit_tests_SOURCES = parallel_unit_tests.cpp
+gnomonic_covering_test_SOURCES = gnomonic_covering_test.cpp
 parallel_write_test_SOURCES = parallel_write_test.cpp
 uber_parallel_test_SOURCES = uber_parallel_test.cpp
 pcomm_serial_SOURCES = pcomm_serial.cpp

@@ -120,9 +120,9 @@ struct TempestMapAppData
     iMOAB_AppID pid_dest;
     int num_src_ghost_layers;  // number of ghost layers
     int num_tgt_ghost_layers;  // number of ghost layers
-    // Covering-set membership test: gnomonic 2D boxes (one per cube panel -- tighter, so it
-    // migrates fewer source cells) or a single 3D bounding box per rank (simpler, but a poor
-    // fit around a curved patch, so it over-selects). Mirrors mbtempest's --gnomonic, which
+    // Covering-set membership test: a single 3D bounding box per rank (a poor fit around a curved
+    // patch, so it over-selects), or also gnomonic 2D boxes, one per cube panel, which leave out
+    // cells that cannot overlap. The maps are the same. Mirrors mbtempest's --gnomonic, which
     // defaults the other way. Ghost layers force the 3D path regardless.
     bool use_gnomonic_coverage;
 };

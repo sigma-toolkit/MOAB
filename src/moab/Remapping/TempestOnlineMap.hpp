@@ -568,6 +568,11 @@ class TempestOnlineMap : public OfflineMap
     inline int GetIndexOfColGlobalDoF( int globalColDoF ) const;
 
     ///	<summary>
+    ///		Return an error if the coverage mesh lacks the neighbors that \p what needs.
+    ///	</summary>
+    moab::ErrorCode CheckCoverageHasNeighbors( const char* what ) const;
+
+    ///	<summary>
     ///		Apply the weight matrix onto the source vector (tag) provided as input, and return the
     /// column vector (solution projection) in a tag, after the map application
     ///     Compute:        \p tgtVals = A(S->T) * \note Source values, or

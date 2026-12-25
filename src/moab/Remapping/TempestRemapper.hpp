@@ -397,6 +397,16 @@ class TempestRemapper : public Remapper
     moab::ErrorCode MeshHasBoundary( Remapper::IntersectionContext ctx, bool& hasBoundary );
 
     /**
+     * @brief False if the coverage set was made with the gnomonic boxes, and so has no cells but those that
+     *        can overlap the target cells. Kernels that read the neighbors of these need ghost layers, or
+     *        the 3D boxes, whose margin brings one layer.
+     */
+    bool CoverageHasNeighbors() const
+    {
+        return !m_overlap_only_coverage;
+    }
+
+    /**
      * @brief Counts every change to the coverage set's contents. A communication graph built
      *        from the coverage (iMOAB_CoverageGraph / iMOAB_ComputeCommGraph) records the value
      *        it saw, so a receive through a graph older than the coverage can be refused
@@ -712,6 +722,7 @@ class TempestRemapper : public Remapper
     // cppcheck-suppress unusedStructMember
     OrderedEntities m_source_ordered, m_target_ordered, m_covering_source_ordered, m_overlap_ordered;
     int m_coverage_generation = 0;  // see GetCoverageGeneration()
+    bool m_overlap_only_coverage = false;  // see CoverageHasNeighbors()
     int m_source_boundary_state = -1;  // see MeshHasBoundary(): -1 unknown, 0 closed, 1 boundary
     int m_target_boundary_state = -1;
 
