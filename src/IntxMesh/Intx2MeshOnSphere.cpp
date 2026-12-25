@@ -73,27 +73,32 @@ double Intx2MeshOnSphere::setup_tgt_cell( EntityHandle tgt, int& nsTgt )
     return cellArea;
 }
 
+// A cell in the gnomonic plane: the coordinates and the number of its corners
+struct PlanarCell
+{
+    const double* coords;
+    int size;
+};
+
 // Adds the corners of X that lie on a side of Y but are outside of Y by round-off, at most by the
 // distance `limit`. The other tests can lose such a corner, and a part of the overlap with it. A
 // corner that is within `merge` of one of the points found so far is not needed, so that overlap that
 // is complete already does not change.
-static void add_corners_on_sides( const double* X,
-                                  int nX,
-                                  const double* Y,
-                                  int nY,
+static void add_corners_on_sides( const PlanarCell& X,
+                                  const PlanarCell& Y,
                                   double limit,
                                   double merge,
                                   double* P,
                                   int& nP,
                                   int* mark )
 {
-    for( int i = 0; i < nX; i++ )
+    for( int i = 0; i < X.size; i++ )
     {
-        const double* A = X + 2 * i;
+        const double* A = X.coords + 2 * i;
         bool keep       = true;
-        for( int j = 0; j < nY && keep; j++ )
+        for( int j = 0; j < Y.size && keep; j++ )
         {
-            const double *B = Y + 2 * j, *C = Y + 2 * ( ( j + 1 ) % nY );
+            const double *B = Y.coords + 2 * j, *C = Y.coords + 2 * ( ( j + 1 ) % Y.size );
             const double area2 = ( B[0] - A[0] ) * ( C[1] - A[1] ) - ( C[0] - A[0] ) * ( B[1] - A[1] );
             keep               = area2 >= -limit * std::hypot( C[0] - B[0], C[1] - B[1] );
         }
@@ -104,7 +109,7 @@ static void add_corners_on_sides( const double* X,
         P[2 * nP + 1] = A[1];
         nP++;
         // the sides that meet at this corner are intersected
-        mark[i] = mark[( i + nX - 1 ) % nX] = 1;
+        mark[i] = mark[( i + X.size - 1 ) % X.size] = 1;
     }
 }
 
@@ -256,8 +261,9 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
         const double roundoff = 16. * std::numeric_limits< double >::epsilon() * Rdest;
         if( reach < 10. * Rdest )
         {
-            add_corners_on_sides( srcCoords2D, nsBlue, tgtCoords2D, nsTgt, roundoff, epsilon_1, P, nP, markb );
-            add_corners_on_sides( tgtCoords2D, nsTgt, srcCoords2D, nsBlue, roundoff, epsilon_1, P, nP, markr );
+            const PlanarCell source = { srcCoords2D, nsBlue }, target = { tgtCoords2D, nsTgt };
+            add_corners_on_sides( source, target, roundoff, epsilon_1, P, nP, markb );
+            add_corners_on_sides( target, source, roundoff, epsilon_1, P, nP, markr );
         }
     }
 
