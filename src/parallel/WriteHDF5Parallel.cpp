@@ -477,12 +477,29 @@ ErrorCode WriteHDF5Parallel::parallel_create_file( const char* filename,
     MPI_Barrier( myPcomm->proc_config().proc_comm() );
     dbgOut.tprint( 1, "(re)opening file in parallel mode\n" );
     unsigned long junk;
-    hid_t hdf_opt = H5Pcreate( H5P_FILE_ACCESS );
-    H5Pset_fapl_mpio( hdf_opt, myPcomm->proc_config().proc_comm(), info );
-    filePtr = mhdf_openFileWithOpt( filename, 1, &junk, id_type, hdf_opt, &status );
-    H5Pclose( hdf_opt );
-    if( !filePtr )
+    hid_t hdf_opt         = H5Pcreate( H5P_FILE_ACCESS );
+    const herr_t faplErr  = ( hdf_opt < 0 ) ? -1 : H5Pset_fapl_mpio( hdf_opt, myPcomm->proc_config().proc_comm(), info );
+    if( faplErr >= 0 ) filePtr = mhdf_openFileWithOpt( filename, 1, &junk, id_type, hdf_opt, &status );
+    else
+        filePtr = 0;
+    if( hdf_opt >= 0 ) H5Pclose( hdf_opt );
+
+    // Every rank must agree on the outcome: a rank that went on alone would wait forever in the
+    // next collective call for the ones that failed (seen when two HDF5 libraries, serial and
+    // parallel, are loaded in one process and H5Pset_fapl_mpio rejects the property list).
+    int openedHere = ( filePtr != 0 ) ? 1 : 0, openedEverywhere = 0;
+    MPI_Allreduce( &openedHere, &openedEverywhere, 1, MPI_INT, MPI_MIN, myPcomm->proc_config().proc_comm() );
+    if( !openedEverywhere )
     {
+        if( filePtr )
+        {
+            mhdf_closeFile( filePtr, &status );
+            filePtr = 0;
+            MB_SET_ERR( MB_FAILURE, "Failed to open file \"" << filename << "\" in parallel on another rank" );
+        }
+        if( faplErr < 0 )
+            MB_SET_ERR( MB_FAILURE, "H5Pset_fapl_mpio failed for \"" << filename
+                                                                     << "\" (is MOAB linked to a parallel HDF5 only?)" );
         MB_SET_ERR( MB_FAILURE, mhdf_message( &status ) );
     }
 
