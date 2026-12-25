@@ -225,8 +225,10 @@ void test_write_loaded_map()
     const int nnz = weights[0].nonZeros();
     CHECK( nnz > 0 );
     CHECK_EQUAL( nnz, (int)weights[1].nonZeros() );
-    CHECK( std::equal( weights[0].valuePtr(), weights[0].valuePtr() + nnz, weights[1].valuePtr() ) );
-    CHECK( std::equal( weights[0].innerIndexPtr(), weights[0].innerIndexPtr() + nnz, weights[1].innerIndexPtr() ) );
+    const std::vector< double > expectedValues( weights[0].valuePtr(), weights[0].valuePtr() + nnz );
+    const std::vector< int > expectedColumns( weights[0].innerIndexPtr(), weights[0].innerIndexPtr() + nnz );
+    CHECK( expectedValues == std::vector< double >( weights[1].valuePtr(), weights[1].valuePtr() + nnz ) );
+    CHECK( expectedColumns == std::vector< int >( weights[1].innerIndexPtr(), weights[1].innerIndexPtr() + nnz ) );
     CHECK_EQUAL( 96, (int)areaA[0].size() );
     CHECK_EQUAL( 162, (int)areaB[0].size() );
     CHECK( areaA[0] == areaA[1] );
@@ -252,7 +254,8 @@ void test_write_loaded_map()
     int length                   = 0;
     CHECK_ERR( reader.tag_get_by_ptr( values, &set, 1, &data, &length ) );
     CHECK_EQUAL( nnz, length );
-    CHECK( std::equal( weights[0].valuePtr(), weights[0].valuePtr() + nnz, static_cast< const double* >( data ) ) );
+    const double* fileValues = static_cast< const double* >( data );
+    CHECK( expectedValues == std::vector< double >( fileValues, fileValues + nnz ) );
     CHECK_ERR( reader.tag_get_by_ptr( gids, &set, 1, &data, &length ) );
     CHECK_EQUAL( 96, length );
     for( int i = 0; i < length; ++i )
