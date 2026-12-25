@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <vector>
 
 using namespace moab;
@@ -454,6 +455,72 @@ int main( int argc, char** argv )
         PCHECK( map_difference( maps[0], maps[1] ) == 0.0 ? MB_SUCCESS : MB_FAILURE );
         PCHECK( map_difference( maps[0], plain ) < 1.0e-14 ? MB_SUCCESS : MB_FAILURE );
         PCHECK( route_and_deduplicate_edge_map( mb, pcomm, target_topology, maps[1], 0.0 ) );
+    }
+
+    // A regional source: rank 0 owns the columns left of the shared target edge and rank 1 owns
+    // none, so that edge lies on the source boundary and rank 1 has no overlap at all. Each rank
+    // holds a part of the grid as its covering mesh. Only the true boundary may be reported, and
+    // rank 1 must still get rank 0's row, in every bit.
+    {
+        std::vector< std::pair< int, int > > owned, covering;
+        for( int j = 0; j < 3; ++j )
+            for( int i = 0; i < 2; ++i )
+            {
+                if( j == rank || ( rank == 0 && j == 2 ) ) owned.push_back( std::make_pair( i, j ) );
+                if( i == 1 || rank == 0 ) covering.push_back( std::make_pair( i, j ) );
+            }
+        EntityHandle owned_set, covering_set;
+        EdgeDofTopology covering_topology;
+        PCHECK( build_grid_source( mb, grid_x_shared, owned, owned_set ) );
+        PCHECK( build_grid_source( mb, grid_x_shared, covering, covering_set ) );
+        PCHECK( covering_topology.build( mb, covering_set ) );
+        std::set< int > boundary, expected;
+        PCHECK( find_source_boundary_edges( mb, pcomm, owned_set, covering_topology, boundary ) );
+        for( int i = rank == 0 ? 0 : 1; i < 2; ++i )
+        {
+            expected.insert( 3000 + i );   // below
+            expected.insert( 3015 + i );   // above
+        }
+        for( int j = 0; j < 3; ++j )
+        {
+            expected.insert( 3102 + 6 * j );                  // right, under the shared target edge
+            if( rank == 0 ) expected.insert( 3100 + 6 * j );  // left
+        }
+        // On rank 1 the edges between columns 0 and 1 have one cell too, but are no boundary.
+        PCHECK( boundary == expected ? MB_SUCCESS : MB_FAILURE );
+
+        std::vector< EdgeIntersectionRecord > grid;
+        PCHECK( grid_records( mb, rank, 2005, target_cell, target_topology, grid ) );
+        if( rank == 1 )
+            for( size_t k = 0; k < grid.size(); ++k )
+            {
+                grid[k].segments.clear();
+                grid[k].recovered_fraction  = 0.0;
+                grid[k].bounds_covered_cell = false;
+            }
+        RawUniqueEdgeMap map, tampered;
+        PCHECK( assemble_raw_unique_edge_map( mb, covering_topology, target_topology, grid, map, 5.0e-13,
+                                              MIMETIC_WACHSPRESS_BASIS, false, true, &boundary ) );
+        PCHECK( check_shared_target_rows( pcomm, target_topology, map ) );
+        size_t shared_row = 0;
+        while( map.target_edge_gids[shared_row] != 700 ) ++shared_row;
+        PCHECK( map.target_edge_fractions[shared_row] == 1.0 ? MB_SUCCESS : MB_FAILURE );
+        const bool only_shared = map.weights.nonZeros() == map.weights.row( shared_row ).nonZeros();
+        PCHECK( rank == 0 || only_shared ? MB_SUCCESS : MB_FAILURE );
+
+        // One changed bit on one rank must be an error on both.
+        tampered = map;
+        if( rank == 1 )
+        {
+            Eigen::SparseMatrix< double, Eigen::RowMajor >::InnerIterator entry( tampered.weights, shared_row );
+            entry.valueRef() = std::nextafter( entry.value(), 2.0 );
+        }
+        const ErrorCode result = check_shared_target_rows( pcomm, target_topology, tampered );
+        PCHECK( result != MB_SUCCESS ? MB_SUCCESS : MB_FAILURE );
+        // An edge without a cell in the source mesh is an error on both ranks as well.
+        const ErrorCode unknown = find_source_boundary_edges( mb, pcomm, rank == 0 ? owned_set : target_set,
+                                                              covering_topology, boundary );
+        PCHECK( unknown != MB_SUCCESS ? MB_SUCCESS : MB_FAILURE );
     }
 
     if( rank == 0 ) std::printf( "mimetic_edge_map_parallel: PASSED (boundary edge 700 owned by rank %d)\n", owner );

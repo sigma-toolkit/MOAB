@@ -62,6 +62,7 @@ void test_mimetic_partial_coverage();
 void test_mimetic_coastline();
 void test_mimetic_wachspress_basis_study();
 void test_mimetic_bit_for_bit_option();
+void test_mimetic_bit_for_bit_divided_source();
 
 int main( int argc, char** argv )
 {
@@ -84,6 +85,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_mimetic_coastline );
     REGISTER_TEST( test_mimetic_wachspress_basis_study );
     REGISTER_TEST( test_mimetic_bit_for_bit_option );
+    REGISTER_TEST( test_mimetic_bit_for_bit_divided_source );
     int result = RUN_TESTS( argc, argv );
 
 #ifdef MOAB_HAVE_MPI
@@ -1083,5 +1085,62 @@ void test_mimetic_bit_for_bit_option()
                                                                      MIMETIC_HARMONIC_BASIS, true ) );
             CHECK_EQUAL( MB_FAILURE, map.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", 0.0, true,
                                                                      bases[b], true ) );
+        }
+}
+
+// A source mesh that a strip of land divides, and target cells that reach over it. Each piece in a
+// target cell counts, so the map must cover every source edge, which the advancing front does not.
+// The hexagon source is also finer than its target, so target edges cross whole cells, where the
+// Wachspress basis needs more than one quadrature interval.
+void test_mimetic_bit_for_bit_divided_source()
+{
+    const MimeticEdgeBasis bases[2]   = { MIMETIC_WACHSPRESS_BASIS, MIMETIC_CONFORMING_HARMONIC_BASIS };
+    const MeshGenerator generators[2] = { generate_cs_mesh, generate_icosahedral_dual_mesh };
+    for( int g = 0; g < 2; ++g )
+        for( int b = 0; b < 2; ++b )
+        {
+            const MeshGenerator divided = [&]( Mesh& mesh, int resolution ) {
+                const int ierr = generators[g]( mesh, resolution );
+                if( ierr ) return ierr;
+                FaceVector kept;
+                for( size_t f = 0; f < mesh.faces.size(); ++f )
+                {
+                    double height = 0.0;
+                    for( size_t k = 0; k < mesh.faces[f].edges.size(); ++k )
+                        height += mesh.nodes[mesh.faces[f][static_cast< int >( k )]].z / mesh.faces[f].edges.size();
+                    if( std::fabs( height - 0.05 ) > 0.1 ) kept.push_back( mesh.faces[f] );
+                }
+                mesh.faces.swap( kept );
+                mesh.edgemap.clear();
+                mesh.revnodearray.clear();
+                mesh.CalculateFaceAreas( false );
+                return 0;
+            };
+            Core core;
+#ifdef MOAB_HAVE_MPI
+            ParallelComm pcomm( &core, MPI_COMM_SELF );
+            TempestRemapper remapper( &core, &pcomm );
+#else
+            TempestRemapper remapper( &core );
+#endif
+            remapper.meshValidate = true;
+            CHECK_ERR( remapper.initialize() );
+            Range srcCells, srcEdges, tgtCells, tgtEdges;
+            CHECK_ERR( build_tagged_mesh( &core, &remapper, divided, g == 0 ? 12 : 8, Remapper::SourceMesh, srcCells,
+                                          srcEdges ) );
+            CHECK_ERR( build_tagged_mesh( &core, &remapper, generate_cs_mesh, 3, Remapper::TargetMesh, tgtCells,
+                                          tgtEdges ) );
+            CHECK_ERR( remapper.ConstructCoveringSet( 1e-8, 1.0, 1.0, 0.1, false, true, 0, /*include_edges=*/true ) );
+            TempestOnlineMap map( &remapper );
+            CHECK_ERR( map.GenerateMimeticEdgeWeights( 1.0e-8, true, "GLOBAL_ID", "GLOBAL_ID", 0.0, false, bases[b],
+                                                       /*bitForBit=*/true ) );
+            const std::vector< double >& fractions = map.GetMimeticSourceEdgeFractions();
+            const double least = *std::min_element( fractions.begin(), fractions.end() );
+            const double residual = map.GetMimeticEdgeMap().diagnostics.max_conservation_residual;
+            std::cout << "[mimetic-bfb] divided source " << g << " basis " << bases[b] << " least covered source edge "
+                      << least << " constrained " << map.GetMimeticConstrainedCellCount() << " residual " << residual
+                      << "\n";
+            CHECK( least > 1.0 - 1.0e-9 );
+            CHECK( residual < 1.0e-12 );
         }
 }

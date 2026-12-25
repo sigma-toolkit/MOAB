@@ -138,6 +138,11 @@ struct SphericalP0Reconstruction
      * then those of the neighbours' other edges, whose `coefficients` columns are zero. */
     std::vector< std::shared_ptr< const SphericalP0Reconstruction > > neighbors;
     std::vector< std::vector< int > > neighbor_columns;
+
+    /** Wachspress basis only: split a segment until its quadrature has converged. The basis is
+     * rational on cells with more than 4 edges. A segment that crosses the whole cell, as a
+     * coarse target edge does, is otherwise off by about 1e-8 of a DOF. */
+    bool refine_quadrature = false;
 };
 
 /** `coefficients(row, global_column)` of a reconstruction, i.e. 0.0 when the
@@ -212,7 +217,14 @@ ErrorCode spherical_p0_segment_functional( Interface* mb,
  * that share the edge. For the conforming bases, whose edge traces agree from both cells,
  * this changes entries by round-off only. For MIMETIC_HARMONIC_BASIS the two traces differ,
  * so rule 2 changes the rows of target edges that lie along source edges by more than that.
- * With `source_rim_is_boundary` false, it is an error if such a source edge has one cell. */
+ * (3) A stretch of a target edge along the source mesh boundary is found from the boundary edges
+ * themselves, not from the decomposition: a rank whose target cell is on the outer side has no
+ * overlap there, but must still get the row that the rank on the inner side gets.
+ * With `source_rim_is_boundary` false, it is an error if such a source edge has one cell.
+ *
+ * `source_boundary_edges` lists global IDs of source edges known to be on the boundary of the
+ * whole source mesh, from `find_source_boundary_edges`. They are treated as boundary edges
+ * where `source_rim_is_boundary` is false; any other edge with one cell stays an error. */
 ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         const EdgeDofTopology& source_topology,
                                         const EdgeDofTopology& target_topology,
@@ -221,7 +233,8 @@ ErrorCode assemble_raw_unique_edge_map( Interface* mb,
                                         double tolerance            = 5.0e-13,
                                         MimeticEdgeBasis basis      = MIMETIC_HARMONIC_BASIS,
                                         bool source_rim_is_boundary = true,
-                                        bool id_ordered             = false );
+                                        bool id_ordered             = false,
+                                        const std::set< int >* source_boundary_edges = NULL );
 
 /** One target-cell/source-cell geometric overlap, with area measured in the
  * source cell's own gnomonic chart (the same chart/area convention used by
@@ -671,6 +684,51 @@ ErrorCode route_and_deduplicate_edge_map( Interface* mb,
                                           const EdgeDofTopology& target_topology,
                                           RawUniqueEdgeMap& map,
                                           double tolerance = 5.0e-13 );
+
+/** \brief Makes an error on one rank an error on every rank, so that none waits in a collective.
+ *
+ * Call `agree` right before every other collective operation, and `finish` before a successful
+ * return. If a rank returns early, the destructor joins the other ranks' next `agree`, which
+ * then fails there. Does nothing on one rank or without a ParallelComm. */
+class ParallelErrorSync
+{
+  public:
+    explicit ParallelErrorSync( ParallelComm* pcomm );
+    ~ParallelErrorSync();
+    /** MB_SUCCESS only if `local` is MB_SUCCESS on every rank. */
+    ErrorCode agree( ErrorCode local );
+    ErrorCode finish();
+
+  private:
+    ParallelErrorSync( const ParallelErrorSync& );
+    ParallelErrorSync& operator=( const ParallelErrorSync& );
+    // Used in MimeticEdgeMap.cpp, which cppcheck does not see from this header.
+    // cppcheck-suppress-begin unusedStructMember
+    MPI_Comm comm_;
+    bool open_, failed_;
+    // cppcheck-suppress-end unusedStructMember
+};
+
+/** Find which edges of this rank's covering mesh are on the boundary of the whole source mesh.
+ *
+ * An edge with one cell in the covering mesh is either on that boundary (a coastline, or the
+ * rim of a regional mesh) or has its other cell on a rank that did not send it. `source_set` is
+ * this rank's part of the source mesh as it was read, before any cell was sent. The cells on
+ * each edge are counted over all ranks, by cell global ID, so ghost cells do no harm.
+ * `boundary_edge_gids` receives the edges with one cell in all. Collective. */
+ErrorCode find_source_boundary_edges( Interface* mb,
+                                      ParallelComm* pcomm,
+                                      EntityHandle source_set,
+                                      const EdgeDofTopology& covering_topology,
+                                      std::set< int >& boundary_edge_gids,
+                                      const std::string& edge_id_tag_name = "GLOBAL_ID" );
+
+/** Check that all copies of a target edge's row are the same in every bit: the same source
+ * edges, weights and covered fraction. Fails on every rank if any two differ. Looks at the
+ * edges with one target cell on this rank, which are those that ranks share. Collective. */
+ErrorCode check_shared_target_rows( ParallelComm* pcomm,
+                                    const EdgeDofTopology& target_topology,
+                                    const RawUniqueEdgeMap& map );
 #endif
 #endif
 
