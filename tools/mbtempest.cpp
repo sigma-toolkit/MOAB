@@ -311,7 +311,8 @@ class ToolContext
         opts.addOpt< std::string >( "method,m", "Discretization: fv, cgll, dgll, pcloud", &expectedMethod );
         opts.addOpt< int >( "order,o", "Discretization order, 1-4", &expectedOrder );
         opts.addOpt< std::string >( "global_id,g", "Global DoF tag (default GLOBAL_ID)", &expectedDofTagName );
-        opts.addOpt< std::string >( "fvmethod", "invdist, delaunay, bilin, intbilin, intbilingb, normalize (';' list)",
+        opts.addOpt< std::string >( "fvmethod",
+                                    "invdist, delaunay, bilin, intbilin, intbilingb, normalize, repair (';' list)",
                                     &expectedFVMethod );
 
         opts.addOpt< std::string >(
@@ -938,7 +939,8 @@ class ToolContext
         this->mapOptions.strMethod.clear();
 
         // --fvmethod takes ';'-separated tokens: at most one FV->FV algorithm, all of them
-        // non-conservative, and "normalize", which scales the rows of any map to sum to one.
+        // non-conservative, "normalize", which scales the rows of any map to sum to one, and "repair",
+        // which fits badly conditioned cells of a higher order source again.
         std::string fvAlgorithm = "none";
         {
             const std::set< std::string > algorithms = { "invdist", "delaunay", "bilin", "intbilin", "intbilingb" };
@@ -955,9 +957,9 @@ class ToolContext
                                                   "intbilin, intbilingb" );
                     fvAlgorithm = token;
                 }
-                else if( token != "normalize" )
+                else if( token != "normalize" && token != "repair" )
                     throw std::runtime_error( "--fvmethod: unknown method '" + token +
-                                              "' (invdist, delaunay, bilin, intbilin, intbilingb, normalize)" );
+                                              "' (invdist, delaunay, bilin, intbilin, intbilingb, normalize, repair)" );
                 this->mapOptions.strMethod += token + ";";
             }
             if( fvAlgorithm != "none" ) this->mapOptions.fNoConservation = true;

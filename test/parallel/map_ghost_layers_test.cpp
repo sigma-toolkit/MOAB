@@ -12,6 +12,7 @@
 #include "covering_test_meshes.hpp"
 
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -184,6 +185,54 @@ void test_small_part_of_the_source()
     CHECK_EQUAL( STOPPED, run( source, target, BLOCKS, methods[1], false, 2, weights ) );
 }
 
+// Cells whose fit is badly conditioned drop to order 1, or are fitted again on a wider patch if asked: here near a hole
+// in a cubed sphere, and in a mesh of hexagons. The other weights stay as they are. The partition does not matter
+// either, but the wider patch can need more layers. On 5 ranks 3 layers are too few for it with the hexagons.
+void test_repair()
+{
+    const Method plain = { "", 4, 3 }, repair = { "repair", 4, 3 };
+    TestMesh sources[] = { cubed_sphere( 14, 0.3 ), hexagons( 16, 0.03 ) };
+    make_hole( sources[0], center( sources[0], 100 ), 0.4 );
+    const TestMesh targets[] = { cubed_sphere( 12, 0. ), cubed_sphere( 40, 0.3 ) };
+    for( int m = 0; m < 2; m++ )
+    {
+        const TestMesh &source = sources[m], &target = targets[m];
+        const Weights before = on_one_rank( source, target, plain ), after = on_one_rank( source, target, repair );
+
+        // Each target cell keeps the sum of its weights, which is the part of it that the source covers
+        std::map< int, double > sums;
+        std::set< int > changed;
+        for( const Weights::value_type& w : before )
+        {
+            sums[w.first.first] -= w.second;
+            const Weights::const_iterator other = after.find( w.first );
+            if( other == after.end() || other->second != w.second ) changed.insert( w.first.first );
+        }
+        for( const Weights::value_type& w : after )
+            sums[w.first.first] += w.second;
+        for( const std::map< int, double >::value_type& sum : sums )
+            CHECK_REAL_EQUAL( 0., sum.second, 1.e-10 );
+        CHECK( !changed.empty() );
+        CHECK( changed.size() < sums.size() );
+
+        int same = 0;
+        for( int p = 0; p < PARTITIONS; p++ )
+            for( int layers = 2; layers < 7; layers++ )
+            {
+                const Outcome outcome = run( source, target, (Partition)p, repair, false, layers, after );
+                CHECK( SAME == outcome || ( ranks > 1 && STOPPED == outcome ) );
+                same += ( SAME == outcome );
+            }
+        CHECK( same > 0 );
+    }
+
+    // It has no meaning for a map of order 1, or together with another method.
+    const TestMesh source = cubed_sphere( 10, 0.3 ), target = cubed_sphere( 7, 0. );
+    const Method wrong[] = { { "repair", 1, 0 }, { "invdist;repair", 1, 2 } };
+    for( const Method& method : wrong )
+        CHECK_EQUAL( STOPPED, run( source, target, BLOCKS, method, false, 5, Weights() ) );
+}
+
 int main( int argc, char** argv )
 {
     MPI_Init( &argc, &argv );
@@ -194,6 +243,7 @@ int main( int argc, char** argv )
     fail += RUN_TEST( test_maps_without_layers );
     fail += RUN_TEST( test_coasts );
     fail += RUN_TEST( test_small_part_of_the_source );
+    fail += RUN_TEST( test_repair );
 
     MPI_Finalize();
     return fail;

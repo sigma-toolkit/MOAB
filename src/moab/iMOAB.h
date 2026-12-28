@@ -1115,7 +1115,7 @@ ErrCode iMOAB_MergeVertices( iMOAB_AppID pid );
  * 1 and an SE source need none. On more than one rank the other maps from an FV source need
  *   - bilin, intbilin, intbilingb and delaunay: 1 layer or more
  *   - invdist: 2 layers or more
- *   - order p above 1: p - 1 layers or more
+ *   - order p above 1: p - 1 layers or more, and often 1 or 2 more with the method "repair"
  * With fewer layers iMOAB_ComputeScalarProjectionWeights() returns an error on every rank. It also
  * does if a stencil still meets the end of the coverage mesh, which can happen near a coast. More
  * layers never change a map that is complete. The limiters with bounds from adjacent cells need 1
@@ -1332,6 +1332,8 @@ ErrCode iMOAB_WriteMapFile(
  * \param[in] disc_order_target   (int *)                   The discretization order for the solution field on the target grid.
  * \param[in] fv_method           (iMOAB_String)            Optional. The name of an alternate map algorithm (e.g., "bilin", "intbilin", "delaunay")
  *                                                          that is added to the TempestRemap method string. A null pointer selects the default.
+ *                                                          "repair" keeps the default and fits badly conditioned cells of a higher order FV
+ *                                                          source again instead of dropping them to order 1.
  * \param[in] fNoBubble           (int *)                   Set to 0 (bubble on; the value every MOAB driver uses) so the GLL nodal areas of a
  *                                                          spectral-element mesh sum to its face areas and an FV->SE or SE->SE map can be
  *                                                          consistent and conservative at once; 1 drops the bubble and leaves the map

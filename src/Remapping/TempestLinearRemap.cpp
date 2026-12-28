@@ -34,6 +34,8 @@
 #include "moab/TupleList.hpp"
 #include "moab/MeshTopoUtil.hpp"
 
+#include <Eigen/SVD>
+
 #pragma GCC diagnostic pop
 
 #include <fstream>
@@ -122,7 +124,188 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapNN_MOAB( bool use_GID_matchin
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
+namespace
+{
+
+// The faces that share node ixNode with face ixFace, found by crossing the edges at that node. A
+// face that only touches the node, as across a narrow strait, is left out. Returns true if
+// the walk meets the end of the coverage mesh where the source mesh goes on.
+bool FacesAroundNode( const Mesh& mesh,
+                      const std::vector< char >& cut,
+                      int ixFace,
+                      int ixNode,
+                      std::vector< int >& vecFaces )
+{
+    bool fMissing = false;
+    // Start with each of the two edges of the face at this node, and turn around the node
+    for( int iSide = 0; iSide < 2; iSide++ )
+    {
+        int ixCurrent = ixFace, ixFrom = -1;
+        for( ;; )
+        {
+            // The neighbors of the node in this face, without edges of no length (at a pole)
+            const Face& face = mesh.faces[ixCurrent];
+            const int nEdges = (int)face.edges.size();
+            int ixEnds[2]    = { -1, -1 };
+            for( int e = 0; e < nEdges; e++ )
+            {
+                const int ixA = face[e], ixB = face[( e + 1 ) % nEdges];
+                if( ixA == ixB ) continue;
+                if( ixB == ixNode ) ixEnds[0] = ixA;
+                if( ixA == ixNode ) ixEnds[1] = ixB;
+            }
+            const int ixNext = ( ixFrom < 0 ? ixEnds[iSide] : ( ixEnds[0] == ixFrom ? ixEnds[1] : ixEnds[0] ) );
+            if( ixNext < 0 ) return fMissing;
+
+            const EdgeMapConstIterator it = mesh.edgemap.find( Edge( ixNode, ixNext ) );
+            if( it == mesh.edgemap.end() ) _EXCEPTIONT( "Edge not found in the edge map of m_meshInputCov" );
+            const int ixOther = ( it->second[0] == ixCurrent ? it->second[1] : it->second[0] );
+            if( ixOther == InvalidFace )
+            {
+                fMissing = fMissing || ( !cut.empty() && cut[ixCurrent] );
+                break;  // a coast, or the end of the coverage: turn the other way too
+            }
+            if( ixOther == ixFace ) return fMissing;  // once around
+            vecFaces.push_back( ixOther );
+            ixCurrent = ixOther;
+            ixFrom    = ixNext;
+        }
+    }
+    return fMissing;
+}
+
+// Rings of faces that share a node, until there are nRequired faces, and one ring more. Within a
+// ring the faces are in the order of the coverage mesh, which is by global id, so the sums of the
+// fit do not depend on the partition. Returns true if a ring is incomplete on this rank.
+bool RepairPatch( const Mesh& mesh,
+                  const std::vector< char >& cut,
+                  int ixFirst,
+                  int nRequired,
+                  AdjacentFaceVector& vecAdjFaces )
+{
+    bool fMissing = false;
+    vecAdjFaces.assign( 1, FaceDistancePair( ixFirst, 1 ) );
+    std::unordered_set< int > setFaces;
+    setFaces.insert( ixFirst );
+
+    size_t ixRing = 0;
+    std::vector< int > vecAround, vecNew;
+    for( bool fLast = false; !fLast; )
+    {
+        fLast             = ( (int)vecAdjFaces.size() >= nRequired );
+        const int iRing   = vecAdjFaces.back().second + 1;
+        const size_t iEnd = vecAdjFaces.size();
+        vecNew.clear();
+        for( size_t i = ixRing; i < iEnd; i++ )
+        {
+            const int ixFace = vecAdjFaces[i].first;
+            const Face& face = mesh.faces[ixFace];
+            for( size_t n = 0; n < face.edges.size(); n++ )
+            {
+                vecAround.clear();
+                if( FacesAroundNode( mesh, cut, ixFace, face[n], vecAround ) ) fMissing = true;
+                for( size_t k = 0; k < vecAround.size(); k++ )
+                    if( setFaces.insert( vecAround[k] ).second ) vecNew.push_back( vecAround[k] );
+            }
+        }
+        if( vecNew.empty() ) break;  // no more faces to find
+        std::sort( vecNew.begin(), vecNew.end() );
+        for( size_t k = 0; k < vecNew.size(); k++ )
+            vecAdjFaces.push_back( FaceDistancePair( vecNew[k], iRing ) );
+        ixRing = iEnd;
+    }
+    return fMissing;
+}
+
+// Fit the polynomials x^p y^q with p + q <= nDegree to the differences from the first face, with
+// a column scaled singular value decomposition. For any such fit the first face keeps its
+// average and a constant field gives a constant, so the map stays conservative and consistent.
+bool RepairFit( const DataArray1D< double >& dConstraint,
+                const DataArray2D< double >& dFitArray,
+                const DataArray1D< double >& dFitWeights,
+                int nOrder,
+                int nDegree,
+                DataArray2D< double >& dFitArrayPlus )
+{
+    const double dTolerance = 1.0e-6;  // of the singular values, relative to the largest
+
+    // Coefficient p * nOrder + q belongs to x^p y^q
+    std::vector< int > vecTerms;
+    for( int p = 0; p < nOrder; p++ )
+        for( int q = 0; q < nOrder; q++ )
+            if( p + q > 0 && p + q <= nDegree ) vecTerms.push_back( p * nOrder + q );
+
+    const int nAdjFaces = (int)dFitArray.GetColumns();
+    const int nRows = nAdjFaces - 1, nTerms = (int)vecTerms.size();
+    if( nRows < nTerms ) return false;
+
+    // dFitArray includes the weights. The constraint is not a mean over the whole face if the
+    // overlap covers only a part of it.
+    Eigen::MatrixXd dA( nRows, nTerms );
+    Eigen::VectorXd dMoment( nTerms ), dScale( nTerms );
+    for( int k = 0; k < nTerms; k++ )
+    {
+        dMoment( k ) = dConstraint[vecTerms[k]] / dConstraint[0];
+        double dSum  = 0.0;
+        for( int i = 0; i < nRows; i++ )
+        {
+            dA( i, k ) = dFitArray( vecTerms[k], i + 1 ) - dFitWeights[i + 1] * dMoment( k );
+            dSum += dA( i, k ) * dA( i, k );
+        }
+        dScale( k ) = std::sqrt( dSum );
+        if( !( dScale( k ) > 0.0 ) ) return false;
+        for( int i = 0; i < nRows; i++ )
+            dA( i, k ) /= dScale( k );
+    }
+
+    const Eigen::JacobiSVD< Eigen::MatrixXd > svd( dA, Eigen::ComputeThinU | Eigen::ComputeThinV );
+    const Eigen::VectorXd& dS = svd.singularValues();
+
+    dFitArrayPlus.Allocate( nAdjFaces, nOrder * nOrder );
+    dFitArrayPlus( 0, 0 ) = 1.0;
+    for( int i = 0; i < nRows; i++ )
+    {
+        for( int k = 0; k < nTerms; k++ )
+        {
+            double dSum = 0.0;
+            for( int r = 0; r < nTerms && dS( r ) > dTolerance * dS( 0 ); r++ )
+                dSum += svd.matrixV()( k, r ) * svd.matrixU()( i, r ) / dS( r );
+            dSum *= dFitWeights[i + 1] / dScale( k );
+            dFitArrayPlus( i + 1, vecTerms[k] ) = dSum;
+            dFitArrayPlus( 0, vecTerms[k] ) -= dSum;
+        }
+    }
+    for( int i = 0; i < nAdjFaces; i++ )
+        for( int k = 0; k < nTerms; k++ )
+            dFitArrayPlus( i, 0 ) -= dMoment( k ) * dFitArrayPlus( i, vecTerms[k] );
+    return true;
+}
+
+// Largest sum of absolute weights with which an overlap face reads the source
+double LargestWeightSum( const DataArray2D< double >& dIntArray, const DataArray2D< double >& dFitArrayPlus )
+{
+    double dLargest = 0.0;
+    for( size_t j = 0; j < dIntArray.GetColumns(); j++ )
+    {
+        if( !( dIntArray( 0, j ) > 0.0 ) ) continue;
+        double dSum = 0.0;
+        for( size_t i = 0; i < dFitArrayPlus.GetRows(); i++ )
+        {
+            double dWeight = 0.0;
+            for( size_t k = 0; k < dIntArray.GetRows(); k++ )
+                dWeight += dIntArray( k, j ) * dFitArrayPlus( i, k );
+            dSum += std::fabs( dWeight );
+        }
+        dLargest = std::max( dLargest, dSum / dIntArray( 0, j ) );
+    }
+    return dLargest;
+}
+
+}  // namespace
+
+///////////////////////////////////////////////////////////////////////////////
+
+void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder, FitRepair* pRepair )
 {
     // First order is a special case in the native kernel (LinearRemapFVtoFV_np1): the weight of
     // a piece is its area over the target area, added directly, with no fit array, no quadrature
@@ -290,6 +473,44 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 
         // Compute the inverse fit array
         bool fSuccess = InvertFitArray_Corrected( dConstraint, dFitArray, dFitWeights, dFitArrayPlus );
+
+        // If asked, fit the cells again that would drop to 1st order: fewer terms on a wider patch,
+        // and a lower degree while the weights are large. Overlap faces of only ghost targets
+        // are left to the rank that has the target.
+        if( !fSuccess && pRepair != nullptr )
+        {
+            bool fUsed = false;
+            for( unsigned j = 0; j < nOverlapFaces; j++ )
+                fUsed = fUsed || ( m_meshOverlap->vecTargetFaceIx[ixOverlap + j] >= 0 );
+            if( fUsed )
+            {
+                const double dMaxWeightSum = 5.0;
+                AdjacentFaceVector vecRepairFaces;
+                if( RepairPatch( *m_meshInputCov, pRepair->cut, ixFirst, nRequiredFaceSetSize, vecRepairFaces ) )
+                    pRepair->missing = 1;
+
+                DataArray2D< double > dRepairArray;
+                DataArray1D< double > dRepairWeights;
+                BuildFitArray( *m_meshInputCov, triquadrule, ixFirst, vecRepairFaces, nOrder, nFitWeightsExponent,
+                               dConstraint, dRepairArray, dRepairWeights );
+
+                int nDegree = nOrder - 1;
+                for( ; nDegree > 0; nDegree-- )
+                {
+                    dFitArrayPlus.Deallocate();
+                    if( RepairFit( dConstraint, dRepairArray, dRepairWeights, nOrder, nDegree, dFitArrayPlus ) &&
+                        LargestWeightSum( dIntArray, dFitArrayPlus ) <= dMaxWeightSum )
+                        break;
+                }
+                pRepair->cells[nDegree].push_back( (int)ixFirst );
+                if( nDegree > 0 )
+                {
+                    fSuccess = true;
+                    vecAdjFaces.swap( vecRepairFaces );
+                    nAdjFaces = vecAdjFaces.size();
+                }
+            }
+        }
 
         // Multiply integration array and fit array
         DataArray2D< double > dComposedArray( nAdjFaces, nOverlapFaces );

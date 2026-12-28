@@ -62,6 +62,33 @@ static TestMesh cubed_sphere( int n, double angle )
     return mesh;
 }
 
+// n x n regular hexagons around the north pole, with a coast on every side. They are `size` apart at the pole.
+static TestMesh hexagons( int n, double size )
+{
+    const int x[] = { 1, 0, -1, -1, 0, 1 }, y[] = { 1, 2, 1, -1, -2, -1 };  // corners, in steps of a lattice
+    std::map< std::pair< int, int >, int > known;
+    TestMesh mesh;
+    for( int i = 0; i < n * n; i++ )
+    {
+        const int column = 2 * ( i % n ) + ( i / n ) % 2, row = 3 * ( i / n );
+        std::vector< int > cell;
+        for( int corner = 0; corner < 6; corner++ )
+        {
+            const std::pair< int, int > on( column + x[corner], row + y[corner] );
+            const auto inserted = known.insert( std::make_pair( on, (int)mesh.vertices.size() ) );
+            if( inserted.second )
+            {
+                CartVect v( size * ( on.first - n ) / 2, size * ( on.second - 1.5 * n ) / std::sqrt( 12. ), 1. );
+                v.normalize();
+                mesh.vertices.push_back( v );
+            }
+            cell.push_back( inserted.first->second );
+        }
+        mesh.cells.push_back( cell );
+    }
+    return mesh;
+}
+
 static CartVect center( const TestMesh& mesh, size_t cell )
 {
     CartVect x( 0. );
@@ -117,7 +144,7 @@ static ErrorCode create( Core& mb, ParallelComm& pc, const TestMesh& mesh, Parti
             conn.push_back( handles[j] );
         }
         EntityHandle cell;
-        MB_CHK_ERR( mb.create_element( MBQUAD, conn.data(), (int)conn.size(), cell ) );
+        MB_CHK_ERR( mb.create_element( conn.size() == 4 ? MBQUAD : MBPOLYGON, conn.data(), (int)conn.size(), cell ) );
         const int id = (int)i + 1;
         MB_CHK_ERR( mb.tag_set_data( gid, &cell, 1, &id ) );
         cells.insert( cell );
