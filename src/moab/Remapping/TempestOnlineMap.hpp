@@ -204,9 +204,22 @@ class TempestOnlineMap : public OfflineMap
 
     ///	<summary>
     ///		Compute the remapping weights for a FV field defined on the source to a
-    ///     FV field defined on the target mesh.
+    ///     FV field defined on the target mesh. With \p repair, the source cells whose fit is badly
+    ///     conditioned are fitted again instead of dropping to 1st order. All others keep their weights.
     ///	</summary>
-    void LinearRemapFVtoFV_Tempest_MOAB( int nOrder );
+    struct FitRepair
+    {
+        std::vector< char > cut;                  // in: cells at the end of the coverage, or empty if it is complete
+        std::vector< std::vector< int > > cells;  // out: coverage cells by the degree of their new fit
+        int missing = 0;                          // out: 1 if a patch met the end of the coverage
+    };
+    void LinearRemapFVtoFV_Tempest_MOAB( int nOrder, FitRepair* repair = nullptr );
+
+    ///	<summary>
+    ///		Return an error on every rank if a repaired patch was incomplete, and otherwise say how many
+    ///     source cells were fitted again. Collective.
+    ///	</summary>
+    moab::ErrorCode ReportFitRepair( const FitRepair& repair ) const;
 
     ///	<summary>
     ///		Bilinear FV->FV interpolation on the dual of the source mesh, computed from the

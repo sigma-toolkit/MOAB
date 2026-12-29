@@ -28,6 +28,7 @@
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/Remapping/IntegerReprosum.hpp"
+#include "moab/Remapping/SharedDofDirectory.hpp"
 #include "moab/IntxMesh/IntxUtils.hpp"
 #include "DebugOutput.hpp"
 #include "moab/TupleList.hpp"
@@ -866,6 +867,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
         std::string strMapAlgorithm( "" );
         int nMonotoneType = ( mapOptions.fMonotone ) ? ( 1 ) : ( 0 );
         bool fNormalize   = false;
+        bool fRepair      = false;
 
         // Make an index of method arguments
         std::set< std::string > setMethodStrings;
@@ -979,11 +981,20 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 // Scale the rows of the finished map to sum to one, as TempestRemap does
                 fNormalize = true;
             }
+            else if( it == "repair" )
+            {
+                // Fit badly conditioned source cells again instead of dropping them to 1st order
+                fRepair = true;
+            }
             else
             {
                 _EXCEPTION1( "Invalid --method argument \"%s\"", it.c_str() );
             }
         }
+
+        if( fRepair && ( m_eInputType != DiscretizationType_FV || m_eOutputType != DiscretizationType_FV ||
+                         !strMapAlgorithm.empty() || mapOptions.fMonotone || mapOptions.nPin < 2 ) )
+            _EXCEPTIONT( "--method \"repair\" may only be used for conservative FV->FV remapping of order 2 or more" );
 
         // Source ghost layers that the stencils of each method reach into, checked before any work so that every
         // rank stops, and at any number of ranks. A reconstruction of order p in a cell takes rings of neighbors
@@ -1421,15 +1432,21 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
                 if( is_root ) dbgprint.printf( 0, "Calculating conservative FV-FV map\n" );
                 if( !mapOptions.fMonotone && mapOptions.nPin > 1 )
                     MB_CHK_ERR( this->CheckReconstructionStencils( mapOptions.nPin * mapOptions.nPin ) );
+                FitRepair repair;
+                repair.cells.resize( mapOptions.nPin );
+                if( fRepair ) MB_CHK_ERR( m_remapper->FindCoverageCuts( repair.cut ) );
                 if( m_meshInputCov->faces.size() )
                 {
 #ifdef USE_NATIVE_TEMPESTREMAP_ROUTINES
+                    if( fRepair ) _EXCEPTIONT( "--method \"repair\" needs the FV->FV kernel of MOAB" );
                     LinearRemapFVtoFV( *m_meshInputCov, *m_meshOutput, *m_meshOverlap,
                                        ( mapOptions.fMonotone ) ? ( 1 ) : ( mapOptions.nPin ), *this );
 #else
-                    LinearRemapFVtoFV_Tempest_MOAB( ( mapOptions.fMonotone ? 1 : mapOptions.nPin ) );
+                    LinearRemapFVtoFV_Tempest_MOAB( ( mapOptions.fMonotone ? 1 : mapOptions.nPin ),
+                                                    fRepair ? &repair : nullptr );
 #endif
                 }
+                if( fRepair ) MB_CHK_ERR( this->ReportFitRepair( repair ) );
             }
         }
         else if( eInputType == DiscretizationType_FV )
@@ -2480,6 +2497,55 @@ moab::ErrorCode moab::TempestOnlineMap::CheckReconstructionStencils( int nRequir
     if( status == TOO_SMALL )
         MB_SET_ERR( MB_FAILURE, "The source mesh has a separate part, such as a lake, with fewer than the "
                                     << nRequired << " cells that a reconstruction of this order needs." );
+    return moab::MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::ReportFitRepair( const FitRepair& repair ) const
+{
+    int missing = repair.missing;
+    std::vector< int > counts( repair.cells.size(), 0 );
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm ) MPI_Allreduce( MPI_IN_PLACE, &missing, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+#endif
+    if( missing )
+        MB_SET_ERR( MB_FAILURE, "The coverage mesh ends inside the wider patch of a source cell that is fitted again. "
+                                "More than "
+                                    << m_remapper->GetCoverageGhostLayers()
+                                    << " source ghost layers are needed here (iMOAB_SetMapGhostLayers, or --ghost in "
+                                       "mbtempest). -2 gives every rank the whole source mesh." );
+
+    // A source cell can be on several ranks. Count it once.
+    for( size_t d = 0; d < repair.cells.size(); d++ )
+    {
+        counts[d] = (int)repair.cells[d].size();
+#ifdef MOAB_HAVE_MPI
+        if( m_pcomm && m_pcomm->size() > 1 )
+        {
+            const std::vector< EntityHandle >& handles = m_remapper->GetMeshEntitiesOrdered( Remapper::CoveringMesh );
+            std::vector< int > gids( repair.cells[d].size() );
+            for( size_t i = 0; i < gids.size(); i++ )
+                MB_CHK_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), &handles[repair.cells[d][i]], 1,
+                                                       &gids[i] ) );
+            SharedDofDirectory directory;
+            MB_CHK_ERR( directory.build( gids, m_pcomm ) );
+            counts[d] = (int)directory.num_owned();
+        }
+#endif
+    }
+#ifdef MOAB_HAVE_MPI
+    if( m_pcomm )
+        MPI_Reduce( is_root ? MPI_IN_PLACE : counts.data(), counts.data(), (int)counts.size(), MPI_INT, MPI_SUM, 0,
+                    m_pcomm->comm() );
+#endif
+    if( is_root )
+    {
+        std::cout << "[TempestOnlineMap] REPAIR: badly conditioned source cells by the degree of their new fit:";
+        for( size_t d = counts.size(); d-- > 1; )
+            std::cout << " degree " << d << ": " << counts[d] << ",";
+        std::cout << " left at 1st order: " << counts[0]
+                  << ". The warnings above are about these cells. Without the method \"repair\" all of them drop to "
+                     "1st order.\n";
+    }
     return moab::MB_SUCCESS;
 }
 

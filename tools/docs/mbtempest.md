@@ -78,7 +78,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `-m`, `--method <name>` | string (repeatable) | `fv` | Discretization method for source then target. One of `fv`, `cgll`, `dgll`, `pcloud`. Give the flag twice (one per side) for asymmetric pairs. |
 | `-o`, `--order <N>` | int (repeatable) | `1` | Discretization order for source then target, in the range 1–4. Give twice for asymmetric pairs; a single value applies to both sides. |
 | `-g`, `--global_id <tag>` | string (repeatable) | `GLOBAL_ID` | Tag name carrying global DoF IDs for source then target. Spectral element meshes typically use `GLOBAL_DOFS` instead of `GLOBAL_ID`. |
-| `--fvmethod <name>` | string | `none` | FV-FV sub-method. One of `invdist`, `delaunay`, `bilin`, `intbilin`, `intbilingb`, `none`. Any value other than `none` turns conservation off; `bilin` and `delaunay` also skip the intersection. The value may also be a `;`-separated list of at most one of these methods and/or `normalize`, which scales every row of the finished map to sum to one for any discretization; for example `--fvmethod "bilin;normalize"`. |
+| `--fvmethod <name>` | string | `none` | FV-FV sub-method. One of `invdist`, `delaunay`, `bilin`, `intbilin`, `intbilingb`, `none`. Any value other than `none` turns conservation off; `bilin` and `delaunay` also skip the intersection. The value may also be a `;`-separated list of at most one of these methods and/or `normalize`, which scales every row of the finished map to sum to one for any discretization; for example `--fvmethod "bilin;normalize"`. `repair` is for conservative FV-FV maps of source order 2 or more, see [below](#badly-conditioned-source-cells). |
 | `--nobubble` | flag | off | Do not use bubble functions on interior of spectral element nodes. |
 
 ### Intersection / coverage tuning
@@ -119,6 +119,15 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `--verify` | Project analytical reference functions through the map and report error metrics. Needs `--weights`. |
 | `--var <tagname>` | Tag name of the variable to use in the verification study. Error metrics are computed for the built-in analytical fields `SH`, `FH`, `SV` and `C`; user-defined variables may not have error metrics. |
 | `--soln_output <prefix>` | With `--verify`: also write the source and target meshes with the analytical and projected solution tags, as `<prefix>_src.h5m` and `<prefix>_tgt.h5m`. |
+
+### Badly conditioned source cells
+
+A map of order `p` fits `p * p` polynomial terms to the cells around each source cell. Where that fit is badly conditioned, the cell drops to order 1, with the warning `Poor conditioning in fit matrix`. This happens at some cells of hexagon, triangle and latitude-longitude meshes, and at many cells near a coast. It is the default, and it does not change.
+
+`--fvmethod repair` (`fv_method` in iMOAB) fits these cells again, and only these: the terms of total degree `p - 1` or less, on rings of cells around the corners until there are `p * p` cells, and one ring more. The degree is lowered while the weights of an overlap piece have absolute values that sum to more than 5. The map stays conservative and keeps constant fields. The run prints how many cells were fitted again, by degree, after the warnings. The option is recorded in the `remap_options` attribute of the map.
+
+- The wider patch can need more ghost layers than the default fit. If it meets the end of the coverage mesh, every rank stops with an error that says so.
+- Near a coast the repaired map is more accurate. It can also overshoot more at sharp fronts, and amplify noise more if a field is mapped back and forth many times. Use a limiter for fields that must stay within bounds.
 
 ### Performance / I/O / misc
 
