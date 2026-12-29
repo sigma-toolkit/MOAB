@@ -295,6 +295,8 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
     ReadUtilIface* iface;
     MB_CHK_SET_ERR( m_interface->query_interface( iface ), "Can't get reader interface" );
 
+    Tag gidTag = m_interface->globalId_tag();
+
     // Set the data for the vertices
     std::vector< double* > arrays;
     std::vector< int > gidsv( nodes.size() );
@@ -310,7 +312,7 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
     }
     Range mbverts( startv, startv + nodes.size() - 1 );
     MB_CHK_SET_ERR( m_interface->add_entities( mesh_set, mbverts ), "Can't add entities" );
-    // MB_CHK_SET_ERR( m_interface->tag_set_data( gidTag, mbverts, &gidsv[0] ), "Can't set global_id tag" );
+    MB_CHK_SET_ERR( m_interface->tag_set_data( gidTag, mbverts, &gidsv[0] ), "Can't set global_id tag" );
 
     gidsv.clear();
     entities.clear();
@@ -346,15 +348,17 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
         std::vector< EntityHandle > conn( 16 );
 
         std::vector<int> sgids, tgids;
-        Tag gidTag = m_interface->globalId_tag();
         if( storeParentInfo )
         {
-            sgids.resize(mesh->vecSourceFaceIx.size());
-            tgids.resize(mesh->vecTargetFaceIx.size());
+            sgids.resize( m_covering_source_entities.size() );
+            tgids.resize( m_target_entities.size() );
             MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, m_covering_source_entities, &sgids[0] ),
                             "Can't get tag data" );
             MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, m_target_entities, &tgids[0] ),
                             "Can't get tag data" );
+            // the faces of these meshes are in the order of the ids, not of the handles
+            std::sort( sgids.begin(), sgids.end() );
+            std::sort( tgids.begin(), tgids.end() );
         }
         for( unsigned ifaces = 0; ifaces < faces.size(); ++ifaces )
         {
@@ -392,7 +396,8 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
                     break;
             }
 
-            // gidse[ifaces] = ifaces + 1;
+            // the global id in the file, or the order of creation where the mesh has none
+            gidse[ifaces] = ifaces + 1;
 
             if( storeParentInfo )
             {
@@ -412,9 +417,6 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
 
         MB_CHK_SET_ERR( m_interface->tag_set_data( gidTag, &mbcells[0], mbcells.size(), &gidse[0] ),
                         "Can't set global_id tag" );
-#ifdef MOAB_HAVE_MPI
-        MB_CHK_SET_ERR( m_pcomm->assign_global_ids(mesh_set, 2, 1, false, true, false ), "Unable to set global IDs" );
-#endif
 
         if( storeParentInfo )
         {
