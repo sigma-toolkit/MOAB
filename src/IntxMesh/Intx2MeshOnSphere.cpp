@@ -113,6 +113,21 @@ static void add_corners_on_sides( const PlanarCell& X,
     }
 }
 
+// True if a side of convex cell A has all of convex cell B on its outer side, to round-off. Then they
+// don't overlap. The corners are on the sphere, so it also holds where a projection has no meaning.
+static bool side_separates( const CartVect* A, int nA, const CartVect* B, int nB, double roundoff )
+{
+    for( int i = 0; i < nA; i++ )
+    {
+        const CartVect side = A[i] * A[( i + 1 ) % nA];
+        bool outside        = true;
+        for( int j = 0; j < nB && outside; j++ )
+            outside = side % B[j] <= roundoff * side.length();
+        if( outside ) return true;
+    }
+    return false;
+}
+
 /* the elements are convex for sure, then do a gnomonic projection of both,
  *  compute intersection in the plane, then go back to the sphere for the points
  *  */
@@ -185,6 +200,21 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
     }
 #endif
 
+    const double roundoff = 16. * std::numeric_limits< double >::epsilon() * Rdest;
+    // A corner that is not in front of the gnomonic plane is projected to the wrong side of it, and the
+    // cell then seems to overlap with target cells that it only touches.
+    bool in_front = true;
+    if( complete_overlap )
+    {
+        CartVect center;
+        MB_CHK_ERR( IntxUtils::reverse_gnomonic_projection( 0., 0., 1., plane, center ) );
+        for( int j = 0; j < nsBlue; j++ )
+            in_front = in_front && srcCoords[j] % center > 0.01 * Rsrc;
+        if( !in_front && ( side_separates( tgtCoords, nsTgt, srcCoords, nsBlue, roundoff ) ||
+                           side_separates( srcCoords, nsBlue, tgtCoords, nsTgt, roundoff ) ) )
+            return MB_SUCCESS;
+    }
+
     for( int j = 0; j < nsBlue; j++ )
     {
         MB_CHK_ERR(
@@ -252,19 +282,11 @@ ErrorCode Intx2MeshOnSphere::computeIntersectionBetweenTgtAndSrc( EntityHandle t
     }
     nP += extraPoints;
 
-    if( complete_overlap )
+    if( complete_overlap && in_front )
     {
-        // a source cell that reaches far from the center of this plane has no usable projection
-        double reach = 0.;
-        for( int j = 0; j < 2 * nsBlue; j++ )
-            reach = std::max( reach, std::fabs( srcCoords2D[j] ) );
-        const double roundoff = 16. * std::numeric_limits< double >::epsilon() * Rdest;
-        if( reach < 10. * Rdest )
-        {
-            const PlanarCell source = { srcCoords2D, nsBlue }, target = { tgtCoords2D, nsTgt };
-            add_corners_on_sides( source, target, roundoff, epsilon_1, P, nP, markb );
-            add_corners_on_sides( target, source, roundoff, epsilon_1, P, nP, markr );
-        }
+        const PlanarCell source = { srcCoords2D, nsBlue }, target = { tgtCoords2D, nsTgt };
+        add_corners_on_sides( source, target, roundoff, epsilon_1, P, nP, markb );
+        add_corners_on_sides( target, source, roundoff, epsilon_1, P, nP, markr );
     }
 
     // now sort and orient the points in P, such that they are forming a convex polygon

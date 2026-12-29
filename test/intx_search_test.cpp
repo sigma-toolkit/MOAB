@@ -260,6 +260,34 @@ void test_patch_inside_of_one_cell()
         CHECK( expected == on_one_rank( source, target, search ) );
 }
 
+// Cells so wide that a source cell near a target cell can have a corner behind its gnomonic plane. The
+// setting for complete overlap has to cover each target cell exactly once.
+void test_very_coarse_meshes()
+{
+    IntxAreaUtils areas;
+    for( int n = 4; n < 6; n++ )
+    {
+        const double angle    = n == 4 ? 5.75 : 4.55;  // the ones that failed
+        const TestMesh source = cubed_sphere( 4, angle, everything ), target = cubed_sphere( n, angle, everything );
+        const Overlap overlap = on_one_rank( source, target, Search::KDTREE, true );
+        std::vector< double > missing;
+        for( const std::vector< int >& cell : target.cells )
+        {
+            std::vector< double > x;
+            for( int v : cell )
+                x.insert( x.end(), target.points[v].array(), target.points[v].array() + 3 );
+            missing.push_back( areas.area_spherical_polygon( x.data(), (int)cell.size(), 1. ) );
+        }
+        for( const std::vector< double >& piece : overlap )
+            missing[(size_t)piece[0] - 1] -=
+                areas.area_spherical_polygon( &piece[2], (int)( piece.size() - 2 ) / 3, 1. );
+        for( double area : missing )
+            CHECK_REAL_EQUAL( 0., area, 1.e-10 );
+        for( Search search : linear_searches )
+            CHECK( overlap == on_one_rank( source, target, search, true ) );
+    }
+}
+
 int main( int argc, char* argv[] )
 {
 #ifdef MOAB_HAVE_MPI
@@ -274,6 +302,7 @@ int main( int argc, char* argv[] )
     result += RUN_TEST( test_target_with_holes );
     result += RUN_TEST( test_holes_in_both );
     result += RUN_TEST( test_patch_inside_of_one_cell );
+    result += RUN_TEST( test_very_coarse_meshes );
 #ifdef MOAB_HAVE_MPI
     MPI_Finalize();
 #endif
