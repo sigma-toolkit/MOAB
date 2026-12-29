@@ -295,6 +295,8 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
     ReadUtilIface* iface;
     MB_CHK_SET_ERR( m_interface->query_interface( iface ), "Can't get reader interface" );
 
+    Tag gidTag = m_interface->globalId_tag();
+
     // Set the data for the vertices
     std::vector< double* > arrays;
     std::vector< int > gidsv( nodes.size() );
@@ -310,7 +312,7 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
     }
     Range mbverts( startv, startv + nodes.size() - 1 );
     MB_CHK_SET_ERR( m_interface->add_entities( mesh_set, mbverts ), "Can't add entities" );
-    // MB_CHK_SET_ERR( m_interface->tag_set_data( gidTag, mbverts, &gidsv[0] ), "Can't set global_id tag" );
+    MB_CHK_SET_ERR( m_interface->tag_set_data( gidTag, mbverts, &gidsv[0] ), "Can't set global_id tag" );
 
     gidsv.clear();
     entities.clear();
@@ -346,15 +348,17 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
         std::vector< EntityHandle > conn( 16 );
 
         std::vector<int> sgids, tgids;
-        Tag gidTag = m_interface->globalId_tag();
         if( storeParentInfo )
         {
-            sgids.resize(mesh->vecSourceFaceIx.size());
-            tgids.resize(mesh->vecTargetFaceIx.size());
+            sgids.resize( m_covering_source_entities.size() );
+            tgids.resize( m_target_entities.size() );
             MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, m_covering_source_entities, &sgids[0] ),
                             "Can't get tag data" );
             MB_CHK_SET_ERR( m_interface->tag_get_data( gidTag, m_target_entities, &tgids[0] ),
                             "Can't get tag data" );
+            // the faces of these meshes are in the order of the ids, not of the handles
+            std::sort( sgids.begin(), sgids.end() );
+            std::sort( tgids.begin(), tgids.end() );
         }
         for( unsigned ifaces = 0; ifaces < faces.size(); ++ifaces )
         {
@@ -392,7 +396,8 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
                     break;
             }
 
-            // gidse[ifaces] = ifaces + 1;
+            // the global id in the file, or the order of creation where the mesh has none
+            gidse[ifaces] = ifaces + 1;
 
             if( storeParentInfo )
             {
@@ -412,9 +417,6 @@ ErrorCode TempestRemapper::convert_tempest_mesh_private( TempestMeshType /*meshT
 
         MB_CHK_SET_ERR( m_interface->tag_set_data( gidTag, &mbcells[0], mbcells.size(), &gidse[0] ),
                         "Can't set global_id tag" );
-#ifdef MOAB_HAVE_MPI
-        MB_CHK_SET_ERR( m_pcomm->assign_global_ids(mesh_set, 2, 1, false, true, false ), "Unable to set global IDs" );
-#endif
 
         if( storeParentInfo )
         {
@@ -1964,7 +1966,9 @@ static ErrorCode sum_cell_areas( Interface* mb,
 // the sphere: the overlap mesh then has the area of the other one.
 //
 // All ranks compare the same sums, so all of them repeat the intersection or none does.
-ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandle overlap_set, bool kdtree_search )
+ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker,
+                                                  EntityHandle overlap_set,
+                                                  Intx2Mesh::SearchMethod search )
 {
     const double sphere = 4. * M_PI, slack = 1.e-8;  // far above round-off, far below a lost cell
 
@@ -2016,11 +2020,8 @@ ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandl
         MB_CHK_ERR( m_interface->delete_entities( cells ) );
         MB_CHK_ERR( m_interface->delete_entities( points ) );
 
-        // the kd-tree search looks at all pairs, so use it for the repair in any case
         worker.set_complete_overlap( complete );
-        return kdtree_search || complete
-                   ? worker.intersect_meshes_kdtree( m_covering_source_set, m_target_set, overlap_set )
-                   : worker.intersect_meshes( m_covering_source_set, m_target_set, overlap_set );
+        return worker.intersect_all_targets( m_covering_source_set, m_target_set, overlap_set, search );
     };
 
     rval = intersect_again( true );MB_CHK_ERR( rval );
@@ -2045,7 +2046,7 @@ ErrorCode TempestRemapper::RecoverMissingOverlap( Intx2Mesh& worker, EntityHandl
     return MB_SUCCESS;
 }
 
-ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_tempest )
+ErrorCode TempestRemapper::ComputeOverlapMesh( Intx2Mesh::SearchMethod search, bool use_tempest )
 {
     const bool outputEnabled = ( this->rank == 0 );
     moab::DebugOutput dbgprint( std::cout, this->rank, 0 );
@@ -2084,21 +2085,15 @@ ErrorCode TempestRemapper::ComputeOverlapMesh( bool kdtree_search, bool use_temp
     else
     {
         // Now perform the actual parallel intersection between the source and the target meshes
-        if( kdtree_search )
-        {
-            if( outputEnabled ) dbgprint.printf( 0, "Computing intersection mesh with the Kd-tree search algorithm" );
-            MB_CHK_SET_ERR( mbintx->intersect_meshes_kdtree( m_covering_source_set, m_target_set, m_overlap_set ),
-                            "Can't compute the intersection of meshes on the sphere with kd-tree" );
-        }
-        else
-        {
-            if( outputEnabled )
-                dbgprint.printf( 0, "Computing intersection mesh with the advancing-front propagation algorithm" );
-            MB_CHK_SET_ERR( mbintx->intersect_meshes( m_covering_source_set, m_target_set, m_overlap_set ),
-                            "Can't compute the intersection of meshes on the sphere" );
-        }
+        if( outputEnabled )
+            dbgprint.printf( 0, "Computing intersection mesh with the %s",
+                             Intx2Mesh::SearchMethod::KDTREE == search  ? "Kd-tree search algorithm"
+                             : Intx2Mesh::SearchMethod::FRONT == search ? "advancing-front propagation algorithm"
+                                                                        : "grid search algorithm" );
+        MB_CHK_SET_ERR( mbintx->intersect_all_targets( m_covering_source_set, m_target_set, m_overlap_set, search ),
+                        "Can't compute the intersection of meshes on the sphere" );
         // not inside of the check, which would call it a second time after an error
-        const ErrorCode recovered = RecoverMissingOverlap( *mbintx, m_overlap_set, kdtree_search );
+        const ErrorCode recovered = RecoverMissingOverlap( *mbintx, m_overlap_set, search );
         MB_CHK_SET_ERR( recovered, "Can't complete the overlap mesh" );
 
 #ifdef MOAB_HAVE_MPI

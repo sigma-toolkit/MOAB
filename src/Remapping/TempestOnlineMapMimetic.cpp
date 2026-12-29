@@ -58,9 +58,7 @@ moab::ErrorCode measure_bulge( moab::Interface* mb, moab::EntityHandle set, doub
 
 /** Intersects the covering mesh with the target mesh by searching for all overlapping pairs.
  *
- * The advancing front goes from one source cell to the next inside a target cell, so it misses
- * pieces of an ocean mesh that land divides within that cell. The search first compares boxes
- * around the corners, with a margin set by the source cells only. The margin is widened here, so
+ * The search first compares boxes around the corners, with a margin set by the source cells only. The margin is widened here, so
  * that a target cell that bulges out of its box keeps all its pieces. Collective. */
 moab::ErrorCode intersect_all_pairs( moab::Interface* mb,
 #ifdef MOAB_HAVE_MPI
@@ -141,7 +139,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateMimeticEdgeWeights( double areaT
 #endif
                              worker, coveringSet, targetSet, overlapSet );
     MB_CHK_SET_ERR( found, "Failed to intersect the mimetic source and target meshes" );
-    const moab::ErrorCode recovered = m_remapper->RecoverMissingOverlap( worker, overlapSet, true );
+    const moab::ErrorCode recovered =
+        m_remapper->RecoverMissingOverlap( worker, overlapSet, moab::Intx2Mesh::SearchMethod::KDTREE );
     MB_CHK_SET_ERR( recovered, "Failed to complete the mimetic overlap mesh" );
 
     // EdgeSplits looks these diagnostic tags up by name (without MB_TAG_CREAT) and fails

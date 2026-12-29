@@ -1223,6 +1223,22 @@ ErrCode iMOAB_SetCoverageMethod( iMOAB_AppID pid, int* use_gnomonic );
 ErrCode iMOAB_SetOverlapRecovery( iMOAB_AppID pid, int* enabled );
 
 /**
+ * @brief Choose how the intersection finds the source cells near each target cell (k-d tree by default).
+ *
+ * The overlap mesh and its maps are the same in every bit for all three, if the k-d tree search finds
+ * everything. It misses overlap of very coarse meshes, and of small source patches inside of one target
+ * cell. The advancing front and the grid search find it, and take time that is linear in the number of
+ * cells. Either mesh can have holes, and be partitioned in any way.
+ *
+ * Call before iMOAB_ComputeMeshIntersectionOnSphere(), with the same value on all tasks.
+ *
+ * @param[in] pid (iMOAB_AppID) The unique pointer to the intersection application ID.
+ * @param[in] method (int*) 0 for the k-d tree, 1 for the advancing front, 2 for the grid search.
+ * @return ErrCode The error code indicating success or failure.
+ */
+ErrCode iMOAB_SetIntersectionSearch( iMOAB_AppID pid, int* method );
+
+/**
  * @brief Compute the source coverage mesh that completely encompasses the target surface mesh on a sphere.
  *
  * \note  This step involves communication and mesh movement such that target mesh elements are within the

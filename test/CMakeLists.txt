@@ -44,6 +44,7 @@ set( TESTS range_test.cpp
            arc_intx_tests.cpp
            intx_in_plane_test.cpp
            intx_on_sphere_test.cpp
+           intx_search_test.cpp
            mimetic_edge_map_test.cpp
            dual_test.cpp )
 
@@ -86,6 +87,12 @@ foreach( fname ${TESTS} )
   target_link_libraries( ${base} MOAB )
   add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
 endforeach()
+if( MOAB_HAVE_MPI AND MPIEXEC_MAX_NUMPROCS GREATER_EQUAL 4 )
+  foreach( np 2 4 )
+    add_test( intx_search_test_np${np} ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+              ${EXECUTABLE_OUTPUT_PATH}/intx_search_test ${MPIEXEC_POSTFLAGS} )
+  endforeach()
+endif()
 
 if(MOAB_HAVE_TEMPESTREMAP)
   set( MBTR_TESTS imoab_remap.cpp test_remapping.cpp mimetic_edge_map_convergence_test.cpp )

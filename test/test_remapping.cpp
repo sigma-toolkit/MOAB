@@ -52,6 +52,7 @@ void test_tempest_ico_create();
 void test_tempest_mpas_create();
 void test_tempest_overlap_combinations();
 void test_tempest_to_moab_convert();
+void test_tempest_to_moab_cell_ids();
 void test_overlap_recovery();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
@@ -74,6 +75,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_tempest_mpas_create );
     REGISTER_TEST( test_tempest_overlap_combinations );
     REGISTER_TEST( test_tempest_to_moab_convert );
+    REGISTER_TEST( test_tempest_to_moab_cell_ids );
 #endif
 
     // Full SCRIP map I/O round-trip via PnetCDF (no NetCDF required): generate meshes
@@ -380,6 +382,52 @@ void test_tempest_to_moab_convert()
     delete pcomm;
 #endif
     delete mbCore;
+}
+
+// Cell i of the TempestRemap mesh gets the global id i + 1. The triangles at the poles are created as another
+// type than the other cells, so the ids must not follow the handles.
+void test_tempest_to_moab_cell_ids()
+{
+    moab::Core mb;
+    // the remapper deletes the mesh
+    Mesh* mesh = new Mesh();
+    CHECK_EQUAL( 0, GenerateRLLMesh( *mesh, 12, 6, 0.0, 360.0, -90.0, 90.0, false, false, true, "", "", "", "", "NetCDF4",
+                                     false ) );
+    mesh->RemoveZeroEdges();
+#ifdef MOAB_HAVE_MPI
+    // each rank has the whole mesh, and keeps the same ids
+    moab::ParallelComm pcomm( &mb, MPI_COMM_WORLD, 0 );
+    moab::TempestRemapper remapper( &mb, &pcomm );
+#else
+    moab::TempestRemapper remapper( &mb );
+#endif
+    remapper.initialize();
+    remapper.SetMesh( moab::Remapper::SourceMesh, mesh );
+    CHECK_ERR( remapper.ConvertTempestMesh( moab::Remapper::SourceMesh ) );
+
+    moab::Range cells;
+    CHECK_ERR( mb.get_entities_by_dimension( remapper.GetMeshSet( moab::Remapper::SourceMesh ), 2, cells ) );
+    CHECK_EQUAL( mesh->faces.size(), cells.size() );
+    std::vector< char > seen( cells.size(), 0 );
+    for( moab::Range::iterator it = cells.begin(); it != cells.end(); ++it )
+    {
+        int id = 0;
+        CHECK_ERR( mb.tag_get_data( mb.globalId_tag(), &*it, 1, &id ) );
+        CHECK( id >= 1 && id <= (int)cells.size() && !seen[id - 1] );
+        seen[id - 1]     = 1;
+        const Face& face = mesh->faces[id - 1];
+        const moab::EntityHandle* conn;
+        int nnodes = 0;
+        CHECK_ERR( mb.get_connectivity( *it, conn, nnodes ) );
+        CHECK_EQUAL( (int)face.edges.size(), nnodes );
+        for( int k = 0; k < nnodes; k++ )
+        {
+            double x[3];
+            CHECK_ERR( mb.get_coords( conn + k, 1, x ) );
+            const Node& node = mesh->nodes[face[k]];
+            CHECK( x[0] == node.x && x[1] == node.y && x[2] == node.z );
+        }
+    }
 }
 
 #endif  // MOAB_HAVE_NETCDF

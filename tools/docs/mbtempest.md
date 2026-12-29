@@ -85,7 +85,8 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `-a`, `--advfront` | flag | off | Use advancing-front intersection instead of the Kd-tree algorithm. |
+| `--search <name>` | string | `kdtree` | How to find the source cells near each target cell. One of `kdtree`, `front`, `grid`. See the user guide, "Choosing the Intersection Search". |
+| `-a`, `--advfront` | flag | off | Same as `--search front`. |
 | `--gnomonic` | flag | off | Project to gnomonic plane when computing the coverage mesh. |
 | `--enforce_convexity` | flag | off | Check convexity of input meshes before intersection. |
 | `--rrmgrids` | flag | off | The source and target domains need not coincide (e.g. a regionally-refined mesh, or meshes with holes). Cell areas are taken from the actual overlap where a cell is only partially covered, and the covered fraction is reported. |

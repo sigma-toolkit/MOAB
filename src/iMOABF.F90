@@ -512,6 +512,12 @@ module iMOAB
         integer(c_int), intent(in) :: enabled
       end function iMOAB_SetOverlapRecovery
 
+      integer(c_int) function iMOAB_SetIntersectionSearch(pid, method) bind(C, name='iMOAB_SetIntersectionSearch')
+        use, intrinsic :: iso_c_binding, only: c_int
+        integer(c_int), intent(in) :: pid
+        integer(c_int), intent(in) :: method
+      end function iMOAB_SetIntersectionSearch
+
       integer(c_int) function iMOAB_WriteCoverageMesh(  pid,   prefix )&
                                                     bind(C, name='iMOAB_WriteCoverageMesh')
       use, intrinsic :: iso_c_binding, only: c_int, c_char

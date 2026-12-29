@@ -79,6 +79,7 @@ TESTS = range_test \
         arc_intx_tests \
         intx_in_plane_test \
         intx_on_sphere_test \
+        intx_search_test \
         mimetic_edge_map_test \
         mgen_test \
         gnom_project_test
@@ -201,6 +202,7 @@ spatial_locator_test_SOURCES = TestUtil.hpp spatial_locator_test.cpp
 mergemesh_test_SOURCES = mergemesh_test.cpp
 # intersection related tests
 intx_on_sphere_test_SOURCES = intx_on_sphere_test.cpp
+intx_search_test_SOURCES = intx_search_test.cpp
 intx_in_plane_test_SOURCES = intx_in_plane_test.cpp
 mimetic_edge_map_test_SOURCES = mimetic_edge_map_test.cpp
 spherical_area_test_SOURCES = spherical_area_test.cpp
