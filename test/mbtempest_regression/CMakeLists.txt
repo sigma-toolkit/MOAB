@@ -58,6 +58,11 @@ set(MBCMPMAPS_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpmaps)
 set(MBPART_EXE ${EXECUTABLE_OUTPUT_PATH}/mbpart)
 set(MBCMPFILES_EXE ${EXECUTABLE_OUTPUT_PATH}/mbcmpfiles)
 
+# Land mask, stencil and apply checks for the masked high-order FV cases
+add_executable(masked_stencil_tool masked_stencil_tool.cpp)
+target_link_libraries(masked_stencil_tool MOAB)
+set(MASKED_STENCIL_TOOL_EXE ${EXECUTABLE_OUTPUT_PATH}/masked_stencil_tool)
+
 # Each (source, target) pair is partitioned once PER RANK COUNT, into exactly that many parts.
 #
 # Sharing one 12-part file across every rank count was tried and reverted: READ_PART gives a
@@ -1122,6 +1127,91 @@ add_map_compare_test(CHECK_FIELDS
   TOL 0.0
   LABELS "mbtempest_parallel"
   DEPENDS "mbtempest_remap_ne30_icod30_fv_fv_o4;mbtempest_remap_ne30_icod30_fv_fv_o4_np4")
+
+# --- Masked high-order FV-FV ----------------------------------------------------------
+# A land mask (GRID_IMASK == 0 on two overlapping caps, with a lake) on the ne30 source.
+# Coastal cells must build their order 2 and 3 stencils from wet cells only, and those stencils
+# must not depend on the decomposition: every stencil a rank builds is the serial one, entry
+# for entry (MBTEMPEST_DUMP_STENCIL), the maps agree bit for bit, and so do the applied
+# fields (MBTEMPEST_DUMP_APPLY). The checks need masked_stencil_tool and the dump variables,
+# which the manifest replayer has neither of, so this block runs under CTest only.
+set(MBT_RECORD_SUSPENDED TRUE)
+
+add_test(NAME mbtempest_mask_ne30
+  COMMAND ${MASKED_STENCIL_TOOL_EXE} mask ne30.h5m ne30m.h5m
+  WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+set_tests_properties(mbtempest_mask_ne30 PROPERTIES LABELS "mbtempest;mbtempest_remap" TIMEOUT 120)
+_mbt_require_meshes(mbtempest_mask_ne30)
+_mbt_claim_output(mbtempest_mask_ne30 ne30m.h5m)
+
+foreach(_np 2 4)
+  add_partition_test(NAME mbtempest_partition_ne30m_icod30_np${_np}
+    NPROCS ${_np}
+    TARGET icod30.h5m SOURCE ne30m.h5m
+    OUTPUT_TARGET icod30_part${_np}_ne30m_icod30.h5m
+    LABELS "mbtempest_remap"
+    OUTPUT_INFERRED ne30m_inferred${_np}_ne30m_icod30.h5m
+    DEPENDS mbtempest_mask_ne30)
+endforeach()
+
+foreach(_o 2 3)
+  set(_case ne30m_icod30_fv_fv_o${_o})
+  add_mbtempest_test(NAME mbtempest_remap_${_case}
+    ARGS -t 5 -l ne30m.h5m -l icod30.h5m -w --checkmap -m fv -m fv -o ${_o} -o ${_o} --verify --var SH
+         -f map_${_case}.nc
+    LABELS "mbtempest_remap"
+    DEPENDS mbtempest_mask_ne30)
+  set_tests_properties(mbtempest_remap_${_case} PROPERTIES
+    ENVIRONMENT "MBTEMPEST_DUMP_STENCIL=stencil_${_case};MBTEMPEST_DUMP_APPLY=apply_${_case}")
+
+  # no stencil holds or belongs to a land cell
+  add_test(NAME mbtempest_stencil_${_case}
+    COMMAND ${MASKED_STENCIL_TOOL_EXE} stencil ne30m.h5m stencil_${_case}.0
+    WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+  set_tests_properties(mbtempest_stencil_${_case} PROPERTIES
+    LABELS "mbtempest;mbtempest_verify" TIMEOUT 120 DEPENDS mbtempest_remap_${_case})
+  _mbt_link_deps(mbtempest_stencil_${_case} "mbtempest_remap_${_case};mbtempest_mask_ne30")
+
+  foreach(_np 2 4)
+    add_mbtempest_mpi_test(NAME mbtempest_remap_${_case}_np${_np}
+      NPROCS ${_np}
+      ARGS -t 5 -l ne30m_inferred${_np}_ne30m_icod30.h5m -l icod30_part${_np}_ne30m_icod30.h5m -w --checkmap
+           -m fv -m fv -o ${_o} -o ${_o} --verify --var SH -f map_${_case}_np${_np}.nc
+      LABELS "mbtempest_remap"
+      DEPENDS "mbtempest_partition_ne30m_icod30_np${_np}")
+    if(TEST mbtempest_remap_${_case}_np${_np})
+      set_tests_properties(mbtempest_remap_${_case}_np${_np} PROPERTIES
+        ENVIRONMENT "MBTEMPEST_DUMP_STENCIL=stencil_${_case}_np${_np};MBTEMPEST_DUMP_APPLY=apply_${_case}_np${_np}")
+      math(EXPR _last "${_np} - 1")
+      set(_stencils "")
+      set(_applies "")
+      foreach(_r RANGE ${_last})
+        list(APPEND _stencils stencil_${_case}_np${_np}.${_r})
+        list(APPEND _applies apply_${_case}_np${_np}.0.${_r})
+      endforeach()
+      set(_deps "mbtempest_remap_${_case};mbtempest_remap_${_case}_np${_np}")
+      add_test(NAME mbtempest_stencil_${_case}_serial_vs_np${_np}
+        COMMAND ${MASKED_STENCIL_TOOL_EXE} stencil ne30m.h5m stencil_${_case}.0 ${_stencils}
+        WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+      add_test(NAME mbtempest_apply_${_case}_serial_vs_np${_np}
+        COMMAND ${MASKED_STENCIL_TOOL_EXE} apply apply_${_case}.0.0 ${_applies}
+        WORKING_DIRECTORY ${MBTEMPEST_TEST_DIR})
+      foreach(_t mbtempest_stencil_${_case}_serial_vs_np${_np} mbtempest_apply_${_case}_serial_vs_np${_np})
+        set_tests_properties(${_t} PROPERTIES
+          LABELS "mbtempest;mbtempest_parallel;mbtempest_verify" TIMEOUT 120 DEPENDS "${_deps}")
+        _mbt_link_deps(${_t} "${_deps}")
+      endforeach()
+    endif()
+    add_map_compare_test(CHECK_FIELDS
+      NAME mbtempest_compare_${_case}_serial_vs_np${_np}
+      MAP1 ${MBTEMPEST_TEST_DIR}/map_${_case}.nc
+      MAP2 ${MBTEMPEST_TEST_DIR}/map_${_case}_np${_np}.nc
+      TOL 0.0
+      LABELS "mbtempest_parallel"
+      DEPENDS "mbtempest_remap_${_case};mbtempest_remap_${_case}_np${_np}")
+  endforeach()
+endforeach()
+unset(MBT_RECORD_SUSPENDED)
 
 # ==============================================================================
 # Category 3: CGLL-FV Remapping (serial only for now)

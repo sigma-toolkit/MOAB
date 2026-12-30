@@ -208,6 +208,55 @@ class TempestOnlineMap : public OfflineMap
     ///	</summary>
     void LinearRemapFVtoFV_Tempest_MOAB( int nOrder );
 
+  public:
+    ///	<summary>
+    ///		Rings a masked FV source may grow beyond the order of the reconstruction to find
+    ///     enough wet faces; the stencil distance is capped at nOrder + this. A halo for such a
+    ///     source needs at least that many layers (mbtempest uses one more).
+    ///	</summary>
+    static constexpr int kMaskedStencilExtraRings = 2;
+
+    ///	<summary>
+    ///		Edge-adjacency ring stencil of face iFaceInitial over the faces whose mask is
+    ///     nonzero (an empty mask means all faces): TempestRemap's GetAdjacentFaceVectorByEdge
+    ///     with masked faces treated like InvalidFace. Faces of a ring are visited in ascending
+    ///     (gid, local index), so the result depends on global ids and connectivity only; with
+    ///     no masked face and gid ascending in local index it is identical to
+    ///     GetAdjacentFaceVectorByEdge. Returns false when fewer than nRequiredFaceSetSize faces
+    ///     lie within stencil distance nMaxDistance (the face itself is at distance 1).
+    ///     reachedInvalidFace, if given, is set when the walk met a mesh or coverage boundary.
+    ///	</summary>
+    static bool GetAdjacentWetFaceVectorByEdge( const Mesh& mesh,
+                                                const std::vector< int >& mask,
+                                                const std::vector< int >& gid,
+                                                int iFaceInitial,
+                                                int nRequiredFaceSetSize,
+                                                int nMaxDistance,
+                                                std::vector< std::pair< int, int > >& vecFaces,
+                                                bool* reachedInvalidFace = nullptr );
+
+    ///	<summary>
+    ///		Per-rank counts from the last LinearRemapFVtoFV_Tempest_MOAB call, over source
+    ///     cells with overlap: stencils short of wet faces (mapped at first order), fit
+    ///     inversions that failed (also first order), masked stencils whose walk met an
+    ///     InvalidFace (a mesh boundary, or the coverage boundary when the halo is too thin),
+    ///     and masked stencils widened by a ring after a singular fit.
+    ///	</summary>
+    struct FVStencilStats
+    {
+        unsigned long nShortStencil    = 0;
+        unsigned long nFitFailed       = 0;
+        unsigned long nReachedBoundary = 0;
+        unsigned long nWidened         = 0;
+    };
+    const FVStencilStats& GetFVStencilStats() const
+    {
+        return m_fvStencilStats;
+    }
+
+  private:
+    FVStencilStats m_fvStencilStats;
+
     ///	<summary>
     ///		Bilinear FV->FV interpolation on the dual of the source mesh, computed from the
     ///		rank-local coverage mesh with a completeness certificate on every dual face used, so

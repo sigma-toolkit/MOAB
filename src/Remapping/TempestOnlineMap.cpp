@@ -1019,6 +1019,50 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
 
             // Update coverage source mesh areas as well.
             m_meshInputCov->CalculateFaceAreas( mapOptions.fSourceConcave );
+
+            // Land/sea mask of the coverage mesh, in m_meshInputCov face order. Filled only when
+            // some source cell, on any rank, has GRID_IMASK == 0, and then on every rank (a rank
+            // without the tag gets all ones), so that every rank builds its stencils the same
+            // way. An all-wet or untagged source leaves vecMask empty: nothing changes for it.
+            // Collective.
+            {
+                m_meshInputCov->vecMask.clear();
+                const std::vector< EntityHandle >& covH =
+                    m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+                std::vector< int > covMask;
+                int anyMasked = 0;
+                Tag imaskTag  = nullptr;
+                if( covH.size() &&
+                    MB_SUCCESS == m_interface->tag_get_handle( "GRID_IMASK", 1, MB_TYPE_INTEGER, imaskTag ) )
+                {
+                    covMask.assign( covH.size(), 1 );
+                    // a dense tag with no default reports MB_TAG_NOT_FOUND for unset cells: wet
+                    if( MB_SUCCESS != m_interface->tag_get_data( imaskTag, covH.data(), covH.size(), covMask.data() ) )
+                        covMask.assign( covH.size(), 1 );
+                    for( int v : covMask )
+                        if( v == 0 )
+                        {
+                            anyMasked = 1;
+                            break;
+                        }
+                }
+#ifdef MOAB_HAVE_MPI
+                if( m_pcomm && is_parallel )
+                {
+                    int localMasked = anyMasked;
+                    MPI_Allreduce( &localMasked, &anyMasked, 1, MPI_INT, MPI_MAX, m_pcomm->comm() );
+                }
+#endif
+                if( anyMasked )
+                {
+                    if( covH.size() != m_meshInputCov->faces.size() )
+                        MB_SET_ERR( MB_FAILURE, "coverage entities (" << covH.size()
+                                                                      << ") do not match the coverage mesh ("
+                                                                      << m_meshInputCov->faces.size() << " faces)" );
+                    if( covMask.empty() ) covMask.assign( m_meshInputCov->faces.size(), 1 );
+                    m_meshInputCov->vecMask = covMask;
+                }
+            }
         }
 
         if( !m_bPointCloudTarget )
@@ -1401,6 +1445,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             else
             {
                 if( is_root ) dbgprint.printf( 0, "Calculating conservative FV-FV map\n" );
+                m_fvStencilStats = FVStencilStats();
                 if( m_meshInputCov->faces.size() )
                 {
 #ifdef USE_NATIVE_TEMPESTREMAP_ROUTINES
@@ -1409,6 +1454,32 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
 #else
                     LinearRemapFVtoFV_Tempest_MOAB( ( mapOptions.fMonotone ? 1 : mapOptions.nPin ) );
 #endif
+                }
+
+                // A source cell in a ghost halo is visited on several ranks, so these sums count
+                // stencil builds, not distinct cells; a serial run gives the cell counts.
+                const int nOrderFV = ( mapOptions.fMonotone ? 1 : mapOptions.nPin );
+                if( nOrderFV > 1 )
+                {
+                    unsigned long counts[4]  = { m_fvStencilStats.nShortStencil, m_fvStencilStats.nFitFailed,
+                                                 m_fvStencilStats.nReachedBoundary, m_fvStencilStats.nWidened };
+                    unsigned long gcounts[4] = { counts[0], counts[1], counts[2], counts[3] };
+#ifdef MOAB_HAVE_MPI
+                    if( m_pcomm && is_parallel )
+                        MPI_Reduce( counts, gcounts, 4, MPI_UNSIGNED_LONG, MPI_SUM, 0, m_pcomm->comm() );
+#endif
+                    const bool srcMasked = !m_meshInputCov->vecMask.empty();
+                    if( is_root && ( srcMasked || gcounts[1] ) )
+                        dbgprint.printf( 0,
+                                         "FV order %d stencils%s: %lu short of wet faces and %lu with a singular fit, "
+                                         "both mapped at first order; %lu widened by a ring to a regular fit\n",
+                                         nOrderFV, srcMasked ? " (masked source)" : "", gcounts[0], gcounts[1],
+                                         gcounts[3] );
+                    if( is_root && srcMasked && gcounts[2] )
+                        dbgprint.printf( 0,
+                                         "FV order %d: %lu masked stencils met a mesh or coverage boundary; on a "
+                                         "closed source mesh the halo is too thin to be decomposition independent\n",
+                                         nOrderFV, gcounts[2] );
                 }
             }
         }
