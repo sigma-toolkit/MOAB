@@ -183,6 +183,13 @@ mark_as_advanced(
 
 if ( ENABLE_FORTRAN )
   include (${CMAKE_ROOT}/Modules/CMakeDetermineFortranCompiler.cmake)
+elseif ( ENABLE_TEMPESTREMAP )
+  # TempestRemap calls LAPACK directly, so BLAS/LAPACK stay required. FindBLAS/FindLAPACK
+  # need only C, and MOAB calls LAPACK through name_ symbols when Fortran mangling is unknown.
+  if ( NOT ENABLE_BLASLAPACK )
+    message(STATUS "Enabling BLAS/LAPACK: required by TempestRemap, even with Fortran disabled")
+    set( ENABLE_BLASLAPACK ON )
+  endif ()
 else ()
   # If Fortran is disabled, then disable BLAS/LAPACK by default as well
   message(STATUS "Disabling BLAS/LAPACK discovery as Fortran has been disabled by user")
@@ -362,9 +369,6 @@ if ( ENABLE_BLASLAPACK  )
 
   # Find LAPACK
   FIND_PACKAGE(LAPACK ${_moab_blaslapack_required})
-  if (LAPACK_FOUND)
-    set(ENABLE_FORTRAN ON)
-  endif(LAPACK_FOUND)
 
   SET_VARS_IF_FOUND(LAPACK RECOMMENDED "LAPACK library" "Native LAPACK implementations" LAPACK_INCLUDES LAPACK_LIBRARIES )
   if (BLAS_FOUND AND LAPACK_FOUND)
