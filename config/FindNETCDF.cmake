@@ -47,15 +47,28 @@ if (NC_CONFIG_EXECUTABLE)
         OUTPUT_VARIABLE NETCDF_INCLUDES
         OUTPUT_STRIP_TRAILING_WHITESPACE
     )
+    # A shared libnetcdf carries its own dependencies: link it alone. Only a
+    # static one needs everything `nc-config --libs --static` lists (which also
+    # repeats the LDFLAGS NetCDF was built with).
     execute_process(
-        COMMAND ${NC_CONFIG_EXECUTABLE} --libs --static
-        OUTPUT_VARIABLE NETCDF_LIBRARIES_RAW
+        COMMAND ${NC_CONFIG_EXECUTABLE} --libdir
+        OUTPUT_VARIABLE _nc_libdir
         OUTPUT_STRIP_TRAILING_WHITESPACE
     )
-
-    include(ResolveCompilerPaths)
-    # Resolve libraries from the raw string
-    RESOLVE_LIBRARIES(NETCDF_LIBRARIES "${NETCDF_LIBRARIES_RAW}")
+    find_library(NETCDF_SHARED_LIBRARY NAMES netcdf
+        PATHS "${_nc_libdir}" NO_DEFAULT_PATH)
+    if (NETCDF_SHARED_LIBRARY AND NOT NETCDF_SHARED_LIBRARY MATCHES "\\${CMAKE_STATIC_LIBRARY_SUFFIX}$")
+        set(NETCDF_LIBRARIES "${NETCDF_SHARED_LIBRARY}")
+    else ()
+        execute_process(
+            COMMAND ${NC_CONFIG_EXECUTABLE} --libs --static
+            OUTPUT_VARIABLE NETCDF_LIBRARIES_RAW
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+        include(ResolveCompilerPaths)
+        # Resolve libraries from the raw string
+        RESOLVE_LIBRARIES(NETCDF_LIBRARIES "${NETCDF_LIBRARIES_RAW}")
+    endif ()
 
 else(NC_CONFIG_EXECUTABLE)
 

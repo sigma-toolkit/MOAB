@@ -45,7 +45,11 @@ set( TESTS range_test.cpp
            intx_in_plane_test.cpp
            intx_on_sphere_test.cpp
            intx_sliver_test.cpp
-           dual_test.cpp )
+           dual_test.cpp
+           test_determinism.cpp
+           hireconst_test.cpp
+           mgen_test.cpp
+           gnom_project_test.cpp )
 
 if(MOAB_HAVE_HDF5)
   set( TESTS ${TESTS}
@@ -86,6 +90,31 @@ foreach( fname ${TESTS} )
   target_link_libraries( ${base} MOAB )
   add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
 endforeach()
+
+# High-order reconstruction on a uniformly refined mesh (needs the geometry helper)
+add_executable( uref_hirec_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp uref_hirec_test.cpp geomObject.cpp )
+set_target_properties( uref_hirec_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+target_link_libraries( uref_hirec_test MOAB )
+add_test( uref_hirec_test ${EXECUTABLE_OUTPUT_PATH}/uref_hirec_test )
+
+# kd-tree utilities the autotools build compiles with the tests (not run as tests)
+foreach( base kd_tree_tool kd_tree_time )
+  add_executable( ${base} ${base}.cpp )
+  set_target_properties( ${base} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DIS_BUILDING_MB" )
+  target_link_libraries( ${base} MOAB )
+endforeach()
+
+# iMOAB from Fortran (the C version is imoab_test above)
+if( MOAB_HAVE_HDF5 AND ENABLE_FORTRAN AND NOT MOAB_FORCE_32_BIT_HANDLES )
+  add_executable( imoab_testF imoab_testF.F90 )
+  set_property( TARGET imoab_testF PROPERTY LINKER_LANGUAGE Fortran )
+  target_compile_definitions( imoab_testF PRIVATE "MESHDIR2=\"${MOAB_ABSSRC_DIR}/MeshFiles/unittest\"" )
+  target_link_libraries( imoab_testF MOAB )
+  if( MOAB_HAVE_MPI )
+    target_link_libraries( imoab_testF ${MPI_Fortran_LIBRARIES} )
+  endif()
+  add_test( imoab_testF ${EXECUTABLE_OUTPUT_PATH}/imoab_testF )
+endif()
 
 if(MOAB_HAVE_TEMPESTREMAP)
   set( MBTR_TESTS imoab_remap.cpp test_remapping.cpp )
@@ -132,8 +161,8 @@ set_target_properties( Test_MBMeshSet PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAG
 target_link_libraries( Test_MBMeshSet MOAB  )
 add_test( Test_MBMeshSet ${EXECUTABLE_OUTPUT_PATH}/Test_MBMeshSet )
 
+find_program( ZCAT_EXE NAMES zcat gzcat )
 if(ZCAT_EXE AND NOT WIN32)
-  find_program( ZCAT_EXE NAMES zcap ZCAT PATHS /bin /usr/bin )
   add_custom_command( OUTPUT mb_big_test.g
                       COMMAND ${ZCAT_EXE} < ${MOAB_SOURCE_DIR}/MeshFiles/unittest/mb_big_test.g.gz > mb_big_test.g
                       DEPENDS ${MOAB_SOURCE_DIR}/MeshFiles/unittest/mb_big_test.g.gz )
@@ -167,8 +196,10 @@ set_target_properties( mbcn_test PROPERTIES
 target_link_libraries( mbcn_test MOAB  )
 add_test( mbcn_test ${EXECUTABLE_OUTPUT_PATH}/mbcn_test )
 
-add_executable( file_options_test ${CMAKE_SOURCE_DIR}/src/FileOptions.cpp )
-set_source_files_properties( ${CMAKE_SOURCE_DIR}/src/FileOptions.cpp
+# Same test program as autotools; compiling src/FileOptions.cpp again with -DTEST would put a
+# second copy of moab::FileOptions next to the one in libMOAB.
+add_executable( file_options_test fileopts_test.cpp )
+set_source_files_properties( fileopts_test.cpp
                              COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
 target_link_libraries( file_options_test MOAB  )
 add_test( file_options_test ${EXECUTABLE_OUTPUT_PATH}/file_options_test )
@@ -388,6 +419,61 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
 
   endif()
 
+
+  # The parallel tests of test/parallel/Makefile.am, run as autotools runs them: 2 ranks, no arguments.
+  function( moab_add_parallel_test base )
+    cmake_parse_arguments( _pt "" "" "SOURCES" ${ARGN} )
+    if( NOT _pt_SOURCES )
+      set( _pt_SOURCES parallel/${base}.cpp )
+    endif()
+    add_executable( ${base} ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp ${_pt_SOURCES} )
+    target_include_directories( ${base} PRIVATE ${CMAKE_SOURCE_DIR}/test/parallel ${CMAKE_SOURCE_DIR}/src/IntxMesh
+                                ${CMAKE_SOURCE_DIR}/src/io/mhdf/include )
+    set_target_properties( ${base} PROPERTIES COMPILE_FLAGS
+      "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST -DIS_BUILDING_MB -DSRCDIR=${CMAKE_SOURCE_DIR}/test/parallel" )
+    target_link_libraries( ${base} MOAB )
+    add_test( NAME ${base}
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} 2 ${MPIEXEC_PREFLAGS} $<TARGET_FILE:${base}> ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( ${base} PROPERTIES PROCESSORS 2 TIMEOUT 600 )
+  endfunction()
+
+  foreach( base pcomm_unit scdtest par_spatial_locator_test uber_parallel_test hireconst_test_parallel )
+    moab_add_parallel_test( ${base} )
+  endforeach()
+  if( MOAB_HAVE_HDF5_PARALLEL )
+    foreach( base parallel_hdf5_test parallel_write_test augment_with_ghosts migrate_test ghost_thin_layers
+                  commgraph_test par_intx_sph )
+      moab_add_parallel_test( ${base} )
+    endforeach()
+    moab_add_parallel_test( parallel_adj SOURCES adj_moab_test.cpp )
+    moab_add_parallel_test( uref_hirec_test_parallel SOURCES parallel/uref_hirec_test_parallel.cpp geomObject.cpp )
+    if( MOAB_HAVE_ZOLTAN )
+      moab_add_parallel_test( migrate_nontrivial )
+    endif()
+    if( MOAB_HAVE_TEMPESTREMAP AND MOAB_HAVE_NETCDF )
+      moab_add_parallel_test( test_mapweights_bcast )
+    endif()
+  endif()
+  if( MOAB_HAVE_NETCDF OR MOAB_HAVE_PNETCDF )
+    foreach( base scdpart ucdtrvpart read_esmf )
+      moab_add_parallel_test( ${base} )
+    endforeach()
+    moab_add_parallel_test( read_nc_par SOURCES io/read_nc.cpp )
+  endif()
+  if( MOAB_HAVE_PNETCDF )
+    moab_add_parallel_test( write_nc_par SOURCES io/write_nc.cpp )
+  endif()
+
+  # Parallel utilities the autotools build compiles with the tests (not run as tests)
+  set( _moab_par_utils partcheck structured3 )
+  if( MOAB_HAVE_HDF5_PARALLEL )
+    list( APPEND _moab_par_utils parmerge )
+  endif()
+  foreach( base ${_moab_par_utils} )
+    add_executable( ${base} parallel/${base}.cpp )
+    set_target_properties( ${base} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DIS_BUILDING_MB" )
+    target_link_libraries( ${base} MOAB )
+  endforeach()
 
 endif ( MOAB_HAVE_MPI AND MPI_FOUND )
 

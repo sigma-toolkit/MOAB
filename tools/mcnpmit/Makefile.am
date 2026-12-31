@@ -5,3 +5,5 @@ mcnpmit_SOURCES = mcnpmit.hpp mcnpmit.cpp main.cpp
 mcnpmit_LDADD = $(top_builddir)/tools/mbcoupler/libmbcoupler.la $(top_builddir)/src/libMOAB.la
 
 DISTCLEANFILES = a.out
+
+EXTRA_DIST = CMakeLists.txt
