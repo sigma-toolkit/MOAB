@@ -21,6 +21,8 @@
 #include "MBTagConventions.hpp"
 #include "MBParallelConventions.h"
 #include "moab/ParallelComm.hpp"
+#include "moab/ProcConfig.hpp"
+#include "moab/TupleList.hpp"
 #include "moab/CN.hpp"
 #include "moab/Range.hpp"
 #include "moab/CpuTimer.hpp"
@@ -287,6 +289,88 @@ WriteHDF5Parallel::~WriteHDF5Parallel()
     if( pcommAllocated && myPcomm ) delete myPcomm;
 }
 
+ErrorCode WriteHDF5Parallel::adopt_unwritten_entities( const Range& nonowned )
+{
+    adoptedEnts.clear();
+    adoptedCopies.clear();
+
+    // Tell every other process that shares an entity that this one exports it.
+    Range exported = nodeSet.range;
+    for( std::list< ExportSet >::const_iterator i = exportList.begin(); i != exportList.end(); ++i )
+        exported.merge( i->range );
+    Range shared;
+    ErrorCode rval = myPcomm->filter_pstatus( exported, PSTATUS_SHARED, PSTATUS_AND, -1, &shared );
+    CHECK_MB( rval );
+    shared.merge( nonowned );
+
+    const int rank = myPcomm->proc_config().proc_rank();
+    std::map< EntityHandle, std::vector< std::pair< int, EntityHandle > > > sharers;  // of the nonowned ones
+    std::vector< std::pair< int, EntityHandle > > messages;
+    for( Range::const_iterator i = shared.begin(); i != shared.end(); ++i )
+    {
+        int procs[MAX_SHARING_PROCS];
+        EntityHandle handles[MAX_SHARING_PROCS];
+        unsigned char pstatus;
+        unsigned int count;
+        rval = myPcomm->get_sharing_data( *i, procs, handles, pstatus, count );
+        CHECK_MB( rval );
+        for( unsigned int j = 0; j < count; ++j )
+        {
+            if( procs[j] == rank ) continue;
+            messages.push_back( std::make_pair( procs[j], handles[j] ) );
+            if( pstatus & PSTATUS_NOT_OWNED ) sharers[*i].push_back( messages.back() );
+        }
+    }
+    TupleList tuples;
+    tuples.initialize( 1, 0, 1, 0, messages.size() + 1 );
+    tuples.enableWriteAccess();
+    for( size_t i = 0; i < messages.size(); ++i )
+    {
+        tuples.vi_wr[i]  = messages[i].first;
+        tuples.vul_wr[i] = messages[i].second;
+        tuples.inc_n();
+    }
+    rval = myPcomm->proc_config().crystal_router()->gs_transfer( 1, tuples, 0 );
+    CHECK_MB( rval );
+
+    // The owner writes an entity if it exports it. Otherwise the lowest rank that does.
+    std::map< EntityHandle, std::set< int > > exporters;
+    for( unsigned int i = 0; i < tuples.get_n(); ++i )
+        exporters[tuples.vul_rd[i]].insert( tuples.vi_rd[i] );
+    for( Range::const_iterator i = nonowned.begin(); i != nonowned.end(); ++i )
+    {
+        int owner;
+        rval = myPcomm->get_owner( *i, owner );
+        CHECK_MB( rval );
+        const std::set< int >& others = exporters[*i];
+        if( others.count( owner ) || ( !others.empty() && *others.begin() < rank ) ) continue;
+        adoptedEnts.insert( *i );
+        const std::vector< std::pair< int, EntityHandle > >& copies = sharers[*i];
+        for( size_t j = 0; j < copies.size(); ++j )
+            if( others.count( copies[j].first ) ) adoptedCopies.push_back( std::make_pair( *i, copies[j] ) );
+    }
+    return MB_SUCCESS;
+}
+
+ErrorCode WriteHDF5Parallel::send_adopted_file_ids( std::map< EntityHandle, EntityHandle >& received )
+{
+    TupleList tuples;
+    tuples.initialize( 1, 0, 2, 0, adoptedCopies.size() + 1 );
+    tuples.enableWriteAccess();
+    for( size_t i = 0; i < adoptedCopies.size(); ++i )
+    {
+        tuples.vi_wr[i]          = adoptedCopies[i].second.first;
+        tuples.vul_wr[2 * i]     = adoptedCopies[i].second.second;
+        tuples.vul_wr[2 * i + 1] = idMap.find( adoptedCopies[i].first );
+        tuples.inc_n();
+    }
+    ErrorCode rval = myPcomm->proc_config().crystal_router()->gs_transfer( 1, tuples, 0 );
+    CHECK_MB( rval );
+    for( unsigned int i = 0; i < tuples.get_n(); ++i )
+        received[tuples.vul_rd[2 * i]] = tuples.vul_rd[2 * i + 1];
+    return MB_SUCCESS;
+}
+
 // The parent WriteHDF5 class has ExportSet structs that are
 // populated with the entities to be written, grouped by type
 // (and for elements, connectivity length).  This function:
@@ -312,6 +396,7 @@ ErrorCode WriteHDF5Parallel::gather_interface_meshes( Range& nonowned )
     if( MB_SUCCESS != result ) return error( result );
     nodeSet.range = subtract( nodeSet.range, nonowned );
 
+    std::vector< Range > nonownedElems;
     for( std::list< ExportSet >::iterator eiter = exportList.begin(); eiter != exportList.end(); ++eiter )
     {
         Range tmpset;
@@ -319,6 +404,20 @@ ErrorCode WriteHDF5Parallel::gather_interface_meshes( Range& nonowned )
         if( MB_SUCCESS != result ) return error( result );
         eiter->range = subtract( eiter->range, tmpset );
         nonowned.merge( tmpset );
+        nonownedElems.push_back( tmpset );
+    }
+
+    // The owner of a shared entity may not export it, for example when only a subset of the mesh
+    // is written. One of the processes that do export it has to write it then.
+    result = adopt_unwritten_entities( nonowned );
+    if( MB_SUCCESS != result ) return error( result );
+    if( !adoptedEnts.empty() )
+    {
+        nonowned = subtract( nonowned, adoptedEnts );
+        nodeSet.range.merge( adoptedEnts.subset_by_type( MBVERTEX ) );
+        size_t k = 0;
+        for( std::list< ExportSet >::iterator eiter = exportList.begin(); eiter != exportList.end(); ++eiter, ++k )
+            eiter->range.merge( intersect( nonownedElems[k], adoptedEnts ) );
     }
 
     dbgOut.print( 3, "Post-interface mesh:\n" );
@@ -434,6 +533,10 @@ ErrorCode WriteHDF5Parallel::parallel_create_file( const char* filename,
     dbgOut.tprint( 1, "communicating file ids\n" );
     topState.start( "communicating file ids" );
     rval = exchange_file_ids( nonlocal );
+    // A failure on one process must stop all of them, or the others wait forever in the next step.
+    int failed = MB_SUCCESS != rval, any_failed = 0;
+    MPI_Allreduce( &failed, &any_failed, 1, MPI_INT, MPI_MAX, myPcomm->proc_config().proc_comm() );
+    if( any_failed && !failed ) rval = MB_FAILURE;
     topState.end( rval );
     if( MB_SUCCESS != rval ) return error( rval );
     if( times ) times[FILEID_EXCHANGE_TIME] = timer.time_elapsed();
@@ -2334,9 +2437,19 @@ ErrorCode WriteHDF5Parallel::exchange_file_ids( const Range& nonlocal )
         return error( rval );
     }
 
+    std::map< EntityHandle, EntityHandle > adopted_ids;
+    rval = send_adopted_file_ids( adopted_ids );
+    if( MB_SUCCESS != rval )
+    {
+        iFace->tag_delete( file_id_tag );
+        return error( rval );
+    }
+
     j = file_id_vect.begin();
     for( i = nonlocal.begin(); i != nonlocal.end(); ++i, ++j )
     {
+        const std::map< EntityHandle, EntityHandle >::const_iterator adopted = adopted_ids.find( *i );
+        if( adopted != adopted_ids.end() ) *j = adopted->second;
         if( *j == 0 )
         {
             int owner = -1;
@@ -2367,6 +2480,7 @@ ErrorCode WriteHDF5Parallel::exchange_file_ids( const Range& nonlocal )
     // Check that writer is correct with regards to which entities
     // that it owns by verifying that the file ids that we thought
     // we were sending where not received instead
+    imesh = subtract( imesh, adoptedEnts );
     file_id_vect.resize( imesh.size() );
     rval = iFace->tag_get_data( file_id_tag, imesh, file_id_vect.data() );
     if( MB_SUCCESS != rval )
