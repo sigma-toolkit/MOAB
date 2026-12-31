@@ -101,7 +101,7 @@ enum NcBackend
     NCB_NETCDF_SERIAL = 1,  ///< Plain nc_*, single rank or rank-0 reads
     NCB_PNETCDF       = 2,  ///< ncmpi_*, classic CDF-1/2/5 parallel
     NCB_NETCDF_PAR    = 3,  ///< nc_*_par, parallel HDF5 / parallel CDF (when libnetcdf has PNetCDF backend)
-    NCB_BUFFERED      = 4   ///< nc_* on rank 0, MPI scatter/broadcast on every read
+    NCB_BUFFERED      = 4   ///< nc_* on rank 0; reads scatter from it, collective writes gather to it
 };
 
 /// File format detected from the on-disk magic bytes. Independent of

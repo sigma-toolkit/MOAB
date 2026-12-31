@@ -202,6 +202,7 @@ test/parallel/pcomm_unit
 test/parallel/read_nc_par
 test/parallel/scdpart
 test/parallel/scdtest
+test/parallel/ncdispatch_buffered_write
 test/parallel/structured3
 test/parallel/uber_parallel_test
 test/parallel/ucdtrvpart
