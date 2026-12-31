@@ -228,6 +228,7 @@ ucdtrvpart_SOURCES = ucdtrvpart.cpp
 mpastrvpart_SOURCES = mpastrvpart.cpp
 read_esmf_SOURCES = read_esmf.cpp
 gcrm_par_SOURCES = gcrm_par.cpp
+ncdispatch_buffered_write_SOURCES = ncdispatch_buffered_write.cpp
 write_nc_par_SOURCES = ../io/write_nc.cpp
 par_spatial_locator_test_SOURCES = par_spatial_locator_test.cpp
 parallel_adj_SOURCES = ../adj_moab_test.cpp
