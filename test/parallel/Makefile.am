@@ -148,7 +148,8 @@ imoabcheck-%:
 	$(SHELL) $(top_builddir)/test/parallel/regression/run_imoab_tests.sh $(IMOAB_TEST_FLAGS) $*
 
 if HAVE_NETCDF
-  NETCDF_TESTS += scdpart read_nc_par ucdtrvpart mpastrvpart gcrm_par read_esmf
+  NETCDF_TESTS += scdpart read_nc_par ucdtrvpart mpastrvpart gcrm_par read_esmf ncdispatch_buffered_write
+  ncdispatch_buffered_write_CPPFLAGS = $(AM_CPPFLAGS) -I$(top_srcdir)/src/io
 endif
 
 if HAVE_PNETCDF
@@ -227,6 +228,7 @@ ucdtrvpart_SOURCES = ucdtrvpart.cpp
 mpastrvpart_SOURCES = mpastrvpart.cpp
 read_esmf_SOURCES = read_esmf.cpp
 gcrm_par_SOURCES = gcrm_par.cpp
+ncdispatch_buffered_write_SOURCES = ncdispatch_buffered_write.cpp
 write_nc_par_SOURCES = ../io/write_nc.cpp
 par_spatial_locator_test_SOURCES = par_spatial_locator_test.cpp
 parallel_adj_SOURCES = ../adj_moab_test.cpp

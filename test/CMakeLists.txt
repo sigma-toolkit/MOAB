@@ -261,6 +261,22 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
     endforeach()
   endforeach()
 
+  # Collective writes and reads through the buffered (rank-0) NetCDF backend, which
+  # parallel SCRIP map writes use when there is parallel NetCDF but no PnetCDF.
+  if( MOAB_HAVE_NETCDF )
+    set_source_files_properties( parallel/ncdispatch_buffered_write.cpp
+      COMPILE_FLAGS "${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+    add_executable( ncdispatch_buffered_write parallel/ncdispatch_buffered_write.cpp )
+    target_link_libraries( ncdispatch_buffered_write MOAB )
+    foreach( np 2 3 4 )
+      add_test( NAME ncdispatch_buffered_write_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/ncdispatch_buffered_write ${MPIEXEC_POSTFLAGS}
+                WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR} )
+      set_tests_properties( ncdispatch_buffered_write_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 120 )
+    endforeach()
+  endif()
+
   set_source_files_properties( parallel/pcomm_serial.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( pcomm_serial parallel/pcomm_serial.cpp )
