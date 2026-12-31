@@ -72,11 +72,16 @@ def get_core_libraries():
 
 def get_extra_libraries():
     """Return the extra libraries installed by auditwheel or delocate."""
-    libs_path = (
-        os.path.join(__path__[0], ".dylibs")
-        if sys.platform == "darwin"
-        else os.path.normpath(os.path.join(__path__[0], "..", "MOAB.libs"))
-    )
+    if sys.platform == "darwin":
+        libs_path = os.path.join(__path__[0], ".dylibs")
+    else:
+        # auditwheel names the folder after the distribution: "pymoab.libs"
+        # for the PyPI wheels, "MOAB.libs" for wheels built under the old name.
+        new_path, old_path = (
+            os.path.normpath(os.path.join(__path__[0], "..", d))
+            for d in ("pymoab.libs", "MOAB.libs")
+        )
+        libs_path = new_path if os.path.isdir(new_path) else old_path
     return (
         (glob.glob(os.path.join(libs_path, "*")), libs_path)
         if os.path.exists(libs_path)
