@@ -32,7 +32,12 @@ case "${1:-}" in
             --no-tests=error --timeout 60 --parallel 2 -R "^($regex)$"
         ;;
     report)
+        # Count only branches a test can take. Each MB_CHK_* macro hides an
+        # error-return branch and each stream or allocation a throw branch;
+        # left in, they mark nearly every line as partial.
         timeout 5m gcovr --root . --filter 'src/' --xml-pretty \
+            --exclude-throw-branches --exclude-unreachable-branches \
+            --exclude-branches-by-pattern '.*\bMB_CHK_\w*ERR\w*\s*\(.*' \
             --output coverage.xml build_coverage
         ;;
     *) echo "Usage: $0 {build|test|report}" >&2; exit 2 ;;
