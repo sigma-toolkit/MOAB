@@ -173,13 +173,8 @@ bool moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( const Mesh& mesh,
             for( size_t i = 0; i < faceCurrent.edges.size(); i++ )
             {
                 const FacePair& facepair = mesh.edgemap.find( faceCurrent.edges[i] )->second;
-                int iNewFace;
-                if( facepair[0] == iCurrentFace )
-                    iNewFace = facepair[1];
-                else if( facepair[1] == iCurrentFace )
-                    iNewFace = facepair[0];
-                else
-                    _EXCEPTIONT( "Logic error" );
+                if( facepair[0] != iCurrentFace && facepair[1] != iCurrentFace ) _EXCEPTIONT( "Logic error" );
+                const int iNewFace = ( facepair[0] == iCurrentFace ) ? facepair[1] : facepair[0];
 
                 if( iNewFace == InvalidFace )
                 {
