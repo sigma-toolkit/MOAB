@@ -4,8 +4,9 @@
  *
  *   masked_stencil_tool mask <in.h5m> <out.h5m>
  *       Tag GRID_IMASK on every cell: 0 (land) inside the land region below, 1 elsewhere.
- *   masked_stencil_tool stencil <masked.h5m> <serial dump> [<rank dump> ...]
- *       Check MBTEMPEST_DUMP_STENCIL output: no stencil holds or belongs to a land cell; with
+ *   masked_stencil_tool stencil <source.h5m> <serial dump> [<rank dump> ...]
+ *       Check MBTEMPEST_DUMP_STENCIL output: no stencil holds or belongs to a land cell (a source
+ *       without GRID_IMASK has none); with
  *       rank dumps, every stencil a rank builds is the serial one, entry for entry and in order,
  *       and the ranks together build every serial stencil.
  *   masked_stencil_tool apply <serial dump> <rank dump> [<rank dump> ...]
@@ -161,7 +162,7 @@ int landIds( const char* file, std::set< int >& land )
     Range cells;
     CHK( loadCells( mb, file, cells ), "cannot load " << file );
     Tag tag;
-    CHK( mb.tag_get_handle( "GRID_IMASK", 1, MB_TYPE_INTEGER, tag ), "no GRID_IMASK on " << file );
+    if( MB_SUCCESS != mb.tag_get_handle( "GRID_IMASK", 1, MB_TYPE_INTEGER, tag ) ) return 0;  // unmasked: no land
     std::vector< int > mask( cells.size() ), gid( cells.size() );
     CHK( mb.tag_get_data( tag, cells, mask.data() ), "get GRID_IMASK" );
     CHK( mb.tag_get_data( mb.globalId_tag(), cells, gid.data() ), "get GLOBAL_ID" );
