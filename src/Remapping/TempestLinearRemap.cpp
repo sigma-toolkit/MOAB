@@ -31,6 +31,7 @@
 #include "moab/Remapping/SharedDofDirectory.hpp"
 #include <string>
 #include <map>
+#include <set>
 #include "moab/TupleList.hpp"
 #include "moab/MeshTopoUtil.hpp"
 
@@ -122,6 +123,79 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapNN_MOAB( bool use_GID_matchin
 
 ///////////////////////////////////////////////////////////////////////////////
 
+bool moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( const Mesh& mesh,
+                                                             const std::vector< int >& mask,
+                                                             const std::vector< int >& gid,
+                                                             int iFaceInitial,
+                                                             int nRequiredFaceSetSize,
+                                                             int nMaxDistance,
+                                                             std::vector< std::pair< int, int > >& vecFaces,
+                                                             bool* reachedInvalidFace )
+{
+    // The ring walk of TempestRemap's GetAdjacentFaceVectorByEdge, with masked faces treated
+    // like InvalidFace: never added and never walked through. Rings are added whole, and a face
+    // is appended when it is first reached: the faces of the current ring are visited in
+    // ascending (GLOBAL_ID, local index), the edges of each face in connectivity order. Tempest
+    // face order is ascending GLOBAL_ID, so for an unmasked mesh this is exactly the order of
+    // GetAdjacentFaceVectorByEdge (which visits by local index); and the stencil and its order
+    // depend only on global ids and connectivity, not on the decomposition.
+    if( mesh.edgemap.size() == 0 ) _EXCEPTIONT( "EdgeMap is required" );
+    struct GidOrder
+    {
+        const std::vector< int >* gid;
+        bool operator()( int a, int b ) const
+        {
+            if( !gid->empty() && ( *gid )[a] != ( *gid )[b] ) return ( *gid )[a] < ( *gid )[b];
+            return a < b;
+        }
+    };
+    const GidOrder before{ &gid };
+    auto isWet = [&mask]( int f ) { return mask.empty() || mask[f] != 0; };
+
+    vecFaces.clear();
+    vecFaces.push_back( std::pair< int, int >( iFaceInitial, 1 ) );
+    std::set< int > setAllFaces;
+    std::set< int, GidOrder > setCurrentFaces( before );
+    setAllFaces.insert( iFaceInitial );
+    setCurrentFaces.insert( iFaceInitial );
+
+    int iDistance = 1;
+    while( (int)vecFaces.size() < nRequiredFaceSetSize )
+    {
+        // No more rings allowed, or nothing left to grow from (an isolated wet patch)
+        if( iDistance >= nMaxDistance || setCurrentFaces.empty() ) return false;
+        iDistance++;
+
+        std::set< int, GidOrder > setNextFaces( before );
+        for( const int iCurrentFace : setCurrentFaces )
+        {
+            const Face& faceCurrent = mesh.faces[iCurrentFace];
+            for( size_t i = 0; i < faceCurrent.edges.size(); i++ )
+            {
+                const FacePair& facepair = mesh.edgemap.find( faceCurrent.edges[i] )->second;
+                if( facepair[0] != iCurrentFace && facepair[1] != iCurrentFace ) _EXCEPTIONT( "Logic error" );
+                const int iNewFace = ( facepair[0] == iCurrentFace ) ? facepair[1] : facepair[0];
+
+                if( iNewFace == InvalidFace )
+                {
+                    if( reachedInvalidFace ) *reachedInvalidFace = true;
+                    continue;
+                }
+                if( !isWet( iNewFace ) ) continue;
+                if( setAllFaces.insert( iNewFace ).second )
+                {
+                    vecFaces.push_back( std::pair< int, int >( iNewFace, iDistance ) );
+                    setNextFaces.insert( iNewFace );
+                }
+            }
+        }
+        setCurrentFaces.swap( setNextFaces );
+    }
+    return true;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 {
     // First order is a special case in the native kernel (LinearRemapFVtoFV_np1): the weight of
@@ -198,6 +272,27 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
     DataArray2D< double > dIntArray;
     DataArray1D< double > dConstraint( nCoefficients );
 
+    // A masked source (GRID_IMASK == 0 somewhere; vecMask is filled only then) builds its
+    // stencils from wet faces alone, growing at most kMaskedStencilExtraRings rings beyond the
+    // order; a cell that still has too few wet neighbours is mapped at first order. Unmasked
+    // sources keep TempestRemap's search unchanged.
+    const bool srcMasked          = !m_meshInputCov->vecMask.empty();
+    const int nMaxStencilDistance = nOrder + kMaskedStencilExtraRings;
+    std::vector< int > covGlobalIds;
+    if( srcMasked )
+    {
+        if( m_meshInputCov->vecMask.size() != m_meshInputCov->faces.size() )
+            _EXCEPTIONT( "Coverage mask does not match the coverage mesh" );
+        const std::vector< EntityHandle >& covH = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        if( covH.size() != m_meshInputCov->faces.size() )
+            _EXCEPTIONT( "Coverage entities do not match the coverage mesh" );
+        covGlobalIds.resize( covH.size() );
+        if( covH.size() && MB_SUCCESS != m_interface->tag_get_data( m_interface->globalId_tag(), covH.data(),
+                                                                    covH.size(), covGlobalIds.data() ) )
+            _EXCEPTIONT( "Cannot get GLOBAL_ID on the coverage mesh" );
+    }
+    m_fvStencilStats = FVStencilStats();
+
     // Loop through all faces on m_meshInputCov
     for( size_t ixFirst = 0; ixFirst < m_meshInputCov->faces.size(); ixFirst++ )
     {
@@ -229,7 +324,66 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
         // distance metric.
         AdjacentFaceVector vecAdjFaces;
 
-        GetAdjacentFaceVectorByEdge( *m_meshInputCov, ixFirst, nRequiredFaceSetSize, vecAdjFaces );
+        bool fStencilComplete   = true;
+        bool reachedInvalidFace = false;  // masked walk met a mesh or coverage boundary
+        if( srcMasked )
+        {
+            fStencilComplete = GetAdjacentWetFaceVectorByEdge( *m_meshInputCov, m_meshInputCov->vecMask, covGlobalIds,
+                                                               ixFirst, nRequiredFaceSetSize, nMaxStencilDistance,
+                                                               vecAdjFaces, &reachedInvalidFace );
+            if( !fStencilComplete )
+            {
+                // Too few wet faces within reach: first order on this cell alone
+                vecAdjFaces.assign( 1, std::pair< int, int >( (int)ixFirst, 1 ) );
+                m_fvStencilStats.nShortStencil++;
+            }
+        }
+        else
+            GetAdjacentFaceVectorByEdge( *m_meshInputCov, ixFirst, nRequiredFaceSetSize, vecAdjFaces );
+
+        // Determine the conservative constraint equation
+        double dFirstArea = m_meshInputCov->vecFaceArea[ixFirst];
+        dConstraint.Zero();
+        for( int p = 0; p < nCoefficients; p++ )
+        {
+            for( unsigned j = 0; j < nOverlapFaces; j++ )
+            {
+                dConstraint[p] += dIntArray[p][j];
+            }
+            dConstraint[p] /= dFirstArea;
+        }
+
+        // Build the fit array from the integration operator
+        DataArray2D< double > dFitArray;
+        DataArray1D< double > dFitWeights;
+        DataArray2D< double > dFitArrayPlus;
+
+        bool fSuccess = false;
+        if( fStencilComplete )
+        {
+            for( ;; )
+            {
+                BuildFitArray( *m_meshInputCov, triquadrule, ixFirst, vecAdjFaces, nOrder, nFitWeightsExponent,
+                               dConstraint, dFitArray, dFitWeights );
+
+                // Compute the inverse fit array
+                fSuccess = InvertFitArray_Corrected( dConstraint, dFitArray, dFitWeights, dFitArrayPlus );
+                if( fSuccess || !srcMasked ) break;
+
+                // A one-sided coastal stencil can hold enough faces and still be degenerate
+                // (cells strung along the coast fix nothing across it); add the next ring of wet
+                // faces, within the same distance cap, and fit again.
+                AdjacentFaceVector vecWider;
+                if( !GetAdjacentWetFaceVectorByEdge( *m_meshInputCov, m_meshInputCov->vecMask, covGlobalIds, ixFirst,
+                                                     (int)vecAdjFaces.size() + 1, nMaxStencilDistance, vecWider,
+                                                     &reachedInvalidFace ) )
+                    break;
+                vecAdjFaces.swap( vecWider );
+                m_fvStencilStats.nWidened++;
+            }
+            if( !fSuccess ) m_fvStencilStats.nFitFailed++;
+        }
+        if( reachedInvalidFace ) m_fvStencilStats.nReachedBoundary++;
 
         // BfB diagnostics: the reconstruction stencil of every source cell, as
         //     <source GLOBAL_ID> <n> <adjacent GLOBAL_ID>:<distance> ...
@@ -267,29 +421,6 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
 
         // Number of adjacent Faces
         int nAdjFaces = vecAdjFaces.size();
-
-        // Determine the conservative constraint equation
-        double dFirstArea = m_meshInputCov->vecFaceArea[ixFirst];
-        dConstraint.Zero();
-        for( int p = 0; p < nCoefficients; p++ )
-        {
-            for( unsigned j = 0; j < nOverlapFaces; j++ )
-            {
-                dConstraint[p] += dIntArray[p][j];
-            }
-            dConstraint[p] /= dFirstArea;
-        }
-
-        // Build the fit array from the integration operator
-        DataArray2D< double > dFitArray;
-        DataArray1D< double > dFitWeights;
-        DataArray2D< double > dFitArrayPlus;
-
-        BuildFitArray( *m_meshInputCov, triquadrule, ixFirst, vecAdjFaces, nOrder, nFitWeightsExponent, dConstraint,
-                       dFitArray, dFitWeights );
-
-        // Compute the inverse fit array
-        bool fSuccess = InvertFitArray_Corrected( dConstraint, dFitArray, dFitWeights, dFitArrayPlus );
 
         // Multiply integration array and fit array
         DataArray2D< double > dComposedArray( nAdjFaces, nOverlapFaces );

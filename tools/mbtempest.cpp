@@ -173,6 +173,7 @@ class ToolContext
     double timer_ops{ 0.0 };                  ///< Operation timer value
     std::string opName;                       ///< Name of current operation being timed
     int nlayers{ 0 };                         ///< Number of ghost layers for parallel operations
+    int maskedFVLayers{ 0 };                  ///< Ghost layers instead, if the FV source is masked
     int blockSize{ 5 };                       ///< Block size for vectorized operations
 
     // Mesh data
@@ -1056,13 +1057,19 @@ class ToolContext
             // order 1: no ghost layers
             // order p: p+1 layers (again, being conservative)
             this->nlayers = ( this->mapOptions.nPin > 1 ) ? this->mapOptions.nPin + 1 : 0;
+            // A masked source grows its stencils over wet cells only, up to
+            // kMaskedStencilExtraRings rings further out; widen the halo by as much, plus one,
+            // so the stencil of every cell is complete on every rank.
+            if( this->mapOptions.nPin > 1 )
+                this->maskedFVLayers = this->mapOptions.nPin + moab::TempestOnlineMap::kMaskedStencilExtraRings + 1;
         }
 
         // User-supplied value always overrides the internal default (even 0 is valid, and so is
         // --ghost -2 to ask for the full source mesh on every rank explicitly).
         if( nlayer_input >= 0 || nlayer_input == moab::Intx2MeshOnSphere::FULL_COVERAGE )
         {
-            this->nlayers = nlayer_input;
+            this->nlayers        = nlayer_input;
+            this->maskedFVLayers = 0;
         }
 
         // Configure output
@@ -1527,6 +1534,32 @@ int main( int argc, char* argv[] )
                 std::cout << "  [WARNING] --gnomonic is ignored when ghost layers are used (nlayers = "
                           << runCtx->nlayers << "); pass '--ghost 0' to force the gnomonic coverage path.\n";
             runCtx->useGnomonicProjection = false;
+        }
+        if( runCtx->maskedFVLayers > runCtx->nlayers )
+        {
+            // Is any source cell masked (GRID_IMASK == 0) on any rank?
+            int anyMasked      = 0;
+            moab::Tag imaskTag = nullptr;
+            moab::Range srcCells;
+            if( moab::MB_SUCCESS == mbCore->tag_get_handle( "GRID_IMASK", 1, moab::MB_TYPE_INTEGER, imaskTag ) &&
+                moab::MB_SUCCESS == mbCore->get_entities_by_dimension( runCtx->meshsets[0], 2, srcCells ) &&
+                !srcCells.empty() )
+            {
+                std::vector< int > masks( srcCells.size(), 1 );
+                if( moab::MB_SUCCESS == mbCore->tag_get_data( imaskTag, srcCells, masks.data() ) )
+                    anyMasked = ( std::find( masks.begin(), masks.end(), 0 ) != masks.end() ) ? 1 : 0;
+            }
+#ifdef MOAB_HAVE_MPI
+            int localMasked = anyMasked;
+            MPI_Allreduce( &localMasked, &anyMasked, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD );
+#endif
+            if( anyMasked )
+            {
+                if( !proc_id )
+                    std::cout << "  Masked FV source: ghost layers " << runCtx->nlayers << " -> "
+                              << runCtx->maskedFVLayers << " for the wet-cell reconstruction stencils\n";
+                runCtx->nlayers = runCtx->maskedFVLayers;
+            }
         }
         remapper.SetSourceDofTagName( runCtx->doftag_names[0] );
         MB_CHK_SET_ERR( remapper.ConstructCoveringSet( runCtx->epsrel, 1.0, 1.0, runCtx->boxeps, runCtx->rrmGrids,

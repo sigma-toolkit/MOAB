@@ -27,6 +27,7 @@
 #include "moab/Core.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "FiniteVolumeTools.h"
 
 #ifdef MOAB_HAVE_MPI
 #include "moab/ParallelComm.hpp"
@@ -61,6 +62,7 @@ void test_map_corner_padding();
 void test_map_coordinates_from_scrip();
 void test_map_coordinates_from_converted_scrip();
 void test_map_normalize();
+void test_masked_stencil_search();
 #ifdef MOAB_HAVE_PNETCDF
 void test_pnetcdf_map_roundtrip();
 void test_pnetcdf_parallel_read();
@@ -85,6 +87,7 @@ int main( int argc, char** argv )
     REGISTER_TEST( test_map_coordinates_from_scrip );
     REGISTER_TEST( test_map_coordinates_from_converted_scrip );
     REGISTER_TEST( test_map_normalize );
+    REGISTER_TEST( test_masked_stencil_search );
 #endif
 
     // Full SCRIP map I/O round-trip via PnetCDF (no NetCDF required): generate meshes
@@ -912,3 +915,86 @@ void test_pnetcdf_parallel_read()
     if( wrank == 0 ) remove( mapfile.c_str() );
 }
 #endif  // MOAB_HAVE_PNETCDF
+
+// The mask-aware FV stencil search against TempestRemap's GetAdjacentFaceVectorByEdge: with no
+// mask and ascending global ids it must return the same faces in the same order; under a global
+// id permutation each ring keeps its faces; masked faces never enter; and a request that cannot
+// be met within the distance cap, or within an isolated wet patch, is refused.
+void test_masked_stencil_search()
+{
+    for( int meshType = 0; meshType < 2; meshType++ )
+    {
+        Mesh mesh;
+        const int ierr =
+            meshType == 0 ? GenerateCSMesh( mesh, 8, "", "NetCDF4" ) : GenerateICOMesh( mesh, 6, true, "", "NetCDF4" );
+        CHECK_EQUAL( ierr, 0 );
+        mesh.ConstructEdgeMap( false );
+        const int nfaces = (int)mesh.faces.size();
+
+        std::vector< int > ascending( nfaces ), permuted( nfaces );
+        for( int i = 0; i < nfaces; i++ )
+        {
+            ascending[i] = i + 1;
+            permuted[i]  = ( 7919 * i ) % nfaces + 1;  // 7919 is prime and coprime to nfaces
+        }
+        const std::vector< int > noMask;
+        for( int nreq : { 3, 6, 10 } )
+            for( int f = 0; f < nfaces; f++ )
+            {
+                AdjacentFaceVector ref, wet, perm;
+                GetAdjacentFaceVectorByEdge( mesh, f, nreq, ref );
+                CHECK( moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( mesh, noMask, ascending, f, nreq, 10,
+                                                                               wet ) );
+                CHECK( ref == wet );
+                CHECK( moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( mesh, noMask, permuted, f, nreq, 10,
+                                                                               perm ) );
+                CHECK_EQUAL( ref.size(), perm.size() );
+                std::vector< std::pair< int, int > > a( ref.begin(), ref.end() ), b( perm.begin(), perm.end() );
+                auto byRing = []( const std::pair< int, int >& x, const std::pair< int, int >& y ) {
+                    return x.second != y.second ? x.second < y.second : x.first < y.first;
+                };
+                std::sort( a.begin(), a.end(), byRing );
+                std::sort( b.begin(), b.end(), byRing );
+                CHECK( a == b );
+            }
+
+        // Land: every face with a node in the z > 0.3 cap
+        std::vector< int > mask( nfaces, 1 );
+        for( int f = 0; f < nfaces; f++ )
+            for( size_t k = 0; k < mesh.faces[f].edges.size(); k++ )
+                if( mesh.nodes[mesh.faces[f][k]].z > 0.3 ) mask[f] = 0;
+        int ncoastal = 0;
+        for( int f = 0; f < nfaces; f++ )
+        {
+            if( !mask[f] ) continue;
+            AdjacentFaceVector wet, ref;
+            CHECK( moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( mesh, mask, ascending, f, 6, 10, wet ) );
+            CHECK( wet.size() >= 6 );
+            for( size_t k = 0; k < wet.size(); k++ )
+            {
+                CHECK_EQUAL( mask[wet[k].first], 1 );
+                if( k ) CHECK( wet[k].second >= wet[k - 1].second );
+            }
+            GetAdjacentFaceVectorByEdge( mesh, f, 6, ref );
+            bool touchesLand = false;
+            for( const auto& fd : ref )
+                if( !mask[fd.first] ) touchesLand = true;
+            if( touchesLand )
+                ncoastal++;
+            else
+                CHECK( ref == wet );  // away from land the stencil is unchanged
+        }
+        CHECK( ncoastal > 0 );
+
+        // A distance cap of 1 admits the face alone
+        AdjacentFaceVector capped;
+        CHECK( !moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( mesh, noMask, ascending, 0, 3, 1, capped ) );
+
+        // A single wet face surrounded by land has no wet neighbours at any distance
+        std::vector< int > island( nfaces, 0 );
+        island[0] = 1;
+        AdjacentFaceVector alone;
+        CHECK( !moab::TempestOnlineMap::GetAdjacentWetFaceVectorByEdge( mesh, island, ascending, 0, 3, 100, alone ) );
+        CHECK_EQUAL( alone.size(), (size_t)1 );
+    }
+}
