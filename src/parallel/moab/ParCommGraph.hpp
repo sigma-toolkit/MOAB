@@ -210,6 +210,27 @@ class ParCommGraph
 
     ErrorCode release_send_buffers();
 
+    /// Ensemble member of the application at the other end of this graph, as set with
+    /// iMOAB_SetEnsembleMemberId on that side: a member index (>= 0), -1 for an application that
+    /// holds all members, or PEER_MEMBER_UNKNOWN when the graph was built without the exchange.
+    static const int PEER_MEMBER_UNKNOWN = -2147483647 - 1;
+    int get_peer_member() const
+    {
+        return peer_member;
+    }
+    void set_peer_member( int m )
+    {
+        peer_member = m;
+    }
+
+    /// Mesh migration: the root sender posts its application's ensemble member to the root
+    /// receiver (non-blocking; completed by release_send_buffers).
+    ErrorCode send_member_id( MPI_Comm jcomm, int member );
+
+    /// Mesh migration: the root receiver gets the sender's ensemble member, shares it over the
+    /// receiver communicator and records it as the peer member.
+    ErrorCode receive_member_id( MPI_Comm jcomm, MPI_Comm receiverComm );
+
     ErrorCode send_tag_values( MPI_Comm jcomm, ParallelComm* pco, Range& owned, std::vector< Tag >& tag_handles );
 
     ErrorCode receive_tag_values( MPI_Comm jcomm, ParallelComm* pco, Range& owned, std::vector< Tag >& tag_handles );
@@ -287,7 +308,9 @@ class ParCommGraph
     // joint comm
     std::map< int, Range > split_ranges;
 
-    std::vector< MPI_Request > sendReqs;  // there will be multiple requests, 2 for comm graph, 2 for each Buffer
+    std::vector< MPI_Request > sendReqs;
+    int peer_member = PEER_MEMBER_UNKNOWN;  // see get_peer_member
+    int member_msg  = 0;                    // send buffer of send_member_id  // there will be multiple requests, 2 for comm graph, 2 for each Buffer
     // there are as many buffers as sender_graph[rankInJoin].size()
 
     // active on both receiver and sender sides

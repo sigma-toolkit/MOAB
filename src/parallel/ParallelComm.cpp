@@ -3842,11 +3842,14 @@ ErrorCode ParallelComm::unpack_tags( unsigned char*& buff_ptr,
         // Create the tag
         if( tag_size == MB_VARIABLE_LENGTH )
             result = mbImpl->tag_get_handle( tag_name.c_str(), def_val_size, (DataType)tag_data_type, tag_handle,
-                                             MB_TAG_VARLEN | MB_TAG_CREAT | MB_TAG_BYTES | tag_type, def_val_ptr );
+                                             MB_TAG_VARLEN | MB_TAG_CREAT | MB_TAG_BYTES | MB_TAG_DFTOK | tag_type,
+                                             def_val_ptr );
         else
             result = mbImpl->tag_get_handle( tag_name.c_str(), tag_size, (DataType)tag_data_type, tag_handle,
-                                             MB_TAG_CREAT | MB_TAG_BYTES | tag_type, def_val_ptr );
-        if( MB_SUCCESS != result ) return result;
+                                             MB_TAG_CREAT | MB_TAG_BYTES | MB_TAG_DFTOK | tag_type, def_val_ptr );
+        // A receiver may already hold this tag with another default value (e.g. created by a file
+        // reader); the values unpacked below are set explicitly, so only size and type must match.
+        MB_CHK_SET_ERR( result, "Unpacked tag " << tag_name << " conflicts with an existing tag of that name" );
 
         // Get handles and convert to local handles
         int num_ents;

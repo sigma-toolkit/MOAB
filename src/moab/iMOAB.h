@@ -934,6 +934,42 @@ ErrCode iMOAB_SetGlobalInfo( iMOAB_AppID pid, int* num_global_verts, int* num_gl
  */
 ErrCode iMOAB_GetGlobalInfo( iMOAB_AppID pid, int* num_global_verts, int* num_global_elems );
 
+/** Ensemble member id of an application that holds all members (multi-component tags). */
+#define iMOAB_ENSEMBLE_ALL ( -1 )
+
+/**
+ * \brief Set the ensemble member an application represents.
+ *
+ * \note **Operations:** Not collective, but must be set to the same value on all processes of the
+ * application, before the communication graphs it takes part in are built (iMOAB_SendMesh /
+ * iMOAB_ReceiveMesh, iMOAB_ComputeCommGraph): the graphs record the member of the application
+ * at their other end.
+ *
+ * \details The default is 0, which keeps single-instance runs unchanged. An application that is
+ * one member of an ensemble (e.g. a component instance, with scalar tags) gets its 0-based
+ * member index; an application that holds every member as multi-component tags (e.g. a coupler)
+ * gets iMOAB_ENSEMBLE_ALL. Then iMOAB_SendElementTag / iMOAB_ReceiveElementTag on the
+ * all-members side transfer, for each multi-component tag, only the component of the member at
+ * the other end of the graph (as iMOAB_SendElementTagSlot / iMOAB_ReceiveElementTagSlot with that
+ * slot); scalar tags and transfers between two all-members applications move whole tags, as
+ * before. An intersection application that was not set explicitly takes the member of its
+ * source application.
+ *
+ * \param[in] pid      The unique pointer to the application ID.
+ * \param[in] member   0-based member index, or iMOAB_ENSEMBLE_ALL.
+ * \return ErrCode     The error code indicating success or failure.
+ */
+ErrCode iMOAB_SetEnsembleMemberId( iMOAB_AppID pid, int* member );
+
+/**
+ * \brief Get the ensemble member an application represents (see iMOAB_SetEnsembleMemberId).
+ *
+ * \param[in]  pid      The unique pointer to the application ID.
+ * \param[out] member   0-based member index, or iMOAB_ENSEMBLE_ALL.
+ * \return ErrCode      The error code indicating success or failure.
+ */
+ErrCode iMOAB_GetEnsembleMemberId( iMOAB_AppID pid, int* member );
+
 #ifdef MOAB_HAVE_MPI
 
 /**
@@ -1019,6 +1055,53 @@ ErrCode iMOAB_ReceiveElementTag( iMOAB_AppID pid,
                                  const iMOAB_String tag_storage_name,
                                  MPI_Comm* joint_communicator,
                                  int* context_id );
+
+/**
+ * \brief Send one component ("slot") of element tags through an existing communication graph.
+ *
+ * \note **Operations:** Collective over the joint communicator (non-blocking sends; release them
+ * with iMOAB_FreeSenderBuffers).
+ *
+ * \details Same as iMOAB_SendElementTag, except that only component \p slot (0-based) of each
+ * tag is sent, one double per entity. A scalar tag is sent as is and needs \p slot = 0. This
+ * pairs with iMOAB_ReceiveElementTagSlot, so an application holding a field as a scalar and one
+ * holding it as a vector of ensemble members (same name, different lengths) can exchange one
+ * member. The tags must hold one double per entity and component (cells or point clouds).
+ *
+ * \param[in] pid                  The unique pointer to the application ID.
+ * \param[in] tag_storage_name     Tag names, separated by ":".
+ * \param[in] joint_communicator   The joint communicator of sender and receiver.
+ * \param[in] context_id           The context of the communication graph (as in iMOAB_SendElementTag).
+ * \param[in] slot                 0-based component to send.
+ * \return ErrCode                 The error code indicating success or failure.
+ */
+ErrCode iMOAB_SendElementTagSlot( iMOAB_AppID pid,
+                                  const iMOAB_String tag_storage_name,
+                                  MPI_Comm* joint_communicator,
+                                  int* context_id,
+                                  int* slot );
+
+/**
+ * \brief Receive one component ("slot") of element tags through an existing communication graph.
+ *
+ * \note **Operations:** Collective over the joint communicator.
+ *
+ * \details Counterpart of iMOAB_SendElementTagSlot. The received values are written into
+ * component \p slot (0-based) of each tag; the other components are kept. A scalar tag is
+ * received as is and needs \p slot = 0.
+ *
+ * \param[in] pid                  The unique pointer to the application ID.
+ * \param[in] tag_storage_name     Tag names, separated by ":".
+ * \param[in] joint_communicator   The joint communicator of sender and receiver.
+ * \param[in] context_id           The context of the communication graph (as in iMOAB_ReceiveElementTag).
+ * \param[in] slot                 0-based component to write.
+ * \return ErrCode                 The error code indicating success or failure.
+ */
+ErrCode iMOAB_ReceiveElementTagSlot( iMOAB_AppID pid,
+                                     const iMOAB_String tag_storage_name,
+                                     MPI_Comm* joint_communicator,
+                                     int* context_id,
+                                     int* slot );
 
 /**
  * \brief Compute a communication graph between 2 iMOAB applications, based on ID matching of key data.

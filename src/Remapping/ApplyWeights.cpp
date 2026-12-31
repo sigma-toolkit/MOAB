@@ -19,6 +19,7 @@
 #include <climits>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -207,6 +208,37 @@ inline void deterministicSparseMatTransposeVecMulNative( const typename moab::Te
 }
 ///////////////////////////////////////////////////////////////////////////////
 
+// Row-by-row product of a CSR plan, whose entries are already in the order they must be summed,
+// with nc right-hand sides stored row-major (X is ncols x nc, Y is nrows x nc). Each column is
+// summed in exactly the same order, with the same operations, as a single right-hand side, so
+// column c of a multi-column apply is bitwise equal to applying the map to that column alone.
+// The single-vector apply below goes through this kernel too (nc = 1), so both paths share code.
+static void deterministicSparseMatMultiVecMulSorted( const std::vector< int >& rowPtr,
+                                                     const std::vector< int >& col,
+                                                     const std::vector< double >& val,
+                                                     const double* X,
+                                                     double* Y,
+                                                     const int nc )
+{
+    const int nrows = (int)rowPtr.size() - 1;
+    for( int r = 0; r < nrows; ++r )
+    {
+        double* y = Y + (size_t)r * nc;
+        for( int c = 0; c < nc; ++c )
+            y[c] = 0.0;
+        for( int k = rowPtr[r]; k < rowPtr[r + 1]; ++k )
+        {
+            const double a = val[k];
+            const double* x = X + (size_t)col[k] * nc;
+            for( int c = 0; c < nc; ++c )
+            {
+                const double p = a * x[c];  // rounded product, then the sum: no fused multiply-add
+                y[c] += p;
+            }
+        }
+    }
+}
+
 // Row-by-row product from a CSR plan whose entries are already in the order they must be summed.
 inline void deterministicSparseMatVecMulSorted( const std::vector< int >& rowPtr,
                                                 const std::vector< int >& col,
@@ -214,12 +246,31 @@ inline void deterministicSparseMatVecMulSorted( const std::vector< int >& rowPtr
                                                 const typename moab::TempestOnlineMap::WeightColVector& x,
                                                 typename moab::TempestOnlineMap::WeightRowVector& result )
 {
-    const int nrows = (int)rowPtr.size() - 1;
-    for( int r = 0; r < nrows; ++r )
+    deterministicSparseMatMultiVecMulSorted( rowPtr, col, val, x.data(), result.data(), 1 );
+}
+
+// A^T * X for nc right-hand sides stored row-major, accumulating in the same order as
+// deterministicSparseMatTransposeVecMulClean (rows of A in storage order) for every column.
+static void deterministicSparseMatTransposeMultiVecMulClean( const typename moab::TempestOnlineMap::WeightMatrix& A,
+                                                             const double* X,
+                                                             double* Y,
+                                                             const int ncolsA,
+                                                             const int nc )
+{
+    std::fill( Y, Y + (size_t)ncolsA * nc, 0.0 );
+    for( int row = 0; row < A.outerSize(); ++row )
     {
-        double sum = 0.0;
-        for( int k = rowPtr[r]; k < rowPtr[r + 1]; ++k ) sum += val[k] * x( col[k] );
-        result( r ) = sum;
+        const double* x = X + (size_t)row * nc;
+        for( typename moab::TempestOnlineMap::WeightMatrix::InnerIterator it( A, row ); it; ++it )
+        {
+            const double v = it.value();
+            double* y      = Y + (size_t)it.col() * nc;
+            for( int c = 0; c < nc; ++c )
+            {
+                const double p = v * x[c];  // rounded product, then the sum: no fused multiply-add
+                y[c] += p;
+            }
+        }
     }
 }
 
@@ -298,7 +349,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
                 if( !m_rowOwned[i] ) m_rowVector( i ) = 0.0;
 
         // Now apply the adjoint operator: m_colVector = m_weightMatrix.adjoint() * m_rowVector;
-        deterministicSparseMatTransposeVecMulClean( m_weightMatrix, m_rowVector, m_colVector );
+        // shares the multi-column kernel (nc = 1) so single and multi-component applies match bitwise
+        deterministicSparseMatTransposeMultiVecMulClean( m_weightMatrix, m_rowVector.data(), m_colVector.data(),
+                                                         (int)m_colVector.size(), 1 );
         // deterministicSparseMatTransposeVecMul( m_weightMatrix, m_rowVector, m_colVector );
         // deterministicSparseMatTransposeVecMulNative( m_weightMatrix, m_rowVector, m_colVector );
 
@@ -395,3 +448,217 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( std::vector< double >& src
 }
 
 
+///////////////////////////////////////////////////////////////////////////////
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsMulti( const std::vector< moab::Tag >& srcTags,
+                                                           const std::vector< moab::Tag >& tgtTags,
+                                                           bool transpose,
+                                                           double default_projection )
+{
+    if( srcTags.size() != tgtTags.size() ) MB_SET_ERR( MB_FAILURE, "source and target tag lists differ in size" );
+    if( srcTags.empty() ) return moab::MB_SUCCESS;
+
+    // Entities whose tag values are read and written, in the order the dof maps expect; the same
+    // choices as the single-tag ApplyWeights( Tag, Tag, ... ).
+    std::vector< moab::EntityHandle > sents, tents;
+    int nDofsS = 1, nDofsT = 1;  // values per entity of a single component
+    if( m_remapper->point_cloud_source )
+    {
+        moab::Range& r = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
+        sents.assign( r.begin(), r.end() );
+    }
+    else
+    {
+        sents  = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        nDofsS = this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement();
+    }
+    if( m_remapper->point_cloud_target )
+    {
+        moab::Range& r = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
+        tents.assign( r.begin(), r.end() );
+    }
+    else
+    {
+        tents  = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
+        nDofsT = this->GetDestinationNDofsPerElement() * this->GetDestinationNDofsPerElement();
+    }
+    MB_CHK_ERR( CheckEmptyApplyContext( sents.size(), tents.size(), "ApplyWeightsMulti" ) );
+
+    // Components per tag, and where each tag's columns start in the block.
+    const size_t ntags = srcTags.size();
+    std::vector< int > ncomp( ntags ), offset( ntags + 1, 0 );
+    for( size_t t = 0; t < ntags; ++t )
+    {
+        int ls = 0, lt = 0;
+        MB_CHK_ERR( m_interface->tag_get_length( srcTags[t], ls ) );
+        MB_CHK_ERR( m_interface->tag_get_length( tgtTags[t], lt ) );
+        if( ls % nDofsS != 0 || lt % nDofsT != 0 || ls / nDofsS != lt / nDofsT )
+            MB_SET_ERR( MB_INVALID_SIZE, "source/target tag lengths (" << ls << ", " << lt
+                                                                       << ") do not match the map's dofs per entity" );
+        ncomp[t] = ls / nDofsS;
+        // Several components of a field on a high-order (np > 1) side would need a layout
+        // convention for the element's dofs; not supported yet.
+        if( ncomp[t] > 1 && ( nDofsS > 1 || nDofsT > 1 ) )
+            MB_SET_ERR( MB_NOT_IMPLEMENTED, "multi-component tags are only supported on FV and point-cloud meshes" );
+        offset[t + 1] = offset[t] + ncomp[t];
+    }
+    const int nc = offset[ntags];
+
+    const size_t nSrcVals = sents.size() * nDofsS;  // values per component, in tag order
+    const size_t nTgtVals = tents.size() * nDofsT;
+
+    // In the plain apply, values go source -> columns and rows -> target; transposed, the reverse.
+    const std::vector< int >& inMap  = transpose ? row_dtoc_dofmap : col_dtoc_dofmap;
+    const std::vector< int >& outMap = transpose ? col_dtoc_dofmap : row_dtoc_dofmap;
+    const size_t nIn                 = transpose ? (size_t)m_rowVector.size() : (size_t)m_colVector.size();
+    const size_t nOut                = transpose ? (size_t)m_colVector.size() : (size_t)m_rowVector.size();
+
+    // Gather all tags into one row-major block X (nIn x nc): one row per matrix dof, the
+    // components of all fields side by side. Entries no source value maps to stay zero, as in
+    // the single-vector apply.
+    std::vector< double > X( nIn * nc, 0.0 ), buf;
+    for( size_t t = 0; t < ntags; ++t )
+    {
+        const int nct = ncomp[t];
+        buf.resize( nSrcVals * nct );
+        if( !sents.empty() ) MB_CHK_ERR( m_interface->tag_get_data( srcTags[t], sents.data(), sents.size(), buf.data() ) );
+        for( size_t i = 0; i < nSrcVals && i < inMap.size(); ++i )
+        {
+            const int r = inMap[i];
+            if( r < 0 ) continue;
+            double* x = &X[(size_t)r * nc + offset[t]];
+            for( int c = 0; c < nct; ++c )
+                x[c] = buf[i * nct + c];
+        }
+    }
+    if( transpose && !m_rowOwned.empty() )
+        for( size_t r = 0; r < m_rowOwned.size() && r < nIn; ++r )
+            if( !m_rowOwned[r] ) std::fill( &X[r * nc], &X[r * nc] + nc, 0.0 );
+
+    // One pass over the matrix for every field and component of this call.
+    std::vector< double > Y( nOut * nc, 0.0 );
+    if( transpose )
+        deterministicSparseMatTransposeMultiVecMulClean( m_weightMatrix, X.data(), Y.data(), (int)nOut, nc );
+    else
+    {
+        if( m_applyPlanStale ) this->BuildApplyPlan();
+        deterministicSparseMatMultiVecMulSorted( m_applyRowPtr, m_applyCol, m_applyVal, X.data(), Y.data(), nc );
+    }
+
+    // Scatter back, one tag at a time; values no matrix dof maps to get default_projection.
+    for( size_t t = 0; t < ntags; ++t )
+    {
+        const int nct = ncomp[t];
+        buf.assign( nTgtVals * nct, default_projection );
+        for( size_t i = 0; i < nTgtVals && i < outMap.size(); ++i )
+        {
+            const int r = outMap[i];
+            if( r < 0 ) continue;
+            const double* y = &Y[(size_t)r * nc + offset[t]];
+            for( int c = 0; c < nct; ++c )
+                buf[i * nct + c] = y[c];
+        }
+        if( !tents.empty() ) MB_CHK_ERR( m_interface->tag_set_data( tgtTags[t], tents.data(), tents.size(), buf.data() ) );
+    }
+    return moab::MB_SUCCESS;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyPerComponent(
+    moab::Tag srcSolutionTag,
+    moab::Tag tgtSolutionTag,
+    const std::function< moab::ErrorCode( moab::Tag, moab::Tag ) >& apply )
+{
+    std::vector< moab::EntityHandle > sents, tents;
+    int nDofsS = 1, nDofsT = 1;
+    if( m_remapper->point_cloud_source )
+    {
+        moab::Range& r = m_remapper->GetMeshVertices( moab::Remapper::CoveringMesh );
+        sents.assign( r.begin(), r.end() );
+    }
+    else
+    {
+        sents  = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh );
+        nDofsS = this->GetSourceNDofsPerElement() * this->GetSourceNDofsPerElement();
+    }
+    if( m_remapper->point_cloud_target )
+    {
+        moab::Range& r = m_remapper->GetMeshVertices( moab::Remapper::TargetMesh );
+        tents.assign( r.begin(), r.end() );
+    }
+    else
+    {
+        tents  = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
+        nDofsT = this->GetDestinationNDofsPerElement() * this->GetDestinationNDofsPerElement();
+    }
+
+    int ls = 0, lt = 0;
+    MB_CHK_ERR( m_interface->tag_get_length( srcSolutionTag, ls ) );
+    MB_CHK_ERR( m_interface->tag_get_length( tgtSolutionTag, lt ) );
+    if( ls == nDofsS && lt == nDofsT ) return apply( srcSolutionTag, tgtSolutionTag );  // one component
+    if( ls % nDofsS != 0 || lt % nDofsT != 0 || ls / nDofsS != lt / nDofsT )
+        MB_SET_ERR( MB_INVALID_SIZE, "source/target tag lengths (" << ls << ", " << lt
+                                                                   << ") do not match the map's dofs per entity" );
+    if( nDofsS > 1 || nDofsT > 1 )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, "multi-component tags are only supported on FV and point-cloud meshes" );
+    const int ncomp = ls;
+
+    // Scalar staging tags, shared by all maps on this process (applies run one at a time).
+    const double zero = 0.0;
+    moab::Tag stS, stT, stN = nullptr;
+    MB_CHK_ERR( m_interface->tag_get_handle( "__tempestmap_component_src", 1, MB_TYPE_DOUBLE, stS,
+                                             MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+    MB_CHK_ERR( m_interface->tag_get_handle( "__tempestmap_component_tgt", 1, MB_TYPE_DOUBLE, stT,
+                                             MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+
+    // Normalization weights with one value per member travel with their member.
+    const moab::Tag savedNorm = m_normTag;
+    std::vector< double > normAll;
+    if( savedNorm != nullptr )
+    {
+        int ln = 0;
+        MB_CHK_ERR( m_interface->tag_get_length( savedNorm, ln ) );
+        if( ln == ncomp )
+        {
+            MB_CHK_ERR( m_interface->tag_get_handle( "__tempestmap_component_norm", 1, MB_TYPE_DOUBLE, stN,
+                                                     MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
+            normAll.resize( sents.size() * ncomp );
+            if( !sents.empty() )
+                MB_CHK_ERR( m_interface->tag_get_data( savedNorm, sents.data(), sents.size(), normAll.data() ) );
+        }
+        else if( ln != 1 )
+            MB_SET_ERR( MB_INVALID_SIZE, "norm8wt has " << ln << " components; the field has " << ncomp );
+    }
+
+    std::vector< double > srcAll( sents.size() * ncomp ), tgtAll( tents.size() * ncomp ), col;
+    if( !sents.empty() ) MB_CHK_ERR( m_interface->tag_get_data( srcSolutionTag, sents.data(), sents.size(), srcAll.data() ) );
+
+    moab::ErrorCode rval = MB_SUCCESS;
+    for( int c = 0; c < ncomp && MB_SUCCESS == rval; ++c )
+    {
+        col.resize( sents.size() );
+        for( size_t e = 0; e < sents.size(); ++e )
+            col[e] = srcAll[e * ncomp + c];
+        if( !sents.empty() ) MB_CHK_ERR( m_interface->tag_set_data( stS, sents.data(), sents.size(), col.data() ) );
+        if( stN != nullptr )
+        {
+            for( size_t e = 0; e < sents.size(); ++e )
+                col[e] = normAll[e * ncomp + c];
+            if( !sents.empty() ) MB_CHK_ERR( m_interface->tag_set_data( stN, sents.data(), sents.size(), col.data() ) );
+            m_normTag = stN;
+        }
+
+        rval      = apply( stS, stT );
+        m_normTag = savedNorm;
+        if( MB_SUCCESS != rval ) break;
+
+        col.resize( tents.size() );
+        if( !tents.empty() ) MB_CHK_ERR( m_interface->tag_get_data( stT, tents.data(), tents.size(), col.data() ) );
+        for( size_t e = 0; e < tents.size(); ++e )
+            tgtAll[e * ncomp + c] = col[e];
+    }
+    MB_CHK_SET_ERR( rval, "per-component apply failed" );
+    if( !tents.empty() ) MB_CHK_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), tgtAll.data() ) );
+    return moab::MB_SUCCESS;
+}

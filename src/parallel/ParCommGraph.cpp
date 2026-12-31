@@ -71,6 +71,7 @@ ParCommGraph::ParCommGraph( const ParCommGraph& src )
     graph_type    = src.graph_type;
     context_id    = src.context_id;
     cover_set     = src.cover_set;
+    peer_member   = src.peer_member;
     return;
 }
 
@@ -576,6 +577,40 @@ ErrorCode ParCommGraph::receive_mesh( MPI_Comm jcomm,
 }
 
 // VSM: Why is the communicator never used. Remove the argument ?
+// Tag of the member-id message of a mesh migration; apart from the graph (compid2) and tag
+// value (compid1 + compid2) messages between the same ranks.
+static int member_message_tag( int c1, int c2 )
+{
+    return 32000 + ( c1 + c2 ) % 700;
+}
+
+ErrorCode ParCommGraph::send_member_id( MPI_Comm jcomm, int member )
+{
+    if( senderTasks.empty() || receiverTasks.empty() || rankInJoin != senderTasks[0] ) return MB_SUCCESS;
+    member_msg = member;
+    MPI_Request req;
+    int ierr = MPI_Isend( &member_msg, 1, MPI_INT, receiverTasks[0], member_message_tag( compid1, compid2 ), jcomm, &req );
+    if( ierr != 0 ) return MB_FAILURE;
+    sendReqs.push_back( req );
+    return MB_SUCCESS;
+}
+
+ErrorCode ParCommGraph::receive_member_id( MPI_Comm jcomm, MPI_Comm receiverComm )
+{
+    int m = PEER_MEMBER_UNKNOWN;
+    if( !senderTasks.empty() && !receiverTasks.empty() && rankInJoin == receiverTasks[0] )
+    {
+        MPI_Status status;
+        int ierr = MPI_Recv( &m, 1, MPI_INT, senderTasks[0], member_message_tag( compid1, compid2 ), jcomm, &status );
+        if( ierr != 0 ) return MB_FAILURE;
+    }
+    // receiverTasks[0] is rank 0 of the receiver group
+    int ierr = MPI_Bcast( &m, 1, MPI_INT, 0, receiverComm );
+    if( ierr != 0 ) return MB_FAILURE;
+    peer_member = m;
+    return MB_SUCCESS;
+}
+
 ErrorCode ParCommGraph::release_send_buffers()
 {
     int ierr, nsize = (int)sendReqs.size();

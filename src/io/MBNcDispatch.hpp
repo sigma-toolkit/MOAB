@@ -101,7 +101,7 @@ enum NcBackend
     NCB_NETCDF_SERIAL = 1,  ///< Plain nc_*, single rank or rank-0 reads
     NCB_PNETCDF       = 2,  ///< ncmpi_*, classic CDF-1/2/5 parallel
     NCB_NETCDF_PAR    = 3,  ///< nc_*_par, parallel HDF5 / parallel CDF (when libnetcdf has PNetCDF backend)
-    NCB_BUFFERED      = 4   ///< nc_* on rank 0, MPI scatter/broadcast on every read
+    NCB_BUFFERED      = 4   ///< nc_* on rank 0; reads scattered from it, writes gathered to it
 };
 
 /// File format detected from the on-disk magic bytes. Independent of
@@ -304,6 +304,12 @@ int mbnc_put_vara_text( int taggedFileId, int varid, const size_t* start, const 
 // these route to the same nc_get_vara_* / nc_put_vara_* call as the
 // collective wrappers and the caller is responsible for any per-var
 // access-mode toggling on the libnetcdf side.
+//
+// NCB_BUFFERED: only rank 0 has the file, so every rank must make each
+// call, independent variants included (as for the collective ones).
+// Define-mode calls and attribute writes run on rank 0 and their result
+// is broadcast; put_vara gathers each rank's slab to rank 0, which writes
+// them in rank order.
 int mbnc_get_vara_double_indep( int taggedFileId, int varid, const size_t* start, const size_t* count, double* data );
 int mbnc_get_vara_int_indep( int taggedFileId, int varid, const size_t* start, const size_t* count, int* data );
 int mbnc_get_vara_long_indep( int taggedFileId, int varid, const size_t* start, const size_t* count, long* data );

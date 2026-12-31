@@ -2748,8 +2748,17 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     std::vector< double > srcNorm8wt;
     bool hasNorm8wt = false;
     {
-        moab::Tag normTag = nullptr;
-        moab::ErrorCode rvalN = m_interface->tag_get_handle( "norm8wt", normTag );
+        // The caller (iMOAB) resolves norm8wt in the intersection application's scope; without
+        // that, fall back to the process-wide tag of that name. Only a one-component tag holds
+        // one weight per source cell; per-component applies stage the right column (see
+        // ApplyPerComponent).
+        moab::Tag normTag     = m_normTag;
+        moab::ErrorCode rvalN = MB_SUCCESS;
+        if( normTag == nullptr ) rvalN = m_interface->tag_get_handle( "norm8wt", normTag );
+        int normLen = 0;
+        if( MB_SUCCESS == rvalN && normTag != nullptr &&
+            ( MB_SUCCESS != m_interface->tag_get_length( normTag, normLen ) || normLen != 1 ) )
+            normTag = nullptr;
         if( MB_SUCCESS == rvalN && normTag != nullptr )
         {
             // Single-component tag (one double per source coverage entity).

@@ -726,6 +726,11 @@ ErrorCode Core::write_file( const char* file_name,
         printf( "Using default writer %s for file %s \n", DefaultWriterName, file_name );
         rval = writer.write_file( file_name, overwrite, opts, list_ptr, list.size(), qa_records, tag_list, num_tags );
     }
+    // Every writer failed: report it (this used to fall through to "return MB_SUCCESS")
+    if( MB_SUCCESS != rval )
+    {
+        MB_SET_ERR( rval, "Failed to write file \"" << file_name << "\"" );
+    }
 
     if( MB_SUCCESS == rval && !opts.all_seen() )
     {
