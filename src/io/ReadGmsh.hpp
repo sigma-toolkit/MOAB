@@ -71,6 +71,8 @@ class ReadGmsh : public ReaderIface
 
     ErrorCode create_geometric_topology();
 
+    ErrorCode set_file_ids( Tag tag, const EntityHandle* handles, size_t n, const int* ids );
+
     ReadUtilIface* readMeshIface;
 
     //! interface instance
