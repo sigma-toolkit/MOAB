@@ -125,12 +125,16 @@ if (test "x" != "x$NETCDF_DIR" && test "xno" != "x$NETCDF_DIR"); then
       # they're in the NetCDF lib directory.
       FATHOM_DETECT_HDF5_LIBS
       LDFLAGS="$HDF5_LDFLAGS $LDFLAGS "
-      AC_CHECK_LIB( [netcdf], [nc_create], [NETCDF_LIBS="-lnetcdf $PNETCDF_LIBS $HDF5_LIBS"; enablenetcdf=yes;], [
+      # A static NetCDF-4 also needs HDF5's high-level library (dimension
+      # scales); MOAB itself does not use it.
+      NETCDF_HDF5_LIBS="$HDF5_LIBS"
+      AC_CHECK_LIB([hdf5_hl],[H5DSis_scale],[NETCDF_HDF5_LIBS="-lhdf5_hl $HDF5_LIBS"],[],[$HDF5_LIBS])
+      AC_CHECK_LIB( [netcdf], [nc_create], [NETCDF_LIBS="-lnetcdf $PNETCDF_LIBS $NETCDF_HDF5_LIBS"; enablenetcdf=yes;], [
         # Try one more time with HDF5 and libcurl
         unset ac_cv_lib_netcdf
         unset ac_cv_lib_netcdf_nc_create
         AC_CHECK_LIB(curl, curl_version, LIBS="$LIBS -lcurl")
-        AC_CHECK_LIB( [netcdf], [nc_create], [NETCDF_LIBS="-lnetcdf $PNETCDF_LIBS $HDF5_LIBS $LIBS"; enablenetcdf=yes;],
+        AC_CHECK_LIB( [netcdf], [nc_create], [NETCDF_LIBS="-lnetcdf $PNETCDF_LIBS $NETCDF_HDF5_LIBS $LIBS"; enablenetcdf=yes;],
           [ 
             # Try one more time with HDF5 and libcurl
             unset ac_cv_lib_netcdf
@@ -140,8 +144,8 @@ if (test "x" != "x$NETCDF_DIR" && test "xno" != "x$NETCDF_DIR"); then
                           [enablenetcdf=no], [$PNETCDF_LIBS $LIBS] 
                         )
           ],
-          [$PNETCDF_LIBS $HDF5_LIBS $LIBS ] )],
-        [$PNETCDF_LIBS $HDF5_LIBS] )],
+          [$PNETCDF_LIBS $NETCDF_HDF5_LIBS $LIBS ] )],
+        [$PNETCDF_LIBS $NETCDF_HDF5_LIBS] )],
       )
   fi
 

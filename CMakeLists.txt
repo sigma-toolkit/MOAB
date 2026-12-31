@@ -643,12 +643,12 @@ if ( ENABLE_HDF5 )
     set(HDF5_NO_FIND_PACKAGE_CONFIG_FILE ON)
   endif()
   # Call CMake-native FindHDF5 module and specify the components to check
-  find_package( HDF5 REQUIRED COMPONENTS C HL )
+  find_package( HDF5 REQUIRED COMPONENTS C )
   # A wrapper's -I flags include whatever CPPFLAGS HDF5 itself was built with;
   # keep only directories that hold HDF5 headers, since MOAB exports them.
   set(_moab_hdf5_incs "")
   foreach(_moab_dir IN LISTS HDF5_INCLUDE_DIRS)
-    if (EXISTS "${_moab_dir}/hdf5.h" OR EXISTS "${_moab_dir}/H5pubconf.h" OR EXISTS "${_moab_dir}/hdf5_hl.h")
+    if (EXISTS "${_moab_dir}/hdf5.h" OR EXISTS "${_moab_dir}/H5pubconf.h")
       list(APPEND _moab_hdf5_incs "${_moab_dir}")
     endif()
   endforeach()
@@ -667,7 +667,7 @@ if ( ENABLE_HDF5 )
       endif ( NOT MPI_FOUND )
     endif ( HDF5_IS_PARALLEL )
 
-    set(HDF5_LIBRARIES ${HDF5_C_HL_LIBRARIES} ${HDF5_C_LIBRARIES})
+    set(HDF5_LIBRARIES ${HDF5_C_LIBRARIES})
 
     # A shared HDF5 brings its own dependencies; only a static one (e.g. built
     # with the ROS3 driver) needs CURL on MOAB's link line.
