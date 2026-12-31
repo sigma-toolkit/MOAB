@@ -48,6 +48,14 @@ ErrorCode LloydSmoother::perform_smooth()
         // no tolerance set - get one relative to bounding box around elements
         BoundBox bb;
         MB_CHK_SET_ERR( bb.update( *mbImpl, myElems ), "Failed to compute bounding box around elements" );
+#ifdef MOAB_HAVE_MPI
+        // use the box around the whole mesh, so that the tolerance doesn't depend on the partition
+        if( myPcomm && myPcomm->size() > 1 )
+        {
+            MPI_Allreduce( MPI_IN_PLACE, bb.bMin.array(), 3, MPI_DOUBLE, MPI_MIN, myPcomm->comm() );
+            MPI_Allreduce( MPI_IN_PLACE, bb.bMax.array(), 3, MPI_DOUBLE, MPI_MAX, myPcomm->comm() );
+        }
+#endif
         absTol = relTol * bb.diagonal_length();
     }
 
@@ -75,8 +83,11 @@ ErrorCode LloydSmoother::perform_smooth()
                         "Failed to get vert coords tag values" );
     }
 
+    // the tag needs a name: exchange_tags finds the tag on the receiving side by name, so values of an
+    // anonymous tag never reach the ghost vertices
     Tag centroid;
-    MB_CHK_SET_ERR( mbImpl->tag_get_handle( "", 3, MB_TYPE_DOUBLE, centroid, MB_TAG_CREAT | MB_TAG_DENSE ),
+    MB_CHK_SET_ERR( mbImpl->tag_get_handle( "LLOYD_SMOOTHER_CENTROID", 3, MB_TYPE_DOUBLE, centroid,
+                                            MB_TAG_CREAT | MB_TAG_DENSE ),
                     "Couldn't get tag handle" );
     MB_CHK_SET_ERR( mbImpl->tag_set_data( centroid, verts, &vcentroids[0] ), "Failed setting centroid tag" );
 
@@ -180,19 +191,17 @@ ErrorCode LloydSmoother::perform_smooth()
         if( myPcomm && myPcomm->size() > 1 )
         {
             MB_CHK_SET_ERR( myPcomm->exchange_tags( centroid, shared_owned_verts ), "Failed to exchange tags" );
+            // all ranks have to leave the loop on the same sweep, or the exchange above waits forever
+            MPI_Allreduce( MPI_IN_PLACE, &resid, 1, MPI_DOUBLE, MPI_MAX, myPcomm->comm() );
         }
 #endif
 
         if( reportIts && !( numIts % reportIts ) )
         {
-            double global_max = resid;
 #ifdef MOAB_HAVE_MPI
-            // global reduce for maximum delta, then report it
-            if( myPcomm && myPcomm->size() > 1 )
-                MPI_Reduce( &resid, &global_max, 1, MPI_DOUBLE, MPI_MAX, 0, myPcomm->comm() );
             if( !myPcomm || !myPcomm->rank() )
 #endif
-                std::cout << "Max residual = " << global_max << std::endl;
+                std::cout << "Max residual = " << resid << std::endl;
         }
 
     }  // end while
@@ -207,6 +216,8 @@ ErrorCode LloydSmoother::perform_smooth()
         MB_CHK_SET_ERR( mbImpl->tag_set_data( coordsTag, owned_verts, &vcentroids[0] ),
                         "Failed to set vert coords tag values" );
     }
+
+    MB_CHK_SET_ERR( mbImpl->tag_delete( centroid ), "Failed to delete centroid tag" );
 
     return MB_SUCCESS;
 }

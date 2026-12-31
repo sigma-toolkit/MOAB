@@ -69,6 +69,7 @@ TESTS = range_test \
         elem_eval_test \
         spatial_locator_test \
         test_boundbox \
+        lloyd_smoother_grid_test \
         adj_moab_test \
         uref_mesh_test \
         verdict_test \
@@ -231,6 +232,7 @@ coords_connect_iterate_CPPFLAGS = $(AM_CPPFLAGS) $(CPPFLAGS)
 
 test_boundbox_SOURCES = test_boundbox.cpp
 lloyd_smoother_test_SOURCES = lloyd_smoother_test.cpp
+lloyd_smoother_grid_test_SOURCES = lloyd_smoother_grid_test.cpp
 
 adj_moab_test_SOURCES = adj_moab_test.cpp
 uref_mesh_test_SOURCES = urefine_mesh_test.cpp
