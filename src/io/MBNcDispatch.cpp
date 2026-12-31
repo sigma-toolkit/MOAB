@@ -366,6 +366,17 @@ int mbnc_next_buffered_placeholder_id()
     static int next = 0;
     return next++;
 }
+
+/// Copy a name broadcast in a NC_MAX_NAME + 1 byte buffer into the caller's buffer.
+/// Only the name and its terminator are written, since callers may size their buffer
+/// to the name, and src is never read past src[NC_MAX_NAME] even if it lacks a NUL.
+void mbnc_copy_name( char* dst, const char* src )
+{
+    size_t n = 0;
+    for( ; n < NC_MAX_NAME && src[n] != '\0'; ++n )
+        dst[n] = src[n];
+    dst[n] = '\0';
+}
 }  // namespace
 
 void mbnc_register_buffered( int taggedFileId, MPI_Comm comm )
@@ -775,7 +786,7 @@ int mbnc_inq_dim( int taggedFileId, int dimid, char* name, size_t* lenp )
         if( rc != NC_NOERR ) return rc;
         if( name ) MPI_Bcast( nameBuf, NC_MAX_NAME + 1, MPI_BYTE, 0, mbnc_buffered_comm( taggedFileId ) );
         MPI_Bcast( &len, static_cast< int >( sizeof( size_t ) ), MPI_BYTE, 0, mbnc_buffered_comm( taggedFileId ) );
-        if( name ) std::memcpy( name, nameBuf, std::strlen( nameBuf ) + 1 );
+        if( name ) mbnc_copy_name( name, nameBuf );
         if( lenp ) *lenp = len;
         return NC_NOERR;
     }
@@ -849,7 +860,7 @@ int mbnc_inq_varname( int taggedFileId, int varid, char* name )
         int rc                        = NC_NOERR;
         if( mbnc_buffered_rank( taggedFileId ) == 0 ) rc = nc_inq_varname( libId, varid, nameBuf );
         int rc2 = bsuf_bcast_bytes( taggedFileId, rc, nameBuf, NC_MAX_NAME + 1 );
-        if( rc2 == NC_NOERR && name ) std::memcpy( name, nameBuf, std::strlen( nameBuf ) + 1 );
+        if( rc2 == NC_NOERR && name ) mbnc_copy_name( name, nameBuf );
         return rc2;
     }
 #endif
@@ -962,7 +973,7 @@ int mbnc_inq_attname( int taggedFileId, int varid, int attnum, char* name )
         int rc                        = NC_NOERR;
         if( mbnc_buffered_rank( taggedFileId ) == 0 ) rc = nc_inq_attname( libId, varid, attnum, nameBuf );
         int rc2 = bsuf_bcast_bytes( taggedFileId, rc, nameBuf, NC_MAX_NAME + 1 );
-        if( rc2 == NC_NOERR && name ) std::memcpy( name, nameBuf, std::strlen( nameBuf ) + 1 );
+        if( rc2 == NC_NOERR && name ) mbnc_copy_name( name, nameBuf );
         return rc2;
     }
 #endif

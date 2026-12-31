@@ -201,7 +201,8 @@ class WriteHDF5Parallel : public WriteHDF5
     //! Nonowned entities written by this process because their owner does not export them
     Range adoptedEnts;
     //! For each adopted entity and each other process that exports it: the entity, and that
-    //! process with its handle for it
+    //! process with its handle for it (filled in gather_interface_meshes, read when file ids are exchanged)
+    // cppcheck-suppress unusedStructMember
     std::vector< std::pair< EntityHandle, std::pair< int, EntityHandle > > > adoptedCopies;
 };
 
