@@ -11,7 +11,6 @@
 #include "MBNcDispatch.hpp"
 
 #include <cstdio>
-#include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -40,7 +39,7 @@ using namespace moab;
         }                                                                                                       \
     } while( 0 )
 
-static const char* kTitle = "buffered write test";
+static const std::string kTitle = "buffered write test";
 
 // Slab sizes: even ranks own r+2 doubles, odd ranks own none (rank 0 is non-empty).
 // The int variable uses the complementary pattern so rank 0 also writes an empty slab.
@@ -78,7 +77,7 @@ static int write_file( const char* path, int rank, int size )
     int ncid = -1;
     CHECK_NC( mbnc_create_par( NCB_BUFFERED, MPI_COMM_WORLD, MPI_INFO_NULL, path, NC_CLOBBER | NC_64BIT_DATA, &ncid ) );
     CHECK( mbnc_backend_of( ncid ) == NCB_BUFFERED );
-    CHECK_NC( mbnc_put_att_text( ncid, NC_GLOBAL, "title", std::strlen( kTitle ), kTitle ) );
+    CHECK_NC( mbnc_put_att_text( ncid, NC_GLOBAL, "title", kTitle.size(), kTitle.c_str() ) );
     const int ver = 5;
     CHECK_NC( mbnc_put_att_int( ncid, NC_GLOBAL, "version", NC_INT, 1, &ver ) );
 
@@ -119,12 +118,12 @@ static int check_file_serial( const char* path, int rank, int size )
     CHECK_NC( nc_inq_format( ncid, &fmt ) );
     CHECK( fmt == NC_FORMAT_CDF5 );
 
-    char title[64] = { 0 };
-    size_t len     = 0;
+    size_t len = 0;
     CHECK_NC( nc_inq_attlen( ncid, NC_GLOBAL, "title", &len ) );
-    CHECK( len == std::strlen( kTitle ) );
-    CHECK_NC( nc_get_att_text( ncid, NC_GLOBAL, "title", title ) );
-    CHECK( std::string( title ) == kTitle );
+    CHECK( len == kTitle.size() );
+    std::string title( len, '\0' );
+    CHECK_NC( nc_get_att_text( ncid, NC_GLOBAL, "title", &title[0] ) );
+    CHECK( title == kTitle );
     int ver = 0;
     CHECK_NC( nc_get_att_int( ncid, NC_GLOBAL, "version", &ver ) );
     CHECK( ver == 5 );
