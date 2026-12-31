@@ -121,8 +121,8 @@ void test_centroid_tag_removed()
     make_perturbed_grid( mb, verts, quads );
 
     // the smoother made the fixed-vertex tag itself, and deletes that one only when it goes away
-    std::vector< Tag > before, after;
     {
+        std::vector< Tag > before, after;
         LloydSmoother ll( &mb, NULL, quads );
         CHECK_ERR( ll.perform_smooth() );
         CHECK_ERR( mb.tag_get_tags( before ) );
