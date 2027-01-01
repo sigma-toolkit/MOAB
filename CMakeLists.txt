@@ -676,6 +676,9 @@ if ( ENABLE_ZOLTAN )
   endif (MOAB_HAVE_ZOLTAN)
 endif (ENABLE_ZOLTAN )
 
+# Directory for the external meshes that the tests download
+set(EXT_DATA_DIR "${CMAKE_BINARY_DIR}/sandbox/MeshFiles")
+
 # Check for TempestRemap availability if Eigen3 headers have been found already
 if ( ENABLE_TEMPESTREMAP )
   if (NOT EIGEN3_FOUND)
@@ -692,12 +695,6 @@ if ( ENABLE_TEMPESTREMAP )
         TEMPESTREMAP_INCLUDES
         TEMPESTREMAP_LIBRARIES )
 
-      # Make sure the directory exists
-      set(EXT_DATA_DIR "${CMAKE_BINARY_DIR}/sandbox/MeshFiles")
-      set(EXT_E3SM_DATA_DIR "${CMAKE_BINARY_DIR}/sandbox/MeshFiles/e3sm")
-      file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}")
-      file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne4pg2_o240")
-      file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG")
       # Quote the path into the macro. Unquoted, every path component is macro-expanded first,
       # and GCC predefines "linux" as 1, so a build directory such as moab-linux-full compiles
       # to moab-1-full and the tests look for meshes in a directory that does not exist.
@@ -741,16 +738,24 @@ if ( ENABLE_TEMPESTREMAP )
         endif()
       endfunction()
 
-      # case: ne4pg2_o240
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/AtmPhys_pg2.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/AtmPhys_pg2.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/land_p8.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/land_p8.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/ne4pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/ne4pg2_p8.h5m")
+      # The meshes are only needed by the tests
+      if ( ENABLE_TESTING )
+        # Make sure the directories exist
+        set(EXT_E3SM_DATA_DIR "${EXT_DATA_DIR}/e3sm")
+        file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne4pg2_o240")
+        file(MAKE_DIRECTORY "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG")
 
-      # case: ne30pg2_r05_oECv3_ICG
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m")
-      moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m")
+        # case: ne4pg2_o240
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/AtmPhys_pg2.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/AtmPhys_pg2.h5m")
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/land_p8.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/land_p8.h5m")
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne4pg2_o240/ne4pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne4pg2_o240/ne4pg2_p8.h5m")
+
+        # case: ne30pg2_r05_oECv3_ICG
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/AtmPhys_01.h5m")
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/domain_clean_p16.h5m")
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/outCS30_pg2_p8.h5m")
+        moab_download_external_mesh(https://web.cels.anl.gov/projects/sigma/downloads/MeshFiles/e3sm/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m "${EXT_E3SM_DATA_DIR}/ne30pg2_r05_oECv3_ICG/wholeMPAS.h5m")
+      endif ( ENABLE_TESTING )
     endif(MOAB_HAVE_TEMPESTREMAP)
   endif (NOT EIGEN3_FOUND)
 endif( ENABLE_TEMPESTREMAP )
