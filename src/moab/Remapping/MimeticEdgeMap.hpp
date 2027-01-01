@@ -123,6 +123,15 @@ struct SphericalP0Reconstruction
     MimeticEdgeBasis basis = MIMETIC_HARMONIC_BASIS;
 };
 
+/** Wachspress coordinates and their gradients at a point of a planar, strictly convex,
+ * counter-clockwise polygon. This is the kernel MIMETIC_WACHSPRESS_BASIS evaluates in the
+ * gnomonic chart, without the chart. Pass coordinates relative to a point in the cell, so
+ * that the edge distances stay well scaled on small cells. */
+ErrorCode planar_wachspress_coordinates( const std::vector< Eigen::Vector2d >& vertices,
+                                         const Eigen::Vector2d& point,
+                                         std::vector< double >& lambda,
+                                         std::vector< Eigen::Vector2d >& grad_lambda );
+
 /** `coefficients(row, global_column)` of a reconstruction, i.e. 0.0 when the
  * global column is not one of this cell's edges. */
 double spherical_p0_coefficient( const SphericalP0Reconstruction& reconstruction, int row, int global_column );

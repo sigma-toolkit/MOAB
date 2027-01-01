@@ -751,6 +751,16 @@ ErrorCode build_spherical_p0_reconstruction( Interface* mb,
     return MB_SUCCESS;
 }
 
+ErrorCode planar_wachspress_coordinates( const std::vector< Eigen::Vector2d >& vertices,
+                                         const Eigen::Vector2d& point,
+                                         std::vector< double >& lambda,
+                                         std::vector< Eigen::Vector2d >& grad_lambda )
+{
+    if( vertices.size() < 3 ) MB_CHK_SET_ERR( MB_FAILURE, "Wachspress coordinates need at least three vertices" );
+    wachspress_coordinates( vertices, point, lambda, grad_lambda );
+    return MB_SUCCESS;
+}
+
 double spherical_p0_coefficient( const SphericalP0Reconstruction& reconstruction, int row, int global_column )
 {
     for( size_t k = 0; k < reconstruction.global_columns.size(); ++k )

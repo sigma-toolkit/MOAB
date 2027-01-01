@@ -174,6 +174,7 @@ set( MOAB_INSTALL_HEADERS
         moab/Interface.hpp
         moab/Remapping/MimeticEdgeMap.hpp
         moab/Remapping/MimeticConvergenceFields.hpp
+        moab/Remapping/WachspressSpaces.hpp
         moab/IntxMesh/Intx2Mesh.hpp
         moab/IntxMesh/IntxUtils.hpp
         moab/IntxMesh/Intx2MeshInPlane.hpp

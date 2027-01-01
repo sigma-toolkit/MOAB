@@ -223,6 +223,7 @@ nobase_libMOAB_la_include_HEADERS = \
   moab/ProgOptions.hpp \
   moab/Remapping/MimeticEdgeMap.hpp \
   moab/Remapping/MimeticConvergenceFields.hpp \
+  moab/Remapping/WachspressSpaces.hpp \
   moab/Range.hpp \
   moab/RangeMap.hpp \
   moab/ReadUtilIface.hpp \

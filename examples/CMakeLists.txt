@@ -88,6 +88,10 @@ if ( MOAB_USE_MPI )
   endif ()
 endif ( MOAB_USE_MPI )
 
+if ( MOAB_USE_EIGEN )
+  set ( ADVANCED_EXAMPLES ${ADVANCED_EXAMPLES} advanced/WachspressFlow2D.cpp )
+endif ()
+
 if ( MOAB_USE_MPI AND MOAB_USE_TEMPESTREMAP )
   set ( ADVANCED_EXAMPLES ${ADVANCED_EXAMPLES}
                           advanced/ParallelRemapTemplate.cpp
