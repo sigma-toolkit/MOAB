@@ -103,9 +103,9 @@ for n in "${RANKS[@]}" ; do
         exit 1
     fi
     if ! mpirun -n "$n" "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 5 \
-                                --digest_prefix tree >step2_tree_n${n}.log 2>&1 ; then
+                                --digest_prefix tree >"step2_tree_n${n}.log" 2>&1 ; then
         echo "FAIL: parallel tree limiter run at n=$n exited non-zero. See $WORKDIR/step2_tree_n${n}.log" >&2
-        cat step2_tree_n${n}.log >&2
+        cat "step2_tree_n${n}.log" >&2
         exit 1
     fi
     echo "  n=$n digests:     digest_{lo,hi,dual}_${n}.txt tree_dual_${n}.txt"

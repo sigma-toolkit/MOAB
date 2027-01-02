@@ -269,7 +269,7 @@ par_intx_sph_LDADD = $(LDADD)
 # Other files to clean up (e.g. output from tests)
 MOSTLYCLEANFILES = *.h5m *.nc *.vtk *.txt
 
-EXTRA_DIST = imoab_coupler_utils.hpp imoab_dualmap_caas_bfb.sh \
+EXTRA_DIST = imoab_coupler_utils.hpp limiter_remap_utils.hpp imoab_dualmap_caas_bfb.sh \
              regression/imoab_test_runner.sh \
              regression/lib_common.sh \
              regression/lib_bfb_harness.sh \

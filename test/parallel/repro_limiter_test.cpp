@@ -33,16 +33,15 @@ using moab::MB_SUCCESS;
 using moab::ReproLimiter;
 
 static int g_rank = 0, g_size = 1, g_fail = 0;
-#define CHECK( cond, ... )                                            \
-    do                                                                \
-    {                                                                 \
-        if( !( cond ) )                                               \
-        {                                                             \
-            ++g_fail;                                                 \
-            printf( "[%d] FAIL %s:%d ", g_rank, __FILE__, __LINE__ ); \
-            printf( __VA_ARGS__ );                                    \
-            printf( "\n" );                                           \
-        }                                                             \
+// fmt is a string literal and needs at least one argument
+#define CHECK( cond, fmt, ... )                                                             \
+    do                                                                                      \
+    {                                                                                       \
+        if( !( cond ) )                                                                     \
+        {                                                                                   \
+            ++g_fail;                                                                       \
+            printf( "[%d] FAIL %s:%d " fmt "\n", g_rank, __FILE__, __LINE__, __VA_ARGS__ ); \
+        }                                                                                   \
     } while( 0 )
 
 struct Problem
@@ -294,7 +293,7 @@ int main( int argc, char** argv )
         if( g_size > 1 && g_rank == 0 ) printf( "(one error message about a doubly owned cell is expected)\n" );
         const moab::ErrorCode rv = lim.SetupCells( std::vector< int >( 1, 5 ), std::vector< double >( 3, 0.5 ),
                                                    std::vector< double >( 1, 1.0 ) );
-        CHECK( ( rv == MB_SUCCESS ) == ( g_size == 1 ), "doubly owned cell accepted" );
+        CHECK( ( rv == MB_SUCCESS ) == ( g_size == 1 ), "%s", "doubly owned cell accepted" );
     }
     long long glob[2] = { g_fail, compared };
 #ifdef MOAB_HAVE_MPI

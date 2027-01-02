@@ -331,6 +331,9 @@ if HAVE_TEMPESTREMAP
      Remapping/TempestOnlineMapIO.cpp \
      Remapping/IntegerReprosum.cpp \
      Remapping/ReproLimiter.cpp \
+     Remapping/ReproLimiterTree.cpp \
+     Remapping/ReproLimiterRows.cpp \
+     Remapping/ReproLimiterDetail.hpp \
      Remapping/SharedDofDirectory.cpp \
      Remapping/GllRowAssembler.cpp \
      Remapping/GllTargetAssembly.cpp \

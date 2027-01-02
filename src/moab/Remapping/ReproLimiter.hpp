@@ -191,6 +191,9 @@ class ReproLimiter
     void GlobalizeReport( Report& report ) const;
 
   private:
+    // These members are used in the ReproLimiter*.cpp files; header-only analysis misses those reads.
+    // cppcheck-suppress-begin unusedStructMember
+
     /// What a tree node passes to its parent: sums over the cells below it.
     struct Node
     {
@@ -268,6 +271,8 @@ class ReproLimiter
     Plan m_rowHalo;                         ///< local entries -> ranks sharing the source cell
     Plan m_rowFlag;                         ///< row flags -> ranks sharing the source cell
     std::vector< int > m_flagRow;           ///< received flag -> local row
+
+    // cppcheck-suppress-end unusedStructMember
 };
 
 }  // namespace moab
