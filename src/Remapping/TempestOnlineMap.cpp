@@ -2535,8 +2535,6 @@ const char* moab::TempestOnlineMap::GetLimiterDescription( CAASType type )
             return "CAAS, bounds from the overlapped source cells";
         case CAAS_LOCAL_ADJACENT:
             return "CAAS, bounds from the overlapped source cells and those around them";
-        case SPREAD_RANK_LOCAL:
-            return "rank-local defect spreading, values depend on the partition (use 5)";
         case QLT_TREE:
             return "quasi-local tree-based limiter (QLT), same bits on any rank count";
         case ROW_PROJECTION:
@@ -2747,9 +2745,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 {
     if( caasType == ROW_PROJECTION )
         MB_SET_ERR( MB_NOT_IMPLEMENTED, "the row limiter needs overlap pieces and does not apply to a pair of maps" );
-    if( caasType == SPREAD_RANK_LOCAL )
-        MB_SET_ERR( MB_NOT_IMPLEMENTED, "limiter 4 (rank-local spreading) does not apply to a pair of maps; use the "
-                                        "tree limiter (5) or any of the CAAS types, which are the same here" );
 
     // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
     std::vector< double > solSTagVals, solTTagVals;

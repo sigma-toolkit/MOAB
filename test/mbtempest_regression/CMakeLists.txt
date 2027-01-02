@@ -1835,22 +1835,10 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_caas3
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS mbtempest_remap_ne30_rll90_fv_fv_caas3)
 
-add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_fv_fv_caas4
-  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --limiter 4
-       --verify --var SH -f map_ne30_rll90_fv_fv_caas4.nc
-  LABELS "mbtempest_remap;mbtempest_options"
-  DEPENDS "")
-
-add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_caas4
-  OUTPUT map_ne30_rll90_fv_fv_caas4.nc
-  BASELINE gold_ne30_rll90_fv_fv_caas4.nc
-  LABELS "mbtempest_remap;mbtempest_options"
-  DEPENDS mbtempest_remap_ne30_rll90_fv_fv_caas4)
-
-# Limiters 5 (tree), 6 (row projection) and 7 (CAAS), whose bits do not depend on the partition. They act
+# Limiters 4 (tree), 5 (row projection) and 6 (CAAS), whose bits do not depend on the partition. They act
 # on the --verify field only, so there is no map to compare with a baseline: these cases check that the
 # option runs, at an order that overshoots. limiter_remap_test checks the values.
-foreach(limiter 5 6 7)
+foreach(limiter 4 5 6)
   add_mbtempest_test(NAME mbtempest_remap_cs10_icod10_fv_fv_o3_limiter${limiter}
     ARGS -t 5 -l cs10.h5m -l icod10.h5m -w -m fv -m fv -o 3 -o 1 --limiter ${limiter}
          --verify --var SH -f map_cs10_icod10_fv_fv_o3_limiter${limiter}.nc
@@ -1860,10 +1848,10 @@ endforeach()
 
 # A limiter number that does not exist is an error, not "no limiter".
 add_mbtempest_test(NAME mbtempest_remap_unknown_limiter NORECORD
-  ARGS -t 5 -l cs10.h5m -l icod10.h5m -w --verify --limiter 8
+  ARGS -t 5 -l cs10.h5m -l icod10.h5m -w --verify --limiter 7
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS "")
-set_tests_properties(mbtempest_remap_unknown_limiter PROPERTIES PASS_REGULAR_EXPRESSION "unknown limiter 8")
+set_tests_properties(mbtempest_remap_unknown_limiter PROPERTIES PASS_REGULAR_EXPRESSION "unknown limiter 7")
 
 # ==============================================================================
 # Category 9: Advanced Options
@@ -2313,8 +2301,8 @@ set_tests_properties(mbtempest_manifest_in_sync PROPERTIES
 #   SE-SE serial only:         4 tests + 4 gold
 #   FV sub-methods:            4 tests + 4 gold
 #   Monotonicity:              4 tests + 4 gold
-#   CAAS limiter:              4 tests + 4 gold
-#   Limiters 5 to 7:           3 tests
+#   CAAS limiter:              3 tests + 3 gold
+#   Limiters 4 to 6:           3 tests
 #   Advanced options:          7 tests + 7 gold
 #   Convergence:               3 additional tests + 1 gold
 #   -----------------------------------------------

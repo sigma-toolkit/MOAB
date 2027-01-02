@@ -98,7 +98,7 @@ if(MOAB_HAVE_TEMPESTREMAP)
     add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
   endforeach()
 
-  # Limiters whose bits do not depend on the partition (ReproLimiter, mbtempest --limiter 5, 6, 7).
+  # Limiters whose bits do not depend on the partition (ReproLimiter, mbtempest --limiter 4, 5, 6).
   # repro_limiter_test: the class alone on synthetic data. limiter_remap_test: whole remaps on
   # spherical meshes built in memory, with bounds, mass, accuracy and locality checked against the
   # known behaviour of each method. Both compare every partition with the one-rank result bit for bit,

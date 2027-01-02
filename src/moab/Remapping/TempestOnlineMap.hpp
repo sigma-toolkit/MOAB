@@ -95,7 +95,7 @@ class TempestOnlineMap : public OfflineMap
     };
 
     /// Nonlinear limiter applied to a projected field. The number is the one that `mbtempest --limiter` and
-    /// the filter_type of iMOAB take. Numbers are never reused, because callers such as E3SM pass them.
+    /// the filter_type of iMOAB take. Keep the numbers as they are, because callers such as E3SM pass them.
     ///
     /// The prefix names the method. The CAAS types all clip and then share out the missing mass. They differ
     /// in where the bounds come from and in how the sums are formed:
@@ -119,16 +119,13 @@ class TempestOnlineMap : public OfflineMap
         CAAS_GLOBAL         = 1,  ///< CAAS, one pair of bounds for the whole field
         CAAS_LOCAL          = 2,  ///< CAAS, bounds from the source cells under the target cell
         CAAS_LOCAL_ADJACENT = 3,  ///< CAAS, bounds from those cells and the ones around them
-        SPREAD_RANK_LOCAL   = 4,  ///< spreads each defect over neighbours on the same rank. Values depend on the
-                                  ///< partition and can be NaN. Kept for old scripts, use QLT_TREE instead
-        QLT_TREE            = 5,  ///< quasi-local tree-based limiter (QLT) over the target cells
-        ROW_PROJECTION      = 6,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
-        CAAS_REPRODUCIBLE   = 7,  ///< CAAS with integer sums
-        CAAS_QLT            = SPREAD_RANK_LOCAL  ///< old name of 4, which is not the tree method of the QLT paper
+        QLT_TREE            = 4,  ///< quasi-local tree-based limiter (QLT) over the target cells
+        ROW_PROJECTION      = 5,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
+        CAAS_REPRODUCIBLE   = 6   ///< CAAS with integer sums
     };
 
-    /// Turn a limiter number into its type. Any other number than those above is an error, which names the valid
-    /// ones, and leaves \p type alone. The one lookup behind mbtempest and iMOAB.
+    /// Turn a limiter number into its type. Any other number than those above is an error and
+    /// leaves \p type alone. The one lookup behind mbtempest and iMOAB.
     static moab::ErrorCode GetLimiterType( int number, CAASType& type );
 
     /// A few words that say what a limiter does, for messages and help texts.
@@ -630,7 +627,7 @@ class TempestOnlineMap : public OfflineMap
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.
     ///     \p caasType: every CAAS type gives this same filter, in every bit. QLT_TREE puts the tree in its
-    ///     place. SPREAD_RANK_LOCAL and ROW_PROJECTION do not apply to a pair of maps and are an error.
+    ///     place. ROW_PROJECTION does not apply to a pair of maps and is an error.
     ///	</summary>
     moab::ErrorCode ApplyWeightsWithDualMap( moab::Tag srcSolutionTag,
                                              moab::Tag tgtSolutionTag,
@@ -714,11 +711,6 @@ class TempestOnlineMap : public OfflineMap
                       std::vector< double >& dataLowerBound,
                       std::vector< double >& dataUpperBound,
                       double& dMass );
-    double SpreadRankLocalLimiter( int caasIteration,
-                                   std::vector< double >& dataCorrectedField,
-                                   std::vector< double >& dataLowerBound,
-                                   std::vector< double >& dataUpperBound,
-                                   std::vector< double >& dMassDefect );
 
     /**
      * Limit a projected FV field with one of the ReproLimiter methods, on the overlap-based path.

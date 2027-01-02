@@ -503,26 +503,24 @@ void check_refusals( const GlobalMesh& src, const GlobalMesh& tgt, const std::ve
 #else
     Remap r( src, tgt, 2, Blocks );
 #endif
-    if( !g_rank ) printf( "\n(five error messages about limiters are expected here)\n" ), fflush( stdout );
+    if( !g_rank ) printf( "\n(four error messages about limiters are expected here)\n" ), fflush( stdout );
     std::vector< double > y;
-    const Method rowsWithTwoMaps   = { "rows2", TempestOnlineMap::ROW_PROJECTION, true };
-    const Method spreadWithTwoMaps = { "spread2", TempestOnlineMap::SPREAD_RANK_LOCAL, true };
+    const Method rowsWithTwoMaps = { "rows2", TempestOnlineMap::ROW_PROJECTION, true };
     CHECK( MB_SUCCESS != r.apply( field, rowsWithTwoMaps, y ), "%s", "rows accepted a pair of maps" );
-    CHECK( MB_SUCCESS != r.apply( field, spreadWithTwoMaps, y ), "%s", "type 4 accepted a pair of maps" );
     CHECK( MB_SUCCESS != r.applyTransposed( TempestOnlineMap::QLT_TREE ), "%s", "tree accepted a transposed map" );
 
     // The numbers that mbtempest and iMOAB take. They are fixed, because callers pass them as integers.
     const TempestOnlineMap::CAASType types[] = {
-        TempestOnlineMap::CAAS_NONE,           TempestOnlineMap::CAAS_GLOBAL,       TempestOnlineMap::CAAS_LOCAL,
-        TempestOnlineMap::CAAS_LOCAL_ADJACENT, TempestOnlineMap::SPREAD_RANK_LOCAL, TempestOnlineMap::QLT_TREE,
-        TempestOnlineMap::ROW_PROJECTION,      TempestOnlineMap::CAAS_REPRODUCIBLE };
-    for( int number = 0; number < 8; ++number )
+        TempestOnlineMap::CAAS_NONE,           TempestOnlineMap::CAAS_GLOBAL, TempestOnlineMap::CAAS_LOCAL,
+        TempestOnlineMap::CAAS_LOCAL_ADJACENT, TempestOnlineMap::QLT_TREE,    TempestOnlineMap::ROW_PROJECTION,
+        TempestOnlineMap::CAAS_REPRODUCIBLE };
+    for( int number = 0; number < 7; ++number )
     {
         TempestOnlineMap::CAASType type = TempestOnlineMap::CAAS_NONE;
         CHECK( MB_SUCCESS == TempestOnlineMap::GetLimiterType( number, type ) && type == types[number],
                "number %d gives type %d", number, (int)type );
     }
-    for( int number : { -1, 8 } )
+    for( int number : { -1, 7 } )
     {
         TempestOnlineMap::CAASType type = TempestOnlineMap::CAAS_LOCAL;
         CHECK( MB_SUCCESS != TempestOnlineMap::GetLimiterType( number, type ) && type == TempestOnlineMap::CAAS_LOCAL,

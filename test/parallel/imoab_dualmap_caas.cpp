@@ -163,7 +163,7 @@ int main( int argc, char* argv[] )
     std::string loMapFile;       // primary path: load from disk
     std::string hiMapFile;       // primary path: load from disk
     std::string digestPrefix;    // empty = skip digest dump
-    int dualFilterType = 2;      // CAAS_LOCAL; 5 selects the tree limiter
+    int dualFilterType = 2;      // CAAS_LOCAL; 4 selects the tree limiter
     std::string writeMapsPrefix; // if set, dump computed/loaded maps to <prefix>_{lo,hi}.nc
     bool compute_online = false; // alternative: compute weight maps online
 
@@ -195,7 +195,7 @@ int main( int argc, char* argv[] )
     opts.addOpt< std::string >( "digest_prefix,o",
                                 "If set, write per-cell BFB digest files <prefix>_{lo,hi,dual}_<np>.txt",
                                 &digestPrefix );
-    opts.addOpt< int >( "limiter,f", "Filter type of the dual-map projection: 2 = CAAS (default), 5 = tree (QLT)",
+    opts.addOpt< int >( "limiter,f", "Filter type of the dual-map projection: 2 = CAAS (default), 4 = tree (QLT)",
                         &dualFilterType );
     opts.addOpt< int >( "startAtm,a", "start task for atmosphere layout", &startG1 );
     opts.addOpt< int >( "endAtm,b", "end task for atmosphere layout", &endG1 );

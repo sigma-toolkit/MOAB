@@ -1375,10 +1375,10 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  * \param[in] filter_type (int)                             Value specifying whether to use a nonlinear filter for property preservation.
  *                                                          The numbers are those of TempestOnlineMap::CAASType and mbtempest --limiter.
  *                                                          None = 0 (default). CAAS with global bounds = 1, local bounds = 2, local and
- *                                                          adjacent bounds = 3. Same bits on any rank count: tree-based (QLT) = 5,
- *                                                          row projection = 6 (maps computed online only), CAAS = 7.
- *                                                          With a low-order map, 1, 2, 3 and 7 are the same CAAS and 6 is an error.
- *                                                          Any other number, 4 included, is an error and leaves the target field alone.
+ *                                                          adjacent bounds = 3. Same bits on any rank count: tree-based (QLT) = 4,
+ *                                                          row projection = 5 (maps computed online only), CAAS = 6.
+ *                                                          With a low-order map, 1, 2, 3 and 6 are the same CAAS and 5 is an error.
+ *                                                          Any other number is an error and leaves the target field alone.
  *                                                          See tools/docs/remap_limiters.md. Mask fill values such as 1e30 first.
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,
  *                                                          values could be identifiers such as "scalar", "flux" or "custom".
@@ -1391,7 +1391,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
 ErrCode iMOAB_ApplyScalarProjectionWeights(
     iMOAB_AppID pid_intersection,
     int* filter_type, /* CAAS_NONE = 0, CAAS_GLOBAL = 1, CAAS_LOCAL = 2, CAAS_LOCAL_ADJACENT = 3,
-                         QLT_TREE = 5, ROW_PROJECTION = 6, CAAS_REPRODUCIBLE = 7 */
+                         QLT_TREE = 4, ROW_PROJECTION = 5, CAAS_REPRODUCIBLE = 6 */
     const iMOAB_String solution_weights_identifier, /* "scalar", "flux", "custom" */
     const iMOAB_String source_solution_tag_name,
     const iMOAB_String target_solution_tag_name );

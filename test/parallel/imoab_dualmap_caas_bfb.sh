@@ -78,7 +78,7 @@ if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --digest_prefix dige
     cat step1b.log >&2
     exit 1
 fi
-if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 5 --digest_prefix tree >step1b_tree.log 2>&1 ; then
+if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 4 --digest_prefix tree >step1b_tree.log 2>&1 ; then
     echo "FAIL: serial tree limiter step exited non-zero. See $WORKDIR/step1b_tree.log" >&2
     cat step1b_tree.log >&2
     exit 1
@@ -102,7 +102,7 @@ for n in "${RANKS[@]}" ; do
         cat step2_n${n}.log >&2
         exit 1
     fi
-    if ! mpirun -n "$n" "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 5 \
+    if ! mpirun -n "$n" "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 4 \
                                 --digest_prefix tree >"step2_tree_n${n}.log" 2>&1 ; then
         echo "FAIL: parallel tree limiter run at n=$n exited non-zero. See $WORKDIR/step2_tree_n${n}.log" >&2
         cat "step2_tree_n${n}.log" >&2

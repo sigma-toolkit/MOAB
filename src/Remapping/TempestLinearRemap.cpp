@@ -495,178 +495,6 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
 
 ///////////////////////////////////////////////////////////////////////////////
 
-template < typename T >
-static std::vector< size_t > sort_indexes( const std::vector< T >& v )
-{
-    // initialize original index locations
-    std::vector< size_t > idx( v.size() );
-    std::iota( idx.begin(), idx.end(), 0 );
-
-    // sort indexes based on comparing values in v
-    // using std::stable_sort instead of std::sort
-    // to avoid unnecessary index re-orderings
-    // when v contains elements of equal values
-    std::stable_sort( idx.begin(), idx.end(), [&v]( size_t i1, size_t i2 ) { return fabs( v[i1] ) > fabs( v[i2] ); } );
-
-    return idx;
-}
-
-double moab::TempestOnlineMap::SpreadRankLocalLimiter( int caasIteration,
-                                                       std::vector< double >& dataCorrectedField,
-                                                       std::vector< double >& dataLowerBound,
-                                                       std::vector< double >& dataUpperBound,
-                                                       std::vector< double >& dMassDefect )
-{
-    const size_t nrows = dataCorrectedField.size();
-    double dMassL      = 0.0;
-    double dMassU      = 0.0;
-    std::vector< double > dataCorrection( nrows );
-    double dMassDiffCum                       = 0.0;
-    double dLMinusU                           = fabs( dataUpperBound[0] - dataLowerBound[0] );
-    const DataArray1D< double >& dTargetAreas = this->m_remapper->m_target->vecFaceArea;
-
-    // std::vector< size_t > sortedIdx = sort_indexes( dMassDefect );
-    std::vector< std::unordered_set< int > > vecAdjTargetFaces( nrows );
-    constexpr bool useMOABAdjacencies = true;
-#ifdef USE_ComputeAdjacencyRelations
-    if( useMOABAdjacencies )
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies );
-    else
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies,
-                                   this->m_remapper->m_target );
-#else
-    moab::MeshTopoUtil mtu( m_interface );
-    ;
-#endif
-
-    for( size_t i = 0; i < nrows; i++ )
-    {
-        // size_t index = sortedIdx[i];
-        size_t index          = i;
-        dataCorrection[index] = fmax( dataLowerBound[index], fmin( dataUpperBound[index], 0.0 ) );
-        // dMassDiff[index] = dMassDefect[index] - dTargetAreas[index] * dataCorrection[index];
-        // dMassDiff[index] = dMassDefect[index];
-
-        dMassL += dTargetAreas[index] * dataLowerBound[index];
-        dMassU += dTargetAreas[index] * dataUpperBound[index];
-        dLMinusU = fmax( dLMinusU, fabs( dataUpperBound[index] - dataLowerBound[index] ) );
-        dMassDiffCum += dMassDefect[index] - dTargetAreas[index] * dataCorrection[index];
-
-#ifndef USE_ComputeAdjacencyRelations
-        vecAdjTargetFaces[index].insert( index );  // add self target face first
-        {
-            // Compute the adjacent faces to the target face
-            if( useMOABAdjacencies )
-            {
-                moab::Range ents;
-                ents.insert( m_remapper->m_target_ordered.handles[index] );
-                moab::Range adjEnts;
-                moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
-                for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
-                {
-                    // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::TargetMesh, *it );
-                    // printf("rank: %d, Element %lu, entity: %lu, adjIndex %d\n", rank, index, *it, adjIndex);
-                    if( adjIndex >= 0 ) vecAdjTargetFaces[index].insert( adjIndex );
-                }
-            }
-            else
-            {
-                AdjacentFaceVector vecAdjFaces;
-                GetAdjacentFaceVectorByEdge( *this->m_remapper->m_target, index,
-                                             ( m_output_order + 1 ) * ( m_output_order + 1 ) * ( m_output_order + 1 ),
-                                             //  ( m_output_order + 1 ) * ( m_output_order + 1 ),
-                                             //  ( 4 ) * ( m_output_order + 1 ) * ( m_output_order + 1 ),
-                                             vecAdjFaces );
-
-                // Add the adjacent faces to the target face list
-                for( auto adjFace : vecAdjFaces )
-                    if( adjFace.first >= 0 )
-                        vecAdjTargetFaces[index].insert( adjFace.first );  // map target face to source face
-            }
-        }
-#endif
-    }
-
-#ifdef MOAB_HAVE_MPI
-    std::vector< double > localDefects( 5, 0.0 ), globalDefects( 5, 0.0 );
-    localDefects[0] = dMassL;
-    localDefects[1] = dMassU;
-    localDefects[2] = dMassDiffCum;
-    localDefects[3] = dLMinusU;
-    // localDefects[4] = dMassCorrectU;
-
-    MPI_Allreduce( localDefects.data(), globalDefects.data(), 4, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
-
-    dMassL       = globalDefects[0];
-    dMassU       = globalDefects[1];
-    dMassDiffCum = globalDefects[2];
-    dLMinusU     = globalDefects[3];
-    // dMassCorrectU = globalDefects[4];
-#endif
-
-    //If the upper and lower bounds are too close together, just clip
-    if( fabs( dMassDiffCum ) < 1e-15 || dLMinusU < 1e-15 )
-    {
-        for( size_t i = 0; i < nrows; i++ )
-            dataCorrectedField[i] += dataCorrection[i];
-        return dMassDiffCum;
-    }
-    else
-    {
-        if( dMassL > dMassDiffCum )
-        {
-            Announce( "Lower bound mass exceeds target mass by %1.15e: CAAS will need another iteration",
-                      dMassL - dMassDiffCum );
-            dMassDiffCum = dMassL;
-            // dMass -= dMassL;
-        }
-        else if( dMassU < dMassDiffCum )
-        {
-            Announce( "Target mass exceeds upper bound mass by %1.15e: CAAS will need another iteration",
-                      dMassDiffCum - dMassU );
-            dMassDiffCum = dMassU;
-            // dMass -= dMassU;
-        }
-
-        // TODO: optimize away dataMassVec by a simple transient double within the loop
-        // DataArray1D< double > dataMassVec( nrows );  //vector of mass redistribution
-        for( size_t i = 0; i < nrows; i++ )
-        {
-            // size_t index   = sortedIdx[i];
-            size_t index                               = i;
-            const std::unordered_set< int >& neighbors = vecAdjTargetFaces[index];
-            if( dMassDefect[index] > 0.0 )
-            {
-                double dMassCorrectU = 0.0;
-                for( auto it : neighbors )
-                    dMassCorrectU += dTargetAreas[it] * ( dataUpperBound[it] - dataCorrection[it] );
-
-                // double dMassDiffCumOld = dMassDefect[index];
-                for( auto it : neighbors )
-                    dataCorrection[it] +=
-                        dMassDefect[index] * ( dataUpperBound[it] - dataCorrection[it] ) / dMassCorrectU;
-            }
-            else
-            {
-                double dMassCorrectL = 0.0;
-                for( auto it : neighbors )
-                    dMassCorrectL += dTargetAreas[it] * ( dataCorrection[it] - dataLowerBound[it] );
-
-                // double dMassDiffCumOld = dMassDefect[index];
-                for( auto it : neighbors )
-                    dataCorrection[it] +=
-                        dMassDefect[index] * ( dataCorrection[it] - dataLowerBound[it] ) / dMassCorrectL;
-            }
-        }
-
-        for( size_t i = 0; i < nrows; i++ )
-            dataCorrectedField[i] += dataCorrection[i];
-    }
-
-    return dMassDiffCum;
-}
-
 void moab::TempestOnlineMap::CAASLimiter( std::vector< double >& dataCorrectedField,
                                           std::vector< double >& dataLowerBound,
                                           std::vector< double >& dataUpperBound,
@@ -780,7 +608,6 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
     std::vector< double > x( nTargetCount );
     std::vector< double > dataLowerBound( nTargetCount );
     std::vector< double > dataUpperBound( nTargetCount );
-    std::vector< double > massVector( nTargetCount );
     std::vector< std::unordered_set< int > > vecSourceOvTarget( nTargetCount );
 
 #undef USE_ComputeAdjacencyRelations
@@ -789,7 +616,7 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
     // Compute the adjacent faces to the source face
     // However, calling MOAB to do this does not work correctly as we need ixS to be the index
     // Cannot just iterate over all entities in the source covering mesh
-    if( caasType == SPREAD_RANK_LOCAL || caasType == CAAS_LOCAL_ADJACENT )
+    if( caasType == CAAS_LOCAL_ADJACENT )
     {
         if( useMOABAdjacencies )
         {
@@ -826,7 +653,7 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
 #ifndef USE_ComputeAdjacencyRelations
         // Compute the adjacent faces to the target face
         vecSourceOvTarget[ixT].insert( ixS );  // map target face to source face
-        if( ( caasType == SPREAD_RANK_LOCAL || caasType == CAAS_LOCAL_ADJACENT ) )
+        if( caasType == CAAS_LOCAL_ADJACENT )
         {
             if( useMOABAdjacencies )
             {
@@ -869,7 +696,6 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
         // Update the mass difference between source and target faces
         // linked to the overlap mesh element
         dMassDiff += locMassDiff;  // target mass
-        massVector[ixT] += locMassDiff;
     }
 
 #ifdef MOAB_HAVE_MPI
@@ -950,14 +776,10 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
             }
         }  // caasType == CAAS_LOCAL
 
-        // Invoke CAAS or the rank-local spreading on the map. Both reduce over all ranks, so the decision to
-        // call them must be the global one taken above, never this rank's own defect: a rank whose
-        // share happens to be exactly zero would skip the reduction and mismatch the next one.
-        if( caasType == SPREAD_RANK_LOCAL )
-            dMassDiff =
-                SpreadRankLocalLimiter( caasIteration, dataOutDouble, dataLowerBound, dataUpperBound, massVector );
-        else
-            CAASLimiter( dataOutDouble, dataLowerBound, dataUpperBound, dMassDiff );
+        // Invoke CAAS on the map. It reduces over all ranks, so the decision to call it must be the
+        // global one taken above, never this rank's own defect: a rank whose share happens to be
+        // exactly zero would skip the reduction and mismatch the next one.
+        CAASLimiter( dataOutDouble, dataLowerBound, dataUpperBound, dMassDiff );
 
         // Announce output mass
         double dMassDiffPost = 0.0;

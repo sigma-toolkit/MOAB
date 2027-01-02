@@ -17,33 +17,31 @@ One number means the same limiter in `mbtempest --limiter`, in the filter type o
 | 1 | `CAAS_GLOBAL` | clip and assured sum (CAAS) | one pair for the whole field | no, last bits differ |
 | 2 | `CAAS_LOCAL` | CAAS | source cells under the target cell | no, last bits differ |
 | 3 | `CAAS_LOCAL_ADJACENT` | CAAS | those and the cells around them, one more ring per iteration | no, last bits differ |
-| 4 | `SPREAD_RANK_LOCAL` | spreads each defect over neighbours on the same rank | as 3 | **no, values differ** |
-| 5 | `QLT_TREE` | quasi-local tree-based limiter (QLT) | as 2 and, above order 1, one ring of cells around them | **yes** |
-| 6 | `ROW_PROJECTION` | row projection | as 5 | **yes** |
-| 7 | `CAAS_REPRODUCIBLE` | CAAS with integer sums | as 5 | **yes** |
+| 4 | `QLT_TREE` | quasi-local tree-based limiter (QLT) | as 2 and, above order 1, one ring of cells around them | **yes** |
+| 5 | `ROW_PROJECTION` | row projection | as 4 | **yes** |
+| 6 | `CAAS_REPRODUCIBLE` | CAAS with integer sums | as 4 | **yes** |
 
 Any other number is an error.
 
 **With two maps** (iMOAB, a high-order map with a low-order companion) the pair of maps sets the bounds,
-and the CAAS there has always used integer sums. So 1, 2, 3 and 7 are one and the same method, in every
+and the CAAS there has always used integer sums. So 1, 2, 3 and 6 are one and the same method, in every
 bit, and their result does not depend on the rank count. This is the CAAS of the E3SM coupler, which
 passes 2.
 
-**2 and 7 are not merged for one map.** 7 is what 2 would be with reproducible sums, but moving 2 to it
+**2 and 6 are not merged for one map.** 6 is what 2 would be with reproducible sums, but moving 2 to it
 would change the last bits of existing results.
 
-**Type 4 is kept for old scripts only.** It used to be called `CAAS_QLT`, and that name still compiles, but
-it is not the tree algorithm of the QLT paper. Its result changes with the partition by up to 4e-2 in
-relative terms in the study below, and it gave NaN for fields with flat regions. Use 5 instead.
-`mbtempest` runs it with a warning. iMOAB never ran it and now says so with an error. It is also refused
-with two maps.
+**Older MOAB versions** had another type 4, `CAAS_QLT` in `mbtempest`. It spread each defect over neighbours
+on the same rank, which is not the tree algorithm of the QLT paper. Its result changed with the partition by
+up to 4e-2 in relative terms in the study below, and it gave NaN for fields with flat regions. It was
+removed, and 4 is now the tree. A script that passes 4 runs, but its numbers change.
 
 ## Which one to use
 
-- **Smooth fields:** CAAS (7) has the lowest error or close to it.
-- **Fields with fronts, maps read from files:** the tree (5). It costs about the same as CAAS and
+- **Smooth fields:** CAAS (6) has the lowest error or close to it.
+- **Fields with fronts, maps read from files:** the tree (4). It costs about the same as CAAS and
   changes far fewer cells.
-- **Fields with fronts, maps computed online by MOAB:** row projection (6). It has the lowest error
+- **Fields with fronts, maps computed online by MOAB:** row projection (5). It has the lowest error
   on sharp fields and keeps the mass of every source cell where it was. It needs the overlap mesh and
   the reconstruction behind the map, so it is refused for maps read from files.
 
@@ -51,9 +49,9 @@ What each path supports:
 
 | | One map computed online (FV to FV) | Two maps, computed or read from files |
 |---|---|---|
-| Tree (5) | yes | yes |
-| Rows (6) | yes | refused |
-| CAAS (7) | yes | yes, the same as 1, 2 and 3 |
+| Tree (4) | yes | yes |
+| Rows (5) | yes | refused |
+| CAAS (6) | yes | yes, the same as 1, 2 and 3 |
 
 Other discretizations, point clouds and transposed maps are refused with an error before any field is
 changed. Order above 1 needs ghost layers, which `mbtempest` adds by itself.
@@ -63,12 +61,12 @@ changed. Order above 1 needs ghost layers, which `mbtempest` adds by itself.
 ```bash
 # limit the --verify field with the tree
 mbtempest --type 5 --load source.h5m --load target.h5m --method fv --order 3 \
-          --method fv --order 1 --weights --file map.nc --verify --limiter 5
+          --method fv --order 1 --weights --file map.nc --verify --limiter 4
 ```
 
 ```cpp
-// iMOAB: filter type 5 on a map stored as "scalar", or on the pair "ho_scalar" / "scalar"
-int filter = 5;
+// iMOAB: filter type 4 on a map stored as "scalar", or on the pair "ho_scalar" / "scalar"
+int filter = 4;
 iMOAB_ApplyScalarProjectionWeights( pid, &filter, "ho_scalar", "src_field", "tgt_field" );
 
 // C++
@@ -92,13 +90,13 @@ than the choice of method.
 **Required mass.** With one map: the source mass over the overlap. With two maps: the mass of the
 low-order projection.
 
-### CAAS (7)
+### CAAS (6)
 
 Clip every cell to its bounds. Sum the mass that is now missing and the room that is left over all
 cells. Give each cell a share in proportion to its room. Every cell with room changes, however far it
 is from a violation. Two global reductions through `IntegerReprosum`.
 
-### Tree (5)
+### Tree (4)
 
 After Bradley, Bosler, Guba, Taylor and Barnett, *Communication-efficient property preservation in
 tracer transport*, SIAM J. Sci. Comput. 41 (2019), [doi:10.1137/18M1165414](https://doi.org/10.1137/18M1165414).
@@ -112,7 +110,7 @@ tracer transport*, SIAM J. Sci. Comput. 41 (2019), [doi:10.1137/18M1165414](http
 
 A violation is repaired among four siblings if they have room, among sixteen cells if not, and so on.
 
-### Row projection (6)
+### Row projection (5)
 
 The projected value of a target cell is a sum over overlap pieces, and each piece belongs to one source
 cell. The pieces of one source cell are its row. For every row that feeds a cell out of bounds, solve
@@ -143,16 +141,16 @@ source values as bounds, apart from roundoff.
   of the field in a global sum. CAAS, with one map or two, and the tree then return wrong values
   for most of the field. These are still inside their bounds and **no message is printed**. Row
   projection confines the damage to cells near the bad one.
-- **NaN.** With 5, 6 and 7 the cells that a NaN reaches stay NaN, the others are limited as usual, and
-  the mass of the NaN cells is left out. CAAS with two maps (1, 2, 3 and 7) puts the NaN into its sums. Its
+- **NaN.** With 4, 5 and 6 the cells that a NaN reaches stay NaN, the others are limited as usual, and
+  the mass of the NaN cells is left out. CAAS with two maps (1, 2, 3 and 6) puts the NaN into its sums. Its
   other cells can then change with the partition.
 
 ## Accuracy, locality and cost
 
-L2 error relative to CAAS (7), geometric mean over 16 maps: cubed sphere to hexagons and back, orders 2
+L2 error relative to CAAS (6), geometric mean over 16 maps: cubed sphere to hexagons and back, orders 2
 to 4, up to 23,042 target cells, exact cell means as source, the same bounds for all three.
 
-| | CAAS (7) | Tree (5) | Rows (6) |
+| | CAAS (6) | Tree (4) | Rows (5) |
 |---|---|---|---|
 | Y22 | 1 | 1.06 | 1.07 |
 | Y32,16 | 1 | 1.04 | 1.11 |

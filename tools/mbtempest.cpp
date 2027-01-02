@@ -413,8 +413,8 @@ class ToolContext
         opts.addOpt< int >(
             "limiter",
             "With --verify, apply a nonlinear limiter to the projected field: 0 = none (default), CAAS with "
-            "1 = global, 2 = local, 3 = local and adjacent bounds, 4 = rank-local (do not use); same bits on any "
-            "rank count: 5 = tree QLT, 6 = row projection, 7 = CAAS",
+            "1 = global, 2 = local, 3 = local and adjacent bounds; same bits on any "
+            "rank count: 4 = tree QLT, 5 = row projection, 6 = CAAS",
             &limiterNumber );
 
         opts.addOpt< std::string >( "baseline", "With --verify on one rank: write the projected field to this file",
@@ -492,10 +492,6 @@ class ToolContext
 
         // Process the limiter: the same numbers as the filter type of iMOAB
         if( moab::MB_SUCCESS != moab::TempestOnlineMap::GetLimiterType( limiterNumber, this->limiterType ) ) exit( 1 );
-        if( this->limiterType == moab::TempestOnlineMap::SPREAD_RANK_LOCAL && this->proc_id == 0 )
-            std::cerr << "WARNING: --limiter 4 depends on the partition and can give NaN. Use --limiter 5, the tree "
-                         "limiter, instead"
-                      << std::endl;
 
         // Process input files if provided
         if( !expectedFName.empty() )

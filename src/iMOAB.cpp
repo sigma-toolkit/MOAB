@@ -6540,13 +6540,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
 
     // Refuse a filter that does not exist before any field is touched, instead of applying none in silence
     moab::TempestOnlineMap::CAASType caasType = moab::TempestOnlineMap::CAAS_NONE;
-    if( filter_type )
-    {
-        MB_CHK_ERR( moab::TempestOnlineMap::GetLimiterType( *filter_type, caasType ) );
-        if( caasType == moab::TempestOnlineMap::SPREAD_RANK_LOCAL )
-            MB_SET_ERR( moab::MB_NOT_IMPLEMENTED,
-                        "filter type 4 depends on the partition and is not offered by iMOAB; use 5, the tree limiter" );
-    }
+    if( filter_type ) MB_CHK_ERR( moab::TempestOnlineMap::GetLimiterType( *filter_type, caasType ) );
 
     // Get the source and target data and pcomm objects
     appData& data_intx       = context.appDatas[*pid_intersection];
@@ -6668,7 +6662,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         for( size_t i = 0; i < srcTagHandles.size(); i++ )
         {
             // Apply high-order projection with dual-map CAAS bounds from low-order map
-            // Types 1, 2, 3 and 7 are the same CAAS here, because the pair of maps sets the bounds
+            // Types 1, 2, 3 and 6 are the same CAAS here, because the pair of maps sets the bounds
             MB_CHK_ERR(
                 weightMap->ApplyWeightsWithDualMap( srcTagHandles[i], tgtTagHandles[i], loWeightMap, caasType ) );
         }
