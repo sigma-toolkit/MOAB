@@ -106,7 +106,7 @@ For modes 3–5, you must supply both meshes with `--load src.h5m --load tgt.h5m
 | `--noconserve` | flag | off | Skip the post-projection conservation enforcement. |
 | `--volumetric` | flag | off | Use the volumetric-projection variant when computing weights. |
 | `--monotonicity <0\|1\|2\|3>` | int | 0 | Monotonicity of the map: 0 = none; 1 = monotone (an FV → FV map is then built at order 1); 2 and 3 = TempestRemap's `mono2` / `mono3` variants, accepted only when a CGLL/DGLL grid is involved. |
-| `--limiter <N>` | int | 0 | Nonlinear limiter applied to the projected field in the `--verify` application: 1 = CAAS with global bounds, 2 = CAAS with local bounds, 3 = CAAS with local and adjacent bounds. FV to FV only, with the same bits on any rank count: 4 = tree-based (QLT), 5 = row projection, 6 = CAAS. Any other number is an error. It does not change the weights that are written. See [limiters](remap_limiters.md). |
+| `--limiter <N>` | int | 0 | Nonlinear limiter applied to the projected field in the `--verify` application: 1 = CAAS with global bounds, 2 = CAAS with local bounds, 3 = tree QLT, 4 = row projection. Each gives the same bits on any rank count. Any other number is an error. FV to FV only. It does not change the weights that are written. See [limiters](remap_limiters.md). |
 | `--gll_assembly <mode>` | string | `exchange` | How the rows of a continuous-GLL target are assembled across ranks: `exchange` or `legacy` (see `MOAB_GLL_ASSEMBLY` below). |
 | `--sparseconstraints` | flag | off | Use a sparse solver for constraints — recommended when the source/target has high-valence cells (typical of high-res RLL). |
 | `--gll_assembly <mode>` | string | `exchange` | How the rows of a `cgll` target are assembled across ranks: `exchange` (identical on any rank count) or `legacy` (each rank writes its partial rows; for A/B comparison only). |
@@ -151,7 +151,7 @@ When pairing two different discretizations you must give `--method`, `--order`, 
 | Plain conservative high-order (no monotonicity) | `--order 4 --method cgll --monotonicity 0` |
 | Monotone map | `--monotonicity 1` |
 | Check the bounded (CAAS) application of a map | `--weights --verify --limiter 2` |
-| The same with bits that do not depend on the rank count | `--weights --verify --limiter 4` (or 5, 6) |
+| The same with a local correction | `--weights --verify --limiter 3` (or 4) |
 | MCT-style nonlinear "dual map" CAAS, BfB across rank counts | Compute a low-order monotone map and a high-order map separately, then apply with `--limiter 2`. The iMOAB driver applies these as a `dualMapPID` — see `test/parallel/imoab_dualmap_caas.cpp`. |
 
 ## Parallel execution

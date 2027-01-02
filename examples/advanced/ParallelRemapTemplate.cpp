@@ -222,7 +222,7 @@ class RemapConfiguration
         if( this->source_mesh.empty() || this->target_mesh.empty() )
             throw std::runtime_error( "Both --source and --target are required" );
         if( ghost_layers < 0 ) throw std::runtime_error( "ghost-layers must be non-negative" );
-        if( filter_type < 0 || filter_type > 6 ) throw std::runtime_error( "filter-type must be in [0, 6]" );
+        if( filter_type < 0 || filter_type > 4 ) throw std::runtime_error( "filter-type must be in [0, 4]" );
     }
 
     std::string source_mesh;
@@ -544,7 +544,7 @@ RemapConfiguration parse_command_line( int argc, char* argv[] )
     options.addOpt< std::string >( "target-field", "Target scalar tag", &target_field );
     options.addOpt< int >( "ghost-layers", "Requested mesh ghost layers", &ghost_layers );
     options.addOpt< int >( "filter-type",
-                           "0 none, CAAS: 1 global, 2 local, 3 adjacent, 6 reproducible; 4 tree QLT, 5 row projection",
+                           "0 none, 1 CAAS global, 2 CAAS local, 3 tree QLT, 4 row projection",
                            &filter_type );
     options.addOpt< void >( "write-local-intx", "Write local intersection meshes", &write_local_intx );
     options.parseCommandLine( argc, argv );

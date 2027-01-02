@@ -196,7 +196,7 @@ static int run( ReproLimiter& lim,
     if( method == 1 && MB_SUCCESS != lim.SetupRows( pc, ps, pa ) ) return 2;
     moab::ErrorCode rv = method == 0   ? lim.ApplyTree( lo, hi, ref, y, &rep )
                          : method == 1 ? lim.ApplyRows( lo, hi, pm, y, &rep )
-                                       : lim.ApplyCaas( lo, hi, ref, y, &rep );
+                                       : lim.ApplyCaas( area, lo, hi, ref, y, &rep );
     return rv == MB_SUCCESS ? 0 : 3;
 }
 

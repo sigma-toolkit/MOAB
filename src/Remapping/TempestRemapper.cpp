@@ -1826,7 +1826,8 @@ ErrorCode TempestRemapper::ConstructCoveringSet( double tolerance,
                                                  int nb_ghost_layers )
 {
     if( nb_ghost_layers >= 1 ) gnomonic = false;
-    rrmgrids = regional_mesh;
+    m_coverage_ghost_layers = nb_ghost_layers;
+    rrmgrids                = regional_mesh;
     moab::Range local_verts;
 
     // Fail fast on meshes whose GLOBAL_IDs cannot support the coverage migration or

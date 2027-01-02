@@ -412,9 +412,8 @@ class ToolContext
 
         opts.addOpt< int >(
             "limiter",
-            "With --verify, apply a nonlinear limiter to the projected field: 0 = none (default), CAAS with "
-            "1 = global, 2 = local, 3 = local and adjacent bounds; same bits on any "
-            "rank count: 4 = tree QLT, 5 = row projection, 6 = CAAS",
+            "With --verify, apply a nonlinear limiter to the projected field: 0 = none (default), "
+            "1 = CAAS global, 2 = CAAS local, 3 = tree QLT, 4 = row projection",
             &limiterNumber );
 
         opts.addOpt< std::string >( "baseline", "With --verify on one rank: write the projected field to this file",
@@ -666,7 +665,7 @@ class ToolContext
                   << "                           2 = mono2 (spectral element source or target only)\n"
                   << "                           3 = mono3 (spectral element source or target only)\n\n"
                   << "  --limiter N           Nonlinear limiting of the --verify field (default: 0):\n";
-        for( int number = moab::TempestOnlineMap::CAAS_NONE; number <= moab::TempestOnlineMap::CAAS_REPRODUCIBLE;
+        for( int number = moab::TempestOnlineMap::CAAS_NONE; number <= moab::TempestOnlineMap::ROW_PROJECTION;
              ++number )
             std::cout << "                           " << number << " = "
                       << moab::TempestOnlineMap::GetLimiterDescription(

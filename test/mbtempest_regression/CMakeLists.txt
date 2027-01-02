@@ -1823,22 +1823,10 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_caas2
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS mbtempest_remap_ne30_rll90_fv_fv_caas2)
 
-add_mbtempest_test(NAME mbtempest_remap_ne30_rll90_fv_fv_caas3
-  ARGS -t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --limiter 3
-       --verify --var SH -f map_ne30_rll90_fv_fv_caas3.nc
-  LABELS "mbtempest_remap;mbtempest_options"
-  DEPENDS "")
-
-add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_caas3
-  OUTPUT map_ne30_rll90_fv_fv_caas3.nc
-  BASELINE gold_ne30_rll90_fv_fv_caas3.nc
-  LABELS "mbtempest_remap;mbtempest_options"
-  DEPENDS mbtempest_remap_ne30_rll90_fv_fv_caas3)
-
-# Limiters 4 (tree), 5 (row projection) and 6 (CAAS), whose bits do not depend on the partition. They act
-# on the --verify field only, so there is no map to compare with a baseline: these cases check that the
-# option runs, at an order that overshoots. limiter_remap_test checks the values.
-foreach(limiter 4 5 6)
+# Limiters 1 and 2 (CAAS), 3 (tree) and 4 (row projection) at an order that overshoots. They act on the
+# --verify field only, so there is no map to compare with a baseline: these cases check that the option runs.
+# limiter_remap_test checks the values.
+foreach(limiter 1 2 3 4)
   add_mbtempest_test(NAME mbtempest_remap_cs10_icod10_fv_fv_o3_limiter${limiter}
     ARGS -t 5 -l cs10.h5m -l icod10.h5m -w -m fv -m fv -o 3 -o 1 --limiter ${limiter}
          --verify --var SH -f map_cs10_icod10_fv_fv_o3_limiter${limiter}.nc
@@ -1848,10 +1836,10 @@ endforeach()
 
 # A limiter number that does not exist is an error, not "no limiter".
 add_mbtempest_test(NAME mbtempest_remap_unknown_limiter NORECORD
-  ARGS -t 5 -l cs10.h5m -l icod10.h5m -w --verify --limiter 7
+  ARGS -t 5 -l cs10.h5m -l icod10.h5m -w --verify --limiter 5
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS "")
-set_tests_properties(mbtempest_remap_unknown_limiter PROPERTIES PASS_REGULAR_EXPRESSION "unknown limiter 7")
+set_tests_properties(mbtempest_remap_unknown_limiter PROPERTIES PASS_REGULAR_EXPRESSION "unknown limiter 5")
 
 # ==============================================================================
 # Category 9: Advanced Options
@@ -2301,8 +2289,8 @@ set_tests_properties(mbtempest_manifest_in_sync PROPERTIES
 #   SE-SE serial only:         4 tests + 4 gold
 #   FV sub-methods:            4 tests + 4 gold
 #   Monotonicity:              4 tests + 4 gold
-#   CAAS limiter:              3 tests + 3 gold
-#   Limiters 4 to 6:           3 tests
+#   CAAS limiter:              2 tests + 2 gold
+#   Limiters 1 to 4, order 3:  4 tests
 #   Advanced options:          7 tests + 7 gold
 #   Convergence:               3 additional tests + 1 gold
 #   -----------------------------------------------

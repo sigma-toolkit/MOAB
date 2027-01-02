@@ -37,7 +37,6 @@
 #include <Eigen/Sparse>
 #endif
 
-#include <unordered_set>
 
 #pragma GCC diagnostic pop
 
@@ -96,32 +95,28 @@ class TempestOnlineMap : public OfflineMap
 
     /// Nonlinear limiter applied to a projected field. The number is the one that `mbtempest --limiter` and
     /// the filter_type of iMOAB take. Keep the numbers as they are, because callers such as E3SM pass them.
+    /// Every limiter gives the same bits on any rank count and partition.
     ///
-    /// The prefix names the method. The CAAS types all clip and then share out the missing mass. They differ
-    /// in where the bounds come from and in how the sums are formed:
+    /// The CAAS types clip and then share out the missing mass over all cells with room, near or far. The
+    /// other two keep the mass near the cell that was out of bounds. Bounds of a target cell with one map:
     ///
-    ///   type                 bounds with one map                            sums
-    ///   CAAS_GLOBAL          smallest and largest source value              floating point
-    ///   CAAS_LOCAL           source cells under the target cell             floating point
-    ///   CAAS_LOCAL_ADJACENT  the same and the cells around them, one ring   floating point
-    ///                        more in every iteration
-    ///   CAAS_REPRODUCIBLE    as CAAS_LOCAL at order 1, with the cells       integer, same bits on any
-    ///                        around them above order 1                      partition
+    ///   CAAS_GLOBAL  the smallest and largest source value of the whole field
+    ///   CAAS_LOCAL   those of the source cells it overlaps
+    ///   QLT_TREE, ROW_PROJECTION
+    ///                as CAAS_LOCAL for a map of order 1. Above that also the source cells around them, which
+    ///                needs a ghost layer in the coverage mesh. Without it the limiter returns an error.
     ///
-    /// With a low-order companion map (ApplyWeightsWithDualMap) the pair of maps fixes the bounds and the
-    /// sums are always integer. The four CAAS types are then one and the same method.
+    /// With a low-order companion map (ApplyWeightsWithDualMap) the pair of maps fixes the bounds, so the two
+    /// CAAS types are one and the same method there.
     ///
-    /// QLT_TREE, ROW_PROJECTION and CAAS_REPRODUCIBLE take the same bounds and give the same bits on any
-    /// rank count and partition. Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
+    /// Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
     enum CAASType
     {
-        CAAS_NONE           = 0,  ///< no limiter
-        CAAS_GLOBAL         = 1,  ///< CAAS, one pair of bounds for the whole field
-        CAAS_LOCAL          = 2,  ///< CAAS, bounds from the source cells under the target cell
-        CAAS_LOCAL_ADJACENT = 3,  ///< CAAS, bounds from those cells and the ones around them
-        QLT_TREE            = 4,  ///< quasi-local tree-based limiter (QLT) over the target cells
-        ROW_PROJECTION      = 5,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
-        CAAS_REPRODUCIBLE   = 6   ///< CAAS with integer sums
+        CAAS_NONE      = 0,  ///< no limiter
+        CAAS_GLOBAL    = 1,  ///< CAAS, one pair of bounds for the whole field
+        CAAS_LOCAL     = 2,  ///< CAAS, bounds from the source cells under the target cell
+        QLT_TREE       = 3,  ///< quasi-local tree-based limiter (QLT) over the target cells
+        ROW_PROJECTION = 4   ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
     };
 
     /// Turn a limiter number into its type. Any other number than those above is an error and
@@ -130,12 +125,6 @@ class TempestOnlineMap : public OfflineMap
 
     /// A few words that say what a limiter does, for messages and help texts.
     static const char* GetLimiterDescription( CAASType type );
-
-    /// True for the limiters implemented by ReproLimiter, whose bits do not depend on the partition.
-    static bool IsReproLimiter( CAASType type )
-    {
-        return type == QLT_TREE || type == ROW_PROJECTION || type == CAAS_REPRODUCIBLE;
-    }
 
     ///	<summary>
     ///		Generate the offline map, given the source and target mesh and discretization details.
@@ -489,33 +478,6 @@ class TempestOnlineMap : public OfflineMap
                                           bool isTgtContinuous,
                                           DataArray3D< int >* tgtdataGLLNodes );
 
-    ///	<summary>
-    /// @brief ApplyBoundsLimiting - Apply bounds limiting to the data field
-    /// @param dataInDouble - input data field
-    /// @param dataOutDouble - output data field
-    /// @param caasType - type of limiter
-    /// @param caasIteration - iteration number of limiter
-    /// @return - pair of mass defect pre and post limiter application
-    ///	</summary>
-    std::pair< double, double > ApplyBoundsLimiting( std::vector< double >& dataInDouble,
-                                                     std::vector< double >& dataOutDouble,
-                                                     CAASType caasType = CAAS_GLOBAL,
-                                                     int caasIteration = 0,
-                                                     double mismatch   = 0.0 );
-
-    /// @brief
-    /// @param vecAdjFaces
-    /// @param nrings
-    /// @param entities
-    /// @param useMOABAdjacencies
-    /// @param trMesh
-    /// @return
-    void ComputeAdjacencyRelations( std::vector< std::unordered_set< int > >& vecAdjFaces,
-                                    int nrings,
-                                    Remapper::IntersectionContext ctx,
-                                    bool useMOABAdjacencies = true,
-                                    Mesh* trMesh            = nullptr );
-
 #ifdef MOAB_HAVE_EIGEN3
 
     typedef Eigen::Matrix< double, 1, Eigen::Dynamic > WeightDRowVector;
@@ -707,26 +669,22 @@ class TempestOnlineMap : public OfflineMap
 
     void setup_sizes_dimensions();
 
-    void CAASLimiter( std::vector< double >& dataCorrectedField,
-                      std::vector< double >& dataLowerBound,
-                      std::vector< double >& dataUpperBound,
-                      double& dMass );
-
     /**
      * Limit a projected FV field with one of the ReproLimiter methods, on the overlap-based path.
      * Collective. The limiter is set up on the first call and kept for later fields.
      *
-     * Bounds of a target cell: the smallest and largest source value among the source cells it overlaps
-     * and, for a map of order above one, the cells sharing a vertex with those. Required mass: the source
-     * mass over the overlap. Both are the same for the three methods.
+     * Bounds of a target cell: see CAASType. Required mass: the source mass over the overlap, for every type.
      *
      * \param srcVals  source values in the order of the covering mesh
      * \param tgtVals  projected values in the order of the target mesh, limited in place
-     * \param type     QLT_TREE, ROW_PROJECTION or CAAS_REPRODUCIBLE
+     * \param type     any type but CAAS_NONE
      */
     moab::ErrorCode ApplyReproLimiter( const std::vector< double >& srcVals,
                                        std::vector< double >& tgtVals,
                                        CAASType type );
+
+    /// True if the bounds of \p type include the source cells around the overlapped ones, for this map.
+    bool BoundsUseNeighbours( CAASType type ) const;
 
     /// Return MB_NOT_IMPLEMENTED, with a message, if this map cannot be limited by \p type on the
     /// overlap-based path. Same answer on every rank. Called before any field is changed.
@@ -736,13 +694,15 @@ class TempestOnlineMap : public OfflineMap
     void ResetReproLimiters();
 
     /**
-     * Create a limiter over the owned target cells. Collective.
+     * Create the limiter on first use and give it the owned target cells if \p type needs them. Collective.
+     * \param type     any type but CAAS_NONE. CAAS needs no cells.
      * \param cells    target cells, any subset of them per rank, each on one rank only
      * \param gids     their global ids, only read
      * \param areas    their areas
-     * \param limiter  the new limiter, or null if setup failed
+     * \param limiter  null before the first use
      */
-    moab::ErrorCode SetupReproLimiter( const std::vector< moab::EntityHandle >& cells,
+    moab::ErrorCode SetupReproLimiter( CAASType type,
+                                       const std::vector< moab::EntityHandle >& cells,
                                        const std::vector< int >& gids,
                                        const std::vector< double >& areas,
                                        std::shared_ptr< ReproLimiter >& limiter );
@@ -911,6 +871,8 @@ class TempestOnlineMap : public OfflineMap
     /* Reproducible limiters, set up on first use. The overlap path and the dual-map path take
      * their cell areas from different places, so each has its own. */
     std::shared_ptr< ReproLimiter > m_overlapLimiter, m_dualMapLimiter;
+    /// Overlap path: area of each target cell that the source mesh covers. Its whole area if that is all of it.
+    std::vector< double > m_limitedArea;
     /// Order of the FV-FV kernel that built this map online, 0 for any other map.
     int m_fvKernelOrder = 0;
     /// Projection onto overlap pieces, filled on the first use of ROW_PROJECTION. Compressed rows:

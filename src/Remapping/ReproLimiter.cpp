@@ -259,16 +259,16 @@ void ReproLimiter::GlobalizeReport( Report& r ) const
 // Clip and assured sum with reproducible global sums
 // ------------------------------------------------------------------------------------------------
 
-ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& loIn,
+ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& area,
+                                   const std::vector< double >& loIn,
                                    const std::vector< double >& hiIn,
                                    const std::vector< double >& ref,
                                    std::vector< double >& y,
                                    Report* report )
 {
-    const size_t n = m_gid.size();
-    if( !m_hasCells ) MB_SET_ERR( MB_FAILURE, "ReproLimiter: SetupCells was not called" );
+    const size_t n = area.size();
     if( loIn.size() != n || hiIn.size() != n || ref.size() != n || y.size() != n )
-        MB_SET_ERR( MB_FAILURE, "ReproLimiter: field arrays do not match the cells" );
+        MB_SET_ERR( MB_FAILURE, "ReproLimiter: field arrays differ in length" );
     // Clip, then spread what the clip and the projection left over in proportion to the room of each cell.
     Report rep;
     // required mass, mass on entry, mass cut by the clip, room to lower, room to raise, magnitude
@@ -276,7 +276,7 @@ ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& loIn,
     std::vector< int > mask( n, 0 );
     for( size_t i = 0; i < n; ++i )
     {
-        const double a = m_area[i], lo = std::min( loIn[i], hiIn[i] ), hi = std::max( loIn[i], hiIn[i] );
+        const double a = area[i], lo = std::min( loIn[i], hiIn[i] ), hi = std::max( loIn[i], hiIn[i] );
         if( !std::isfinite( y[i] ) || !std::isfinite( lo ) || !std::isfinite( hi ) || !std::isfinite( ref[i] ) ||
             !std::isfinite( a ) )
         {
@@ -306,7 +306,7 @@ ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& loIn,
     const double room = dM > 0.0 ? g[4] : g[3];
     if( dM != 0.0 && room > 0.0 )
         for( size_t i = 0; i < n; ++i )
-            if( mask[i] >= 0 && m_area[i] > 0.0 )
+            if( mask[i] >= 0 && area[i] > 0.0 )
             {
                 const double lo = std::min( loIn[i], hiIn[i] ), hi = std::max( loIn[i], hiIn[i] );
                 const double v = y[i] + ( ( dM > 0.0 ? hi - y[i] : y[i] - lo ) / room ) * dM;

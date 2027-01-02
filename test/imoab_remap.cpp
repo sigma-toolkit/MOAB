@@ -299,7 +299,7 @@ int main( int argc, char* argv[] )
 
     /* Filter types that iMOAB does not have must fail, and must not pass for "no filter".
        Error messages are expected here. */
-    for( int unsupported : { -1, 7 } )
+    for( int unsupported : { -1, 5 } )
     {
         ierr = iMOAB_ApplyScalarProjectionWeights( atmocnPID, &unsupported, weights_identifiers[2].c_str(),
                                                    bottomTempField.c_str(), bottomTempProjectedField.c_str() );

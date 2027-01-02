@@ -13,7 +13,7 @@
  *     ApplyRows  Row projection. Works on the overlap pieces: each source cell that feeds an
  *                out-of-bounds target moves its own mass among its own pieces, so every source
  *                cell stays conserved. Needs the value of the projection on every piece.
- *     ApplyCaas  Clip-and-assured-sum with IntegerReprosum reductions, as in the dual-map path.
+ *     ApplyCaas  Clip-and-assured-sum with IntegerReprosum reductions.
  *
  *   WHY THE BITS DO NOT DEPEND ON THE PARTITION
  *     Tree: cells are numbered 0..N-1 along a Hilbert curve on the cube (ties by global id) and
@@ -166,9 +166,11 @@ class ReproLimiter
                          Report* report                    = nullptr,
                          const std::vector< char >* frozen = nullptr );
 
-    /// Collective. As ApplyTree, with one global scaling in place of the tree. If the bounds
-    /// cannot hold the mass, every cell overshoots in proportion to its room, as in the dual-map path.
-    ErrorCode ApplyCaas( const std::vector< double >& lo,
+    /// Collective. As ApplyTree, with one global scaling in place of the tree. Needs no setup, so the cell
+    /// areas come with the call. If the bounds cannot hold the mass, every cell overshoots in proportion to
+    /// its room.
+    ErrorCode ApplyCaas( const std::vector< double >& area,
+                         const std::vector< double >& lo,
                          const std::vector< double >& hi,
                          const std::vector< double >& ref,
                          std::vector< double >& y,

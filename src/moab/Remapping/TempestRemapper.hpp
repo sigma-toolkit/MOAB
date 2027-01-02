@@ -165,6 +165,13 @@ class TempestRemapper : public Remapper
                                           bool gnomonic       = true,
                                           int nb_ghost_layers = 0 );
 
+    /// True if the covering source mesh holds the neighbours of every source cell that overlaps an owned
+    /// target cell: on one rank, or with at least one ghost layer (or the full source mesh) on each rank.
+    bool CoverageHasNeighbours() const
+    {
+        return !is_parallel || m_coverage_ghost_layers != 0;
+    }
+
     /**
      * @brief Validate the GLOBAL_ID tags on the source and target meshes.
      *
@@ -729,6 +736,8 @@ class TempestRemapper : public Remapper
     // Forwarded to Intx2Mesh in ConstructCoveringSet; see SetIntersectionTolerances().
     double m_sliver_area_tol     = Intx2Mesh::DEFAULT_SLIVER_AREA_TOL;
     double m_vertex_collapse_tol = Intx2Mesh::DEFAULT_VERTEX_COLLAPSE_TOL;
+
+    int m_coverage_ghost_layers = 0;  // what ConstructCoveringSet() was asked for, see CoverageHasNeighbours()
 
     bool rrmgrids       = false;
     bool is_parallel    = false;
