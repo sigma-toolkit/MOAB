@@ -846,6 +846,105 @@ ErrorCode Intx2MeshOnSphere::update_tracer_data( EntityHandle out_set, Tag& tagE
 }
 
 #ifdef MOAB_HAVE_MPI
+
+// Part of a mesh on the panels of the cube around the sphere: a box { low, low, high, high } in the gnomonic
+// plane of each panel. A point of the sphere is on at least one panel, and great circles are straight lines
+// in the plane, so cells that overlap have boxes that meet on some panel.
+class PanelBoxes
+{
+  public:
+    enum
+    {
+        SIZE = 24
+    };
+    // `data` has SIZE numbers, for planes 1 to 6 of IntxUtils::decide_gnomonic_plane on a sphere of radius `R`
+    PanelBoxes( double* data, double R ) : boxes( data ), radius( R ) {}
+
+    void clear()
+    {
+        for( int i = 0; i < SIZE; i++ )
+            boxes[i] = i % 4 < 2 ? DBL_MAX : -DBL_MAX;
+    }
+
+    // It is not enough to look at the panels of the corners: a side between two panels can cut the corner
+    // of a third one, and a large cell can hold a corner of the cube, or a whole panel.
+    void add_cell( const CartVect* corners, int number )
+    {
+        static const int axis[6]    = { 0, 1, 0, 1, 2, 2 };
+        static const double sign[6] = { 1., 1., -1., -1., -1., 1. };
+        const double toCubeCorner   = std::acos( std::sqrt( 1. / 3. ) );  // from the center of a panel
+
+        // the cell is inside of a cap around the center of its corners
+        CartVect center( 0. );
+        for( int i = 0; i < number; i++ )
+            center += corners[i] / corners[i].length();
+        const double length = center.length();
+        double cosine       = length > 0. ? 1. : -1.;
+        for( int i = 0; i < number && length > 0.; i++ )
+            cosine = std::min( cosine, center % corners[i] / ( length * corners[i].length() ) );
+        const double cap      = std::acos( std::max( -1., cosine ) );
+        const double farthest = std::cos( std::min( M_PI, toCubeCorner + cap + 1.e-6 ) );
+
+        for( int p = 0; p < 6; p++ )
+        {
+            if( length > 0. && sign[p] * center[axis[p]] < farthest * length ) continue;
+            double low[2] = { -radius, -radius }, high[2] = { radius, radius };  // the whole panel
+            // corners at 90 degrees from the center of the panel, or more, have no image in its plane
+            if( cap < 0.25 )
+            {
+                double c[2];
+                low[0] = low[1] = DBL_MAX;
+                high[0] = high[1] = -DBL_MAX;
+                for( int i = 0; i < number; i++ )
+                {
+                    IntxUtils::gnomonic_projection( corners[i], radius, p + 1, c[0], c[1] );
+                    for( int k = 0; k < 2; k++ )
+                    {
+                        low[k]  = std::min( low[k], c[k] );
+                        high[k] = std::max( high[k], c[k] );
+                    }
+                }
+                // cells that end at a side of the panel are on it, whatever the round-off
+                const double side = radius * ( 1. + 1.e-9 );
+                if( low[0] > side || low[1] > side || high[0] < -side || high[1] < -side ) continue;
+            }
+            double* box = boxes + 4 * p;
+            for( int k = 0; k < 2; k++ )
+            {
+                box[k]     = std::min( box[k], std::max( low[k], -radius ) );
+                box[2 + k] = std::max( box[2 + k], std::min( high[k], radius ) );
+            }
+        }
+    }
+
+    bool meets( const double* other, double tolerance ) const
+    {
+        for( int p = 0; p < 6; p++ )
+        {
+            const double *a = boxes + 4 * p, *b = other + 4 * p;
+            if( a[0] <= a[2] && b[0] <= b[2] &&  // both have a part on this panel
+                a[0] <= b[2] + tolerance && b[0] <= a[2] + tolerance && a[1] <= b[3] + tolerance &&
+                b[1] <= a[3] + tolerance )
+                return true;
+        }
+        return false;
+    }
+
+  private:
+    double* boxes;
+    double radius;
+};
+
+// The gnomonic covering set is the one of the 3D boxes without the cells that cannot overlap. So each rank
+// has its 3D box and its boxes on the panels.
+static const int BOX3D = 6, RANK_BOXES = BOX3D + PanelBoxes::SIZE;
+
+// The 3D boxes are for cells only. The one of a rank with a point cloud holds everything.
+static bool is_cloud( const double* rankBoxes )
+{
+    return rankBoxes[0] == -DBL_MAX;
+}
+
 ErrorCode Intx2MeshOnSphere::build_processor_euler_boxes( EntityHandle euler_set, Range& local_verts, bool gnomonic )
 {
     if( !gnomonic )
@@ -857,137 +956,56 @@ ErrorCode Intx2MeshOnSphere::build_processor_euler_boxes( EntityHandle euler_set
     MB_CHK_SET_ERR( mb->get_entities_by_dimension( euler_set, 2, localEnts ), "can't get local ents" );
 
     MB_CHK_SET_ERR( mb->get_connectivity( localEnts, local_verts ), "can't get connectivity" );
-    int num_local_verts = (int)local_verts.size();
 
     assert( parcomm != nullptr );
 
-    if( num_local_verts == 0 )
+    double myBoxes[RANK_BOXES];
+    for( int k = 0; k < 3; k++ )
+    {
+        myBoxes[k]     = DBL_MAX;
+        myBoxes[3 + k] = -DBL_MAX;
+    }
+    if( local_verts.empty() )
     {
         // it is probably point cloud, get the local vertices from set
         MB_CHK_SET_ERR( mb->get_entities_by_dimension( euler_set, 0, local_verts ),
                         "can't get local vertices from set" );
-        num_local_verts = (int)local_verts.size();
-        localEnts       = local_verts;
-    }
-    // will use 6 gnomonic planes to decide boxes for each gnomonic plane
-    // each gnomonic box will be 2d, min, max
-    double gnom_box[24];
-    for( int i = 0; i < 6; i++ )
-    {
-        gnom_box[4 * i] = gnom_box[4 * i + 1] = DBL_MAX;
-        gnom_box[4 * i + 2] = gnom_box[4 * i + 3] = -DBL_MAX;
+        localEnts = local_verts;
+        // no 3D box, see is_cloud
+        for( int k = 0; k < 3 && !local_verts.empty(); k++ )
+        {
+            myBoxes[k]     = -DBL_MAX;
+            myBoxes[3 + k] = DBL_MAX;
+        }
     }
 
-    // there are 6 gnomonic planes; some elements could be on the corners, and affect multiple
-    // planes decide what gnomonic planes will be affected by each cell some elements could appear
-    // in multiple gnomonic planes !
-    std::vector< double > coords( 3 * num_local_verts );
-    MB_CHK_SET_ERR( mb->get_coords( local_verts, &coords[0] ), "can't get vertex coords" );
-    // decide each local vertex to what gnomonic plane it belongs
-
-    std::vector< int > gnplane;
-    gnplane.resize( num_local_verts );
-    for( int i = 0; i < num_local_verts; i++ )
-    {
-        CartVect pos( &coords[3 * i] );
-        int pl;
-        IntxUtils::decide_gnomonic_plane( pos, pl );
-        gnplane[i] = pl;
-    }
-
+    PanelBoxes panels( myBoxes + BOX3D, Rdest );
+    panels.clear();
+    std::vector< CartVect > corners;
     for( Range::iterator it = localEnts.begin(); it != localEnts.end(); ++it )
     {
-        EntityHandle cell   = *it;
-        EntityType typeCell = mb->type_from_handle( cell );  // could be vertex, for point cloud
-        // get coordinates, and decide gnomonic planes for it
-        int nnodes;
-        const EntityHandle* conn = nullptr;
-        EntityHandle c[1];
-        if( typeCell != MBVERTEX )
-        {
+        const EntityHandle cell  = *it;  // could be vertex, for point cloud
+        const EntityHandle* conn = &cell;
+        int nnodes               = 1;
+        if( mb->type_from_handle( cell ) != MBVERTEX )
             MB_CHK_SET_ERR( mb->get_connectivity( cell, conn, nnodes ), "can't get connectivity" );
-        }
-        else
-        {
-            nnodes = 1;
-            c[0]   = cell;  // actual node
-            conn   = &c[0];
-        }
-        // get coordinates of vertices involved with this
-        std::vector< double > elco( 3 * nnodes );
-        std::set< int > planes;
+        corners.resize( nnodes );
+        MB_CHK_SET_ERR( mb->get_coords( conn, nnodes, corners[0].array() ), "can't get vertex coords" );
+        panels.add_cell( corners.data(), nnodes );
         for( int i = 0; i < nnodes; i++ )
-        {
-            int ix = local_verts.index( conn[i] );
-            planes.insert( gnplane[ix] );
-            for( int j = 0; j < 3; j++ )
+            for( int k = 0; k < 3; k++ )
             {
-                elco[3 * i + j] = coords[3 * ix + j];
+                myBoxes[k]     = std::min( myBoxes[k], corners[i][k] );
+                myBoxes[3 + k] = std::max( myBoxes[3 + k], corners[i][k] );
             }
-        }
-        // now, augment the boxes for all planes involved
-        for( std::set< int >::iterator st = planes.begin(); st != planes.end(); ++st )
-        {
-            int pl = *st;
-            for( int i = 0; i < nnodes; i++ )
-            {
-                CartVect pos( &elco[3 * i] );
-                double c2[2];
-                IntxUtils::gnomonic_projection( pos, Rdest, pl, c2[0],
-                                                c2[1] );  // 2 coordinates
-                //
-                for( int k = 0; k < 2; k++ )
-                {
-                    double val = c2[k];
-                    if( val < gnom_box[4 * ( pl - 1 ) + k] ) gnom_box[4 * ( pl - 1 ) + k] = val;  // min in k direction
-                    if( val > gnom_box[4 * ( pl - 1 ) + 2 + k] )
-                        gnom_box[4 * ( pl - 1 ) + 2 + k] = val;  // max in k direction
-                }
-            }
-        }
     }
-
-    int numprocs = parcomm->proc_config().proc_size();
-    allBoxes.resize( 24 * numprocs );  // 6 gnomonic planes , 4 doubles for each for 2d box
-
-    my_rank = parcomm->proc_config().proc_rank();
-    for( int k = 0; k < 24; k++ )
-        allBoxes[24 * my_rank + k] = gnom_box[k];
 
     // now communicate to get all boxes
-    int mpi_err;
-#if ( MPI_VERSION >= 2 )
-    // use "in place" option
-    mpi_err = MPI_Allgather( MPI_IN_PLACE, 0, MPI_DATATYPE_NULL, &allBoxes[0], 24, MPI_DOUBLE,
-                             parcomm->proc_config().proc_comm() );
-#else
-    {
-        std::vector< double > allBoxes_tmp( 24 * parcomm->proc_config().proc_size() );
-        mpi_err  = MPI_Allgather( &allBoxes[24 * my_rank], 6, MPI_DOUBLE, &allBoxes_tmp[0], 24, MPI_DOUBLE,
-                                  parcomm->proc_config().proc_comm() );
-        allBoxes = allBoxes_tmp;
-    }
-#endif
+    my_rank = parcomm->proc_config().proc_rank();
+    allBoxes.resize( RANK_BOXES * parcomm->proc_config().proc_size() );
+    int mpi_err = MPI_Allgather( myBoxes, RANK_BOXES, MPI_DOUBLE, &allBoxes[0], RANK_BOXES, MPI_DOUBLE,
+                                 parcomm->proc_config().proc_comm() );
     if( MPI_SUCCESS != mpi_err ) return MB_FAILURE;
-
-#ifdef VERBOSE
-    if( my_rank == 0 )
-    {
-        std::cout << " maximum number of vertices per cell are " << max_edges_1 << " on first mesh and " << max_edges_2
-                  << " on second mesh \n";
-        for( int i = 0; i < numprocs; i++ )
-        {
-            std::cout << "task: " << i << " \n";
-            for( int pl = 1; pl <= 6; pl++ )
-            {
-                std::cout << "  plane " << pl << " min: \t" << allBoxes[24 * i + 4 * ( pl - 1 )] << " \t"
-                          << allBoxes[24 * i + 4 * ( pl - 1 ) + 1] << "\n";
-                std::cout << " \t  max: \t" << allBoxes[24 * i + 4 * ( pl - 1 ) + 2] << " \t"
-                          << allBoxes[24 * i + 4 * ( pl - 1 ) + 3] << "\n";
-            }
-        }
-    }
-#endif
 
     return MB_SUCCESS;
 }
@@ -1135,20 +1153,6 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
     std::vector< double > coords_mesh( 3 * num_mesh_verts );
     MB_CHK_SET_ERR( mb->get_coords( mesh_verts, &coords_mesh[0] ), "can't get mesh points position" );
 
-    // decide gnomonic plane for each vertex, as in the compute boxes
-    std::vector< int > gnplane;
-    if( gnomonic )
-    {
-        gnplane.resize( num_mesh_verts );
-        for( size_t i = 0; i < num_mesh_verts; i++ )
-        {
-            CartVect pos( &coords_mesh[3 * i] );
-            int pl;
-            IntxUtils::decide_gnomonic_plane( pos, pl );
-            gnplane[i] = pl;
-        }
-    }
-
     std::vector< int > gids( num_mesh_verts );
     MB_CHK_SET_ERR( mb->tag_get_data( gid, mesh_verts, &gids[0] ), "can't get vertices gids" );
 
@@ -1221,12 +1225,30 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
         if( MPI_SUCCESS != mpi_err ) return MB_FAILURE;
         const int effective_layers = std::max( nb_ghost_layers, 1 );
         double extra_thickness     = global_diag * effective_layers;
-        if( gnomonic ) extra_thickness *= sqrt( 3. );
         coverage_box_error = box_error + extra_thickness;
         if( !my_rank )
             std::cout << "ghost_layers:" << nb_ghost_layers << " max diagonal:" << global_diag
                       << " extra thickness:" << extra_thickness << " box_error:" << box_error
                       << " coverage_box_error:" << coverage_box_error << "\n";
+    }
+    // The gnomonic boxes only take cells away from the covering set of the 3D boxes, and only those that
+    // cannot overlap, so that the overlap mesh stays the same. They hold whole cells, unlike the 3D boxes,
+    // and need no margin but for round-off. What the 3D boxes miss stays missed.
+    const double margin = box_error + 1.e-8;
+    // but a point cloud can need the cells around a point
+    const double cloudMargin = box_error + sqrt( 3. ) * ( coverage_box_error - box_error );
+    std::vector< int > nearRanks;  // the other ones are too far away for all cells
+    double panelBoxes[PanelBoxes::SIZE];
+    PanelBoxes panels( panelBoxes, Rsrc );
+    std::vector< double > longest( gnomonic ? numprocs : 0, 0. );  // side of the cells in each 3D box, squared
+    if( gnomonic && num_mesh_verts > 0 )
+    {
+        BoundBox mine;
+        for( size_t i = 0; i < num_mesh_verts; i++ )
+            mine.update( &coords_mesh[3 * i] );
+        for( int p = 0; p < numprocs; p++ )
+            if( BoundBox( &allBoxes[RANK_BOXES * p] ).intersects_box( mine, coverage_box_tol() ) )
+                nearRanks.push_back( p );
     }
     for( Range::iterator eit = meshCells.begin(); eit != meshCells.end(); ++eit )
     {
@@ -1248,58 +1270,31 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
             continue;
         }
 
-        // first decide what planes need to consider
-        std::set< int > planes;  // if this list contains more than 3 planes, we have a very bad mesh!!!
-        std::vector< double > elco( 3 * num_nodes );
+        std::vector< CartVect > elco( num_nodes );
         for( int i = 0; i < num_nodes; i++ )
-        {
-            EntityHandle v = conn[i];
-            int index      = mesh_verts.index( v );
-            if( gnomonic ) planes.insert( gnplane[index] );
-            for( int j = 0; j < 3; j++ )
-            {
-                elco[3 * i + j] = coords_mesh[3 * index + j];  // extract from coords
-            }
-        }
+            elco[i] = CartVect( &coords_mesh[3 * mesh_verts.index( conn[i] )] );
         if( gnomonic )
         {
-            // now loop over all planes that need to be considered for this element
-            for( std::set< int >::iterator st = planes.begin(); st != planes.end(); ++st )
+            panels.clear();
+            panels.add_cell( elco.data(), num_nodes );
+            double side = 0.;
+            int mask    = 1;
+            if( imaskTag ) mb->tag_get_data( imaskTag, &q, 1, &mask );  // 1 if the cell has no value
+            for( int i = 0; i < num_nodes && mask; i++ )
+                side = std::max( side, ( elco[i] - elco[( i + 1 ) % num_nodes] ).length_squared() );
+            for( size_t k = 0; k < nearRanks.size(); k++ )
             {
-                int pl         = *st;  // gnomonic plane considered
-                double qmin[2] = { DBL_MAX, DBL_MAX };
-                double qmax[2] = { -DBL_MAX, -DBL_MAX };
-                for( int i = 0; i < num_nodes; i++ )
-                {
-                    CartVect dp( &elco[3 * i] );  // uses constructor for CartVect that takes a
-                                                  // pointer to double
-                    // gnomonic projection
-                    double c2[2];
-                    IntxUtils::gnomonic_projection( dp, Rsrc, pl, c2[0], c2[1] );  // 2 coordinates
-                    for( int j = 0; j < 2; j++ )
-                    {
-                        if( qmin[j] > c2[j] ) qmin[j] = c2[j];
-                        if( qmax[j] < c2[j] ) qmax[j] = c2[j];
-                    }
-                }
-                // now decide if processor p should be interested in this cell, by looking at plane pl
-                // 2d box this is one of the few size n loops;
-                for( int p = 0; p < numprocs; p++ )  // each cell q can be sent to more than one processor
-                {
-                    double procMin1 = allBoxes[24 * p + 4 * ( pl - 1 )];  // these were determined before
-                    //
-                    if( procMin1 >= DBL_MAX )  // the processor has no targets on this plane
-                        continue;
-                    double procMin2 = allBoxes[24 * p + 4 * ( pl - 1 ) + 1];
-                    double procMax1 = allBoxes[24 * p + 4 * ( pl - 1 ) + 2];
-                    double procMax2 = allBoxes[24 * p + 4 * ( pl - 1 ) + 3];
-                    // test overlap of 2d boxes (coverage membership: use the generous margin)
-                    const double cbe = coverage_box_tol();
-                    if( procMin1 > qmax[0] + cbe || procMin2 > qmax[1] + cbe ) continue;  //
-                    if( qmin[0] > procMax1 + cbe || qmin[1] > procMax2 + cbe ) continue;
-                    // good to be inserted
+                const int p         = nearRanks[k];
+                const double* boxes = &allBoxes[RANK_BOXES * p];
+                BoundBox box( boxes );
+                bool inside = false;
+                for( int i = 0; i < num_nodes && !inside; i++ )
+                    inside = box.contains_point( elco[i].array(), coverage_box_tol() );
+                if( !inside ) continue;
+                longest[p] = std::max( longest[p], side );
+                // the ghost layers are the cells around those that overlap, and need the 3D boxes
+                if( nb_ghost_layers >= 1 || panels.meets( boxes + BOX3D, is_cloud( boxes ) ? cloudMargin : margin ) )
                     Rto[p].insert( q );
-                }
             }
         }
         else  // regular 3d box; one box per processor
@@ -1310,7 +1305,7 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
                 bool insert = false;
                 for( int i = 0; i < num_nodes; i++ )
                 {
-                    if( box.contains_point( &elco[3 * i], coverage_box_tol() ) )
+                    if( box.contains_point( elco[i].array(), coverage_box_tol() ) )
                     {
                         insert = true;
                         break;
@@ -1319,6 +1314,16 @@ ErrorCode Intx2MeshOnSphere::construct_covering_set( EntityHandle& initial_distr
                 if( insert ) Rto[p].insert( q );
             }
         }
+    }
+
+    longest_covering_side = 0.;
+    if( gnomonic )
+    {
+        double mine = 0.;  // of all cells for this rank
+        if( MPI_SUCCESS != MPI_Reduce_scatter_block( longest.data(), &mine, 1, MPI_DOUBLE, MPI_MAX,
+                                                     parcomm->proc_config().proc_comm() ) )
+            return MB_FAILURE;
+        longest_covering_side = std::sqrt( mine );
     }
 
     // here, we will use crystal router to send each cell to designated tasks (mesh migration)

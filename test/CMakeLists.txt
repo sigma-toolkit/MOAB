@@ -233,6 +233,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
               ${EXECUTABLE_OUTPUT_PATH}/parmerge_coords_test ${MPIEXEC_POSTFLAGS} )
   endforeach()
 
+  # The gnomonic boxes must give the same overlap mesh as the 3D boxes, in every bit.
+  set_source_files_properties( parallel/gnomonic_covering_test.cpp
+    COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
+  add_executable( gnomonic_covering_test parallel/gnomonic_covering_test.cpp )
+  target_link_libraries( gnomonic_covering_test MOAB )
+  foreach( np 2 4 5 )
+    add_test( NAME gnomonic_covering_test_np${np}
+              COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                      ${EXECUTABLE_OUTPUT_PATH}/gnomonic_covering_test ${MPIEXEC_POSTFLAGS} )
+    set_tests_properties( gnomonic_covering_test_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 )
+  endforeach()
+
   set_source_files_properties( parallel/parallel_unit_tests.cpp
     COMPILE_FLAGS "-DTEST ${MOAB_DEFINES} ${TEST_COMP_FLAGS}" )
   add_executable ( parallel_unit_tests parallel/parallel_unit_tests.cpp )
@@ -297,6 +309,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                 COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
                         ${EXECUTABLE_OUTPUT_PATH}/gll_assembly_test ${MPIEXEC_POSTFLAGS} )
       set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
+    endforeach()
+
+    # Maps that read the neighbors of the source cells need ghost layers: with enough of them the map is
+    # the one on 1 rank, and with fewer every rank returns an error.
+    add_executable( map_ghost_layers_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/map_ghost_layers_test.cpp )
+    set_target_properties( map_ghost_layers_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( map_ghost_layers_test MOAB ${TEMPESTREMAP_LIBRARIES} )
+    foreach( np 2 4 5 )
+      add_test( NAME map_ghost_layers_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/map_ghost_layers_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( map_ghost_layers_test_np${np} PROPERTIES PROCESSORS ${np} TIMEOUT 300 )
     endforeach()
 
     # TempestRemapper::AppendCoverageEntities keeps the TempestRemap coverage mesh in step with

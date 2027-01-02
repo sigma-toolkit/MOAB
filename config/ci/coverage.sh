@@ -7,6 +7,7 @@ cd "$(dirname "$0")/../.."
 tests=(range_test TagTest Test_MBMeshSet TestTypeSequenceManager verdict_test
        test_Matrix3 test_adj GeomUtilTests coords_connect_iterate
        spherical_area_test arc_intx_tests intx_in_plane_test intx_on_sphere_test
+       intx_sliver_test
        test_boundbox spatial_locator_test)
 
 # Some covered code runs on several threads (TestTypeSequenceManager starts

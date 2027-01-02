@@ -45,6 +45,7 @@ TESTS = pcomm_unit \
         pcomm_serial \
         par_spatial_locator_test \
         parallel_unit_tests \
+        gnomonic_covering_test \
         uber_parallel_test \
         hireconst_test_parallel \
         $(NETCDF_TESTS) \
@@ -85,6 +86,9 @@ if HAVE_TEMPESTREMAP
   HDF5_TESTS += gll_assembly_test
   gll_assembly_test_SOURCES = gll_assembly_test.cpp
   gll_assembly_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += map_ghost_layers_test
+  map_ghost_layers_test_SOURCES = map_ghost_layers_test.cpp covering_test_meshes.hpp
+  map_ghost_layers_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
   HDF5_TESTS += coverage_extend_test
   coverage_extend_test_SOURCES = coverage_extend_test.cpp
   coverage_extend_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
@@ -213,6 +217,7 @@ parallel_hdf5_test_SOURCES = parallel_hdf5_test.cpp
 mhdf_parallel_SOURCES = mhdf_parallel.c
 mhdf_parallel_LDADD = $(LDADD) $(HDF5_LIBS)
 parallel_unit_tests_SOURCES = parallel_unit_tests.cpp
+gnomonic_covering_test_SOURCES = gnomonic_covering_test.cpp covering_test_meshes.hpp
 parallel_write_test_SOURCES = parallel_write_test.cpp
 uber_parallel_test_SOURCES = uber_parallel_test.cpp
 pcomm_serial_SOURCES = pcomm_serial.cpp
