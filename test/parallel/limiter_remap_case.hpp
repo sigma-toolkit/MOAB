@@ -58,15 +58,14 @@ static int g_rank = 0, g_size = 1, g_fail = 0;
 
 struct Method
 {
-    const char* name;
     TempestOnlineMap::CAASType type;
     bool dual;  // apply with the low-order companion map
 };
-const Method kMethods[] = {
-    { "none", TempestOnlineMap::CAAS_NONE, false },   { "caas", TempestOnlineMap::CAAS_LOCAL, false },
-    { "tree", TempestOnlineMap::QLT_TREE, false },    { "rows", TempestOnlineMap::ROW_PROJECTION, false },
-    { "global", TempestOnlineMap::CAAS_GLOBAL, false }, { "caas2", TempestOnlineMap::CAAS_LOCAL, true },
-    { "tree2", TempestOnlineMap::QLT_TREE, true } };
+const Method kMethods[] = {  // in the order of the enum below
+    { TempestOnlineMap::CAAS_NONE, false },   { TempestOnlineMap::CAAS_LOCAL, false },
+    { TempestOnlineMap::QLT_TREE, false },    { TempestOnlineMap::ROW_PROJECTION, false },
+    { TempestOnlineMap::CAAS_GLOBAL, false }, { TempestOnlineMap::CAAS_LOCAL, true },
+    { TempestOnlineMap::QLT_TREE, true } };
 const int kNumMethods = 7;
 enum
 {

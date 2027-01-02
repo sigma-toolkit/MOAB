@@ -54,6 +54,9 @@ using namespace limiter_remap;
 namespace
 {
 
+// names of kMethods in the output
+const char* const kMethodName[kNumMethods] = { "none", "caas", "tree", "rows", "global", "caas2", "tree2" };
+
 // ------------------------------------------------------------------------------------------------
 // Checks
 // ------------------------------------------------------------------------------------------------
@@ -192,13 +195,13 @@ void check_quality( const Reference& ref,
             err[m]          = l2_error( ref, y, exact[f] );
             remote[m]       = all > 0 ? far / all : 0.0;
             CHECK( std::fabs( dm ) < 2e-14, "%s %s %s: relative mass error %.2e", name.c_str(), kFieldName[f],
-                   kMethods[m].name, dm );
+                   kMethodName[m], dm );
             // The two-map path bounds a cell by the whole stencil of its high-order row, which is wider
             // than the range used here, so the strict check covers the overlap-based limiters only.
             if( m == mCaas || m == mTree || m == mRows )
                 CHECK( out <= 0.0, "%s %s %s: out of bounds by %.2e of the range", name.c_str(), kFieldName[f],
-                       kMethods[m].name, out );
-            printf( "%-10s %-6s %11.3e %8.3f %9.1e %9.1e %7d %7.1f%%\n", kFieldName[f], kMethods[m].name, err[m],
+                       kMethodName[m], out );
+            printf( "%-10s %-6s %11.3e %8.3f %9.1e %9.1e %7d %7.1f%%\n", kFieldName[f], kMethodName[m], err[m],
                     m ? err[m] / err[mCaas] : 0.0, out, dm, cells[m], 100 * remote[m] );
         }
 
@@ -228,7 +231,7 @@ void check_quality( const Reference& ref,
         int differ = 0;
         for( size_t t = 0; t < nt; ++t )
             differ += std::isnan( ref.y[m][kNaN][t] ) != std::isnan( ref.y[mNone][kNaN][t] );
-        CHECK( differ == 0, "%s %s: NaN set differs in %d cells", name.c_str(), kMethods[m].name, differ );
+        CHECK( differ == 0, "%s %s: NaN set differs in %d cells", name.c_str(), kMethodName[m], differ );
     }
     // A 1e30 source cell destroys the global sums of caas and of the upper tree levels, which is a known
     // limit (mask fill values first). Rows have no global sum: cells out of its reach keep their value.
@@ -274,7 +277,7 @@ void check_parallel( const Reference& ref,
                 differ += !( same_bits( a, b ) || ( std::isnan( a ) && std::isnan( b ) ) );
             }
             CHECK( differ == 0, "%s, %s: %s %s: %d of %d values differ from one rank", name.c_str(),
-                   kPartitionName[how], kMethods[m].name, kFieldName[f], differ, (int)y.size() );
+                   kPartitionName[how], kMethodName[m], kFieldName[f], differ, (int)y.size() );
         }
 }
 #endif
@@ -288,7 +291,7 @@ void check_refusals( const GlobalMesh& src, const GlobalMesh& tgt, const std::ve
 #endif
     if( !g_rank ) printf( "\n(five error messages about limiters are expected here)\n" ), fflush( stdout );
     std::vector< double > y;
-    const Method rowsWithTwoMaps = { "rows2", TempestOnlineMap::ROW_PROJECTION, true };
+    const Method rowsWithTwoMaps = { TempestOnlineMap::ROW_PROJECTION, true };
     CHECK( MB_SUCCESS != r.apply( field, rowsWithTwoMaps, y ), "%s", "rows accepted a pair of maps" );
     CHECK( MB_SUCCESS != r.applyTransposed( TempestOnlineMap::QLT_TREE ), "%s", "tree accepted a transposed map" );
 
@@ -323,7 +326,7 @@ void check_refusals( const GlobalMesh& src, const GlobalMesh& tgt, const std::ve
 
     // With two maps the maps set the bounds, so both CAAS types are the same filter.
     std::vector< double > y2;
-    const Method global2 = { "global2", TempestOnlineMap::CAAS_GLOBAL, true };
+    const Method global2 = { TempestOnlineMap::CAAS_GLOBAL, true };
     REQUIRE( r.apply( field, kMethods[mCaas2], y2 ) );
     REQUIRE( r.apply( field, global2, y ) );
     int differ = 0;
@@ -358,7 +361,7 @@ struct Pair
             const double b = g[all.tgtGid[i] - 1];
             differ += !( same_bits( y[i], b ) || ( std::isnan( y[i] ) && std::isnan( b ) ) );
         }
-        CHECK( differ == 0, "%s, %s: %d of %d values differ from one rank", what, kMethods[m].name, differ,
+        CHECK( differ == 0, "%s, %s: %d of %d values differ from one rank", what, kMethodName[m], differ,
                (int)y.size() );
         return g;
     }
@@ -379,7 +382,7 @@ void check_ghosts( const GlobalMesh& src, const GlobalMesh& tgt, const std::vect
     std::vector< double > y;
     for( int m : { mCaas, mTree, mRows } )
         CHECK( MB_SUCCESS != without.apply( field[kCylinders], kMethods[m], y ),
-               "%s took bounds from neighbours without a ghost layer", kMethods[m].name );
+               "%s took bounds from neighbours without a ghost layer", kMethodName[m] );
 #endif
 }
 
@@ -442,9 +445,9 @@ void check_partial_coverage( const GlobalMesh& whole, const GlobalMesh& tgt )
                 CHECK( empty > 0 && partial > 0, "%d empty and %d partly covered cells, the test is empty", empty,
                        partial );
                 CHECK( out == 0, "partial coverage, order %d, %s %s: %d cells out of bounds", order, kFieldName[f],
-                       kMethods[m].name, out );
+                       kMethodName[m], out );
                 CHECK( std::fabs( (double)( mass - want ) ) < 1e-13 * total,
-                       "partial coverage, order %d, %s %s: mass off by %.2e", order, kFieldName[f], kMethods[m].name,
+                       "partial coverage, order %d, %s %s: mass off by %.2e", order, kFieldName[f], kMethodName[m],
                        (double)( mass - want ) );
             }
         }
