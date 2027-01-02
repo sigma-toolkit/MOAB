@@ -1377,7 +1377,8 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  *                                                          None = 0 (default), CAAS with global bounds = 1, CAAS with local bounds = 2,
  *                                                          tree-based (QLT) = 3, row projection = 4 (maps computed online only).
  *                                                          Every one gives the same bits on any rank count.
- *                                                          With a low-order map, 1 and 2 are the same CAAS and 4 is an error.
+ *                                                          On one map of order above 1, types 2 to 4 need a ghost layer, see iMOAB_SetMapGhostLayers.
+ *                                                          With a low-order map, 1 and 2 are the same CAAS, which replicates E3SM's MCT driver, and 4 is an error.
  *                                                          Any other number is an error and leaves the target field alone.
  *                                                          See tools/docs/remap_limiters.md. Mask fill values such as 1e30 first.
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,

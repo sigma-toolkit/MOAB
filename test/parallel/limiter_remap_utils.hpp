@@ -5,6 +5,7 @@
 #ifndef LIMITER_REMAP_UTILS_HPP
 #define LIMITER_REMAP_UTILS_HPP
 
+#include "moab/Remapping/IntegerReprosum.hpp"
 #include "moab/Remapping/TempestRemapper.hpp"
 #ifdef MOAB_HAVE_MPI
 #include "moab_mpi.h"
@@ -17,6 +18,7 @@
 #include <cstdlib>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace limiter_remap
@@ -211,6 +213,95 @@ inline int owner_of( int i, int n, Partition how, bool target, int np )
         default:
             return (int)( (long long)i * np / n );
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// The nonlinear map of E3SM's MCT driver, as a reference for bits
+// ------------------------------------------------------------------------------------------------
+
+typedef std::vector< std::vector< std::pair< int, double > > > SparseRows;
+
+/**
+ * Transcription of seq_nlmap_avNormArr and sMat_avMult_and_calc_bounds, driver-mct/main/seq_nlmap_mod.F90 of
+ * E3SM (A. M. Bradley), for one field of a conservative map with lnorm true and a2s_cons false. On one rank.
+ * Keep the order of the operations: it decides the last bit. The global sums are exact sums rounded once, for
+ * which moab::IntegerReprosum stands in for shr_reprosum_calc.
+ *
+ * \param high  high-order map, entries in the order of the map file
+ * \param low   low-order map
+ * \param area  aream of the target cells
+ * \param x     source field, already multiplied by \p frac
+ * \param frac  norm8wt of the source cells
+ */
+inline std::vector< double > mct_nlmap( const SparseRows& high,
+                                        const SparseRows& low,
+                                        const std::vector< double >& area,
+                                        const std::vector< double >& x,
+                                        const std::vector< double >& frac )
+{
+    const size_t n = high.size();
+    std::vector< double > ylow( n, 0.0 ), norm( n, 0.0 ), y( n, 0.0 ), lo( n, 1e300 ), hi( n, -1e300 );
+    for( size_t j = 0; j < n; ++j )
+    {
+        for( const auto& e : low[j] )
+        {
+            ylow[j] += e.second * x[e.first];
+            norm[j] += e.second * frac[e.first];
+        }
+        for( const auto& e : high[j] )
+        {
+            y[j] += e.second * x[e.first];
+            if( e.second == 0.0 || frac[e.first] == 0.0 ) continue;
+            const double v = x[e.first] / frac[e.first];
+            lo[j]          = std::min( lo[j], v );
+            hi[j]          = std::max( hi[j], v );
+        }
+        if( lo[j] > hi[j] ) lo[j] = hi[j] = 0.0;
+        if( ylow[j] == 0.0 ) y[j] = lo[j] = hi[j] = 0.0;
+    }
+    double gmin = 1e300, gmax = -1e300;
+    for( size_t j = 0; j < n; ++j )
+    {
+        gmin = std::min( gmin, lo[j] );
+        gmax = std::max( gmax, hi[j] );
+        lo[j] *= norm[j];
+        hi[j] *= norm[j];
+    }
+    std::vector< double > massLow( n ), massHigh( n ), clip( n, 0.0 ), down( n ), up( n );
+    for( size_t j = 0; j < n; ++j )
+    {
+        massLow[j]  = ylow[j] * area[j];
+        massHigh[j] = y[j] * area[j];
+        double v    = y[j];
+        if( v < lo[j] )
+        {
+            clip[j] = ( v - lo[j] ) * area[j];
+            v       = lo[j];
+        }
+        else if( v > hi[j] )
+        {
+            clip[j] = ( v - hi[j] ) * area[j];
+            v       = hi[j];
+        }
+        down[j] = ( v - lo[j] ) * area[j];
+        up[j]   = ( hi[j] - v ) * area[j];
+    }
+#ifdef MOAB_HAVE_MPI
+    const moab::IntegerReprosum exact( MPI_COMM_SELF );
+#else
+    const moab::IntegerReprosum exact;
+#endif
+    const double dm  = exact.sum( clip ) + ( exact.sum( massLow ) - exact.sum( massHigh ) );
+    const double cap = dm > 0.0 ? exact.sum( up ) : exact.sum( down );
+    if( dm != 0.0 && cap != 0.0 )
+        for( size_t j = 0; j < n; ++j )
+        {
+            const double v = std::max( lo[j], std::min( hi[j], y[j] ) );
+            y[j]           = v + ( ( dm > 0.0 ? hi[j] - v : v - lo[j] ) / cap ) * dm;
+        }
+    for( size_t j = 0; j < n; ++j )
+        if( ylow[j] != 0.0 ) y[j] = std::max( gmin, std::min( gmax, y[j] ) );
+    return y;
 }
 
 }  // namespace limiter_remap

@@ -27,6 +27,7 @@
 #include "LinearRemapFV.h"
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
+#include "moab/Remapping/IntegerReprosum.hpp"
 #include "moab/Remapping/ReproLimiter.hpp"
 #include "moab/IntxMesh/IntxUtils.hpp"
 #include "DebugOutput.hpp"
@@ -2442,7 +2443,7 @@ const char* moab::TempestOnlineMap::GetLimiterDescription( CAASType type )
         case CAAS_GLOBAL:
             return "CAAS, global bounds";
         case CAAS_LOCAL:
-            return "CAAS, bounds from the overlapped source cells";
+            return "CAAS, local bounds";
         case QLT_TREE:
             return "quasi-local tree-based limiter (QLT)";
         case ROW_PROJECTION:
@@ -2479,7 +2480,7 @@ void moab::TempestOnlineMap::ResetReproLimiters()
 
 bool moab::TempestOnlineMap::BoundsUseNeighbours( CAASType type ) const
 {
-    return ( type == QLT_TREE || type == ROW_PROJECTION ) && m_input_order > 1;
+    return type != CAAS_NONE && type != CAAS_GLOBAL && m_input_order > 1;
 }
 
 moab::ErrorCode moab::TempestOnlineMap::CheckReproLimiter( CAASType type, bool transpose ) const
@@ -2852,7 +2853,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     //   (ii) Same FP operation order in the per-cell arithmetic. The
     //        redistribute step computes `(hi - yc)/cap_g * dM_total`, NOT
     //        the algebraically-equivalent `(hi - yc) * (dM_total/cap_g)`.
-    //        ReproLimiter::ApplyCaas keeps that form. The dM_total computation also uses
+    //        See Step 9 below for why. The dM_total computation also uses
     //        MCT's exact two-step form (subtract, then add), preserving
     //        the catastrophic-cancellation residual MCT carries.
     //
@@ -2860,6 +2861,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     //         IntegerReprosum (the MOAB port of shr_reprosum_int), which
     //         is MCT's default reprosum path. It is decomposition- and
     //         order-independent by construction (integer-vector MPI sum).
+    //         A Kahan + sort-by-gid summation lambda is also defined
+    //         below as a reference alternative but is not the active
+    //         reducer — using two different algorithms would defeat BfB.
     //
     // GUARDRAILS
     //   Bounds extraction (Step 3) hard-aborts the run if any owned
@@ -2988,6 +2992,24 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     std::vector< double > lcl_hi( nTargetDofs, -1e308 );
 
     WeightMatrix& hiW = this->m_weightMatrix;
+    for( size_t i = 0; i < nTargetDofs; i++ )
+    {
+        int r = row_dtoc_dofmap[i];
+        if( r < 0 || r >= hiW.outerSize() ) continue;
+        for( WeightMatrix::InnerIterator it( hiW, r ); it; ++it )
+        {
+            // it.col() is a matrix column index; map it to source vector index
+            // by inverting col_dtoc_dofmap. For FV-FV with cell-based DOFs
+            // and one-to-one mapping, this is the identity for owned columns.
+            int mc = (int)it.col();
+            // Search col_dtoc_dofmap[k]==mc; for typical FV cases the mapping
+            // is dense and contiguous, so a linear scan over solSTagVals is
+            // avoided by precomputing an inverse (below). For correctness we
+            // fall back to scanning if the inverse is not available.
+            // Build inverse once outside the loop (see below).
+            (void)mc;
+        }
+    }
 
     // Precompute matrix-col -> source-vector-index inverse (cached per call;
     // O(nSourceDofs) construction). col_dtoc_dofmap has size nSourceDofs and
@@ -3291,54 +3313,211 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         }
     }
 
-    // ----- Steps 5 to 9: clip, sum, redistribute ---------------------------
-    // ReproLimiter takes over here, with the unclipped high-order values, the scaled per-row bounds and the
-    // low-order mass as the required total. ApplyCaas does what the single map path does, with MCT's
-    // arithmetic: M_low, M_hi_unclipped, dM_clip and the two capacities go through IntegerReprosum,
-    //     dM_total = dM_clip + ( M_low - M_hi_unclipped ),    y = y + ( ( hi - y ) / cap ) * dM_total.
-    // ApplyTree puts the quasi-local tree in place of the last two lines.
-    std::vector< moab::EntityHandle > cells;
-    std::vector< int > own, gids;
-    std::vector< double > areas, lo, hi, ref, y;
-    for( size_t i = 0; i < nTargetDofs; i++ )
-    {
-        const int r = row_dtoc_dofmap[i];
-        if( r < 0 || r >= (int)row_gdofmap.size() || !IsRowEmitted( r ) ) continue;  // not owned
-        own.push_back( (int)i );
-        areas.push_back( tgtAreas[i] );
-        lo.push_back( lcl_lo[i] );
-        hi.push_back( lcl_hi[i] );
-        ref.push_back( yLow[i] * tgtAreas[i] );
-        y.push_back( solTTagVals[i] );
-    }
-    const bool firstUse = !m_dualMapLimiter;
-    int unsupported     = ( nTargetDofs != tents.size() ) ? 1 : 0;
-#ifdef MOAB_HAVE_MPI
-    if( firstUse )
-        MPI_Allreduce( MPI_IN_PLACE, &unsupported, 1, MPI_INT, MPI_MAX, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
-#endif
-    if( unsupported )
-        MB_SET_ERR( MB_NOT_IMPLEMENTED, "limiters support one degree of freedom per target cell" );
-    for( int i : own )
-    {
-        cells.push_back( tents[i] );
-        gids.push_back( (int)row_gdofmap[row_dtoc_dofmap[i]] );
-    }
-    MB_CHK_ERR( this->SetupReproLimiter( caasType, cells, gids, areas, m_dualMapLimiter ) );
-    ReproLimiter::Report report;
+    // ----- Tree limiter in place of Steps 5 to 9 ---------------------------
+    // Same inputs as the CAAS below: the unclipped high-order values, the scaled per-row bounds and the
+    // low-order mass as the required total. Rows masked in Step 4 are zero and must stay zero, so they
+    // carry no area.
+    //
+    // The two CAAS types go on to Step 5 and are one method here, because the pair of maps sets the bounds.
+    // RULE: that code replicates seq_nlmap_avNormArr of E3SM's MCT driver bit for bit. It does not share
+    // ReproLimiter::ApplyCaas with the one-map path on purpose: bounds and arithmetic may be improved there,
+    // and must not change here. limiter_remap_test holds it to a transcription of the Fortran.
     if( caasType == QLT_TREE )
     {
+        std::vector< moab::EntityHandle > cells;
+        std::vector< int > own, gids;
+        std::vector< double > areas, lo, hi, ref, y;
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            const int r = row_dtoc_dofmap[i];
+            if( r < 0 || r >= (int)row_gdofmap.size() || !IsRowEmitted( r ) ) continue;  // not owned
+            own.push_back( (int)i );
+            lo.push_back( lcl_lo[i] );
+            hi.push_back( lcl_hi[i] );
+            ref.push_back( yLow[i] * tgtAreas[i] );
+            y.push_back( solTTagVals[i] );
+        }
+        const bool firstUse = !m_dualMapLimiter;
+        int unsupported     = ( nTargetDofs != tents.size() ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        if( firstUse )
+            MPI_Allreduce( MPI_IN_PLACE, &unsupported, 1, MPI_INT, MPI_MAX, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#endif
+        if( unsupported )
+            MB_SET_ERR( MB_NOT_IMPLEMENTED, "the tree limiter supports one degree of freedom per target cell" );
+        if( firstUse )
+        {
+            for( int i : own )
+            {
+                cells.push_back( tents[i] );
+                gids.push_back( (int)row_gdofmap[row_dtoc_dofmap[i]] );
+                areas.push_back( tgtAreas[i] );
+            }
+            MB_CHK_ERR( this->SetupReproLimiter( QLT_TREE, cells, gids, areas, m_dualMapLimiter ) );
+        }
         // a masked row takes no part: bounds [0, 0], no mass required, and no room if the bounds must move
         std::vector< char > frozen( own.size() );
         for( size_t k = 0; k < own.size(); ++k )
             frozen[k] = ( yLow[own[k]] == 0.0 );
+        ReproLimiter::Report report;
         MB_CHK_ERR( m_dualMapLimiter->ApplyTree( lo, hi, ref, y, &report, &frozen ) );
+        this->ReportLimiter( *m_dualMapLimiter, report, caasType, firstUse );
+        for( size_t k = 0; k < own.size(); ++k )
+            solTTagVals[own[k]] = y[k];
+        if( tents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                            "Setting target tag data failed" );
+        return moab::MB_SUCCESS;
     }
-    else
-        MB_CHK_ERR( m_dualMapLimiter->ApplyCaas( areas, lo, hi, ref, y, &report ) );
-    this->ReportLimiter( *m_dualMapLimiter, report, caasType, firstUse );
-    for( size_t k = 0; k < own.size(); ++k )
-        solTTagVals[own[k]] = y[k];
+
+    // ----- Step 5: build per-cell CAAS weights ----------------------------
+    // For BFB summation, we accumulate per-row (gid, value) pairs and reduce
+    // them deterministically.
+    std::vector< int >    rowGids( nTargetDofs, -1 );
+    std::vector< double > massLowPerRow( nTargetDofs, 0.0 );
+    std::vector< double > massHiUnclippedPerRow( nTargetDofs, 0.0 );  // y_hi BEFORE clipping
+    std::vector< double > clipDefectPerRow( nTargetDofs, 0.0 );
+    std::vector< double > capLowPerRow( nTargetDofs, 0.0 );
+    std::vector< double > capHighPerRow( nTargetDofs, 0.0 );
+
+    for( size_t i = 0; i < nTargetDofs; i++ )
+    {
+        int r = row_dtoc_dofmap[i];
+        if( r < 0 || r >= (int)row_gdofmap.size() )
+            rowGids[i] = -1;  // not owned by this rank
+        else
+            rowGids[i] = (int)row_gdofmap[r];
+
+        const double area = tgtAreas[i];
+        const double y    = solTTagVals[i];        // y_hi (pre-clip)
+        const double lo   = lcl_lo[i];
+        const double hi   = lcl_hi[i];
+        double yc         = y;                     // clipped value
+        double dm         = 0.0;
+        if( y < lo )
+        {
+            yc = lo;
+            dm = ( y - lo ) * area;                // negative: cell exceeded below
+        }
+        else if( y > hi )
+        {
+            yc = hi;
+            dm = ( y - hi ) * area;                // positive: cell exceeded above
+        }
+        clipDefectPerRow[i]      = dm;
+        capLowPerRow[i]          = ( yc - lo ) * area;  // room to subtract
+        capHighPerRow[i]         = ( hi - yc ) * area;  // room to add
+        massLowPerRow[i]         = yLow[i] * area;
+        // Per-row mass of the UNCLIPPED high-order projection. MCT reduces
+        // exactly this quantity to obtain glbl_masses(natt+k) (M_hi_unclipped),
+        // and then computes dM_total = dM_clip + (M_low - M_hi_unclipped) in
+        // that 2-step order. We store the unclipped y here (rather than the
+        // clipped yc as before) so MOAB's reprosum byte-matches MCT's, which
+        // in turn lets the MCT-matching dM_total formula below produce the
+        // same last bits as MCT.
+        massHiUnclippedPerRow[i] = y * area;
+        // Update solTTagVals to the clipped value for the next stage
+        solTTagVals[i] = yc;
+    }
+
+
+    // ----- Step 6: BFB-deterministic global reductions --------------------
+
+    // Reproducible global reductions via Worley's integer-vector algorithm
+    // (moab::IntegerReprosum) — bit-identical to MCT's shr_reprosum_int
+    // regardless of MPI rank count, mesh decomposition, or local iteration
+    // order. This is MCT's default reprosum path (the namelist default
+    // repro_sum_use_ddpdd=.false. on the MCT side). The integer-vector
+    // algorithm is order-independent by construction (MPI_Allreduce with
+    // MPI_SUM on int64), which eliminates the cross-rank-count ULP drift
+    // that an order-sensitive reducer (e.g. Kahan or DDPDD) would otherwise
+    // leak into the CAAS bounds and mass totals.
+#ifdef MOAB_HAVE_MPI
+    MPI_Comm reduce_comm = m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF;
+#else
+    int reduce_comm = 0;  // serial build: comm unused but kept for API symmetry
+#endif
+#ifdef MOAB_HAVE_MPI
+    moab::IntegerReprosum repro( reduce_comm );
+#else
+    moab::IntegerReprosum repro;
+#endif
+    // Build the ownership mask once (rowGids[i] >= 0 ↔ owned).
+    const std::vector< int >& reduce_mask = rowGids;
+    // Batched reduction: one MPI_Allreduce for the per-field metadata
+    // (gmax_exp / gmin_exp / max_nsummands across the 5 fields) and one
+    // MPI_Allreduce for the concatenated integer-vector encoding of all 5
+    // fields. Bit-for-bit identical to calling sum_masked() five times
+    // separately (each field still uses its own per-field metadata and
+    // decode pass), but goes from 10 collective calls to 2.
+    const std::vector< std::vector< double > > caasFields = {
+        massLowPerRow, massHiUnclippedPerRow, clipDefectPerRow,
+        capLowPerRow, capHighPerRow };
+    std::vector< double > caasGsums;
+    repro.sum_masked_batch( caasFields, reduce_mask, caasGsums );
+    const double M_low          = caasGsums[0];
+    const double M_hi_unclipped = caasGsums[1];
+    const double dM_clip        = caasGsums[2];
+    const double cap_low_g      = caasGsums[3];
+    const double cap_high_g     = caasGsums[4];
+
+    // ----- Step 8: total mass deficit between low-order and clipped high-order
+    // The redistribution must drive the (clipped) high-order solution back to
+    // the low-order mass. MCT's seq_nlmap_avNormArr (line 616) computes this
+    // in EXACTLY the following 2-step form, and floating-point rounding makes
+    // it FP-different from the algebraically-equivalent (M_low - M_hi_clip):
+    //
+    //     ! MCT (Fortran array assignment, evaluated element-wise)
+    //     gwts(k) = gwts(k)          ! gwts(k) holds dM_clip after reprosum
+    //             + (glbl_masses(k)  ! M_low
+    //                - glbl_masses(natt+k))   ! M_hi_unclipped
+    //
+    // Reproducing MCT's exact bit pattern requires:
+    //   (a) reducing the UNCLIPPED per-cell high-order mass directly via
+    //       reprosum, NOT deriving it as M_hi_clip + dM_clip — that derivation
+    //       drops 1-2 ULP because reprosum is exact only on its inputs.
+    //       => see massHiUnclippedPerRow above.
+    //   (b) computing dM_total in MCT's order: subtract first, then add.
+    //
+    // Sign: dM_total > 0 means low-order carries more mass than the clipped
+    // high-order, so we need to ADD mass; dM_total < 0 means we need to REMOVE.
+    //
+    const double diff     = M_low - M_hi_unclipped;           // step 1: subtraction
+    const double dM_total = dM_clip + diff;                   // step 2: addition (MCT order)
+
+    // ----- Step 9: redistribute -------------------------------------------
+    // For BfB with MCT seq_nlmap_avNormArr we MUST match its FP operation
+    // order exactly. MCT does, per cell:
+    //     y = max(lo, min(hi, nl_avp_o(k,j)))                 ! re-clip
+    //     nl_avp_o(k,j) = y + ((hi - y)/tmp)*gwts(k)           ! line 648 / 662
+    // i.e. divide-then-multiply, with the loop-invariant denominator
+    // (cap_high_g or cap_low_g) and numerator (dM_total) NOT precomputed
+    // into a single `scale = dM_total/cap_g`. Doing so introduces ULP-level
+    // per-cell differences (a/b*c reorders to (c/b)*a). Similarly the
+    // earlier MOAB pattern computed `room = (hi-yc)*area` and then
+    // `room/area`, which doesn't algebraically cancel in FP and added two
+    // extra roundings per cell. The straightforward `(hi - yc)/cap_g *
+    // dM_total` form below matches MCT bit-for-bit.
+    if( dM_total > 0.0 && cap_high_g > 0.0 )
+    {
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            const double area = tgtAreas[i];
+            const double yc   = solTTagVals[i];
+            if( area > 0.0 )
+                solTTagVals[i] = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
+        }
+    }
+    else if( dM_total < 0.0 && cap_low_g > 0.0 )
+    {
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            const double area = tgtAreas[i];
+            const double yc   = solTTagVals[i];
+            if( area > 0.0 )
+                solTTagVals[i] = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
+        }
+    }
 
     // Final hard clip for floating-point safety, against UNSCALED global
     // extrema (Item 4). MCT's seq_nlmap_avNormArr does:
@@ -3352,7 +3531,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // positive-only fields like temperature/pressure), and the post-norm
     // divide in the driver then amplifies that wrong value by 1/wghts at
     // coastal coverage cells where wghts is tiny but nonzero.
-    for( size_t i = 0; i < nTargetDofs && caasType != QLT_TREE; i++ )
+    for( size_t i = 0; i < nTargetDofs; i++ )
     {
         if( fabs(yLow[i]) < 1E-40 ) continue;
         if( solTTagVals[i] < g_lo ) solTTagVals[i] = g_lo;

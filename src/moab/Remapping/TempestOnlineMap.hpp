@@ -101,20 +101,20 @@ class TempestOnlineMap : public OfflineMap
     /// other two keep the mass near the cell that was out of bounds. Bounds of a target cell with one map:
     ///
     ///   CAAS_GLOBAL  the smallest and largest source value of the whole field
-    ///   CAAS_LOCAL   those of the source cells it overlaps
-    ///   QLT_TREE, ROW_PROJECTION
-    ///                as CAAS_LOCAL for a map of order 1. Above that also the source cells around them, which
-    ///                needs a ghost layer in the coverage mesh. Without it the limiter returns an error.
+    ///   all others   those of the source cells it overlaps. For a map of order above 1 also those of the source
+    ///                cells around them, because such a map may rightly leave the range of the overlapped ones.
+    ///                This needs a ghost layer in the coverage mesh. Without it the limiter returns an error.
     ///
     /// With a low-order companion map (ApplyWeightsWithDualMap) the pair of maps fixes the bounds, so the two
-    /// CAAS types are one and the same method there.
+    /// CAAS types are one and the same method there. RULE: that method replicates the nonlinear map of E3SM's MCT
+    /// driver bit for bit. Improve the one-map path only, and keep the two apart.
     ///
     /// Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
     enum CAASType
     {
         CAAS_NONE      = 0,  ///< no limiter
         CAAS_GLOBAL    = 1,  ///< CAAS, one pair of bounds for the whole field
-        CAAS_LOCAL     = 2,  ///< CAAS, bounds from the source cells under the target cell
+        CAAS_LOCAL     = 2,  ///< CAAS, bounds from the source cells near the target cell
         QLT_TREE       = 3,  ///< quasi-local tree-based limiter (QLT) over the target cells
         ROW_PROJECTION = 4   ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
     };
@@ -584,7 +584,8 @@ class TempestOnlineMap : public OfflineMap
     ///		Apply the high-order weight matrix onto the source vector (tag), and then enforce
     ///     bounds computed from the stencil of a separate low-order weight map using the
     ///     Clip-And-Assured-Sum (CAAS) algorithm. This implements the dual-map nonlinear
-    ///     remapping pattern used in E3SM coupling.
+    ///     remapping pattern used in E3SM coupling. The CAAS has to give the bits of
+    ///     seq_nlmap_avNormArr in E3SM's driver-mct. limiter_remap_test checks that.
     ///     \p loWeightMap provides the low-order (monotone) map whose per-row stencil defines
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.

@@ -30,32 +30,20 @@
  *                   correction on cells that are not next to a violation.
  *     6. Types.     Unsupported uses and unknown numbers return an error instead of a wrong field. The
  *                   numbers keep their meaning. With two maps both CAAS types give the same bits.
- *     7. Ghosts.    At order 1 every type gives equal bits without ghost cells. Above that, tree and rows
- *                   take their bounds from neighbours too and are refused without a ghost layer.
+ *     7. Ghosts.    At order 1 every type gives equal bits without ghost cells. Above that, caas, tree and
+ *                   rows take their bounds from neighbours too and are refused without a ghost layer.
  *     8. Coverage.  With a source mesh that leaves part of the target uncovered: equal bits, mass and bounds
  *                   hold, and cells that nothing covers stay zero.
+ *     9. MCT.       The CAAS with two maps has the bits of E3SM's MCT driver, on any partition.
  *
  * Run it on 1, 2, 4 and 5 ranks. Without MPI the checks of 1 are skipped.
  */
-#include "moab/Core.hpp"
-#include "moab/IntxMesh/IntxUtils.hpp"
-#include "moab/Remapping/TempestOnlineMap.hpp"
-#include "moab/Remapping/TempestRemapper.hpp"
-#include "limiter_remap_utils.hpp"
-#ifdef MOAB_HAVE_MPI
-#include "moab/ParallelComm.hpp"
-#include "moab_mpi.h"
-#endif
+#include "limiter_remap_case.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <limits>
-#include <map>
-#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -65,197 +53,6 @@ using namespace limiter_remap;
 
 namespace
 {
-
-int g_rank = 0, g_size = 1, g_fail = 0;
-
-// fmt is a string literal and needs at least one argument
-#define CHECK( cond, fmt, ... )                                                             \
-    do                                                                                      \
-    {                                                                                       \
-        if( !( cond ) )                                                                     \
-        {                                                                                   \
-            ++g_fail;                                                                       \
-            printf( "[%d] FAIL %s:%d " fmt "\n", g_rank, __FILE__, __LINE__, __VA_ARGS__ ); \
-        }                                                                                   \
-    } while( 0 )
-
-// Setup errors leave the ranks in different places, so there is nothing to continue with.
-#define REQUIRE( call )                                                                    \
-    do                                                                                     \
-    {                                                                                      \
-        if( MB_SUCCESS != ( call ) )                                                       \
-        {                                                                                  \
-            fprintf( stderr, "[%d] FATAL %s:%d " #call "\n", g_rank, __FILE__, __LINE__ ); \
-            die();                                                                         \
-        }                                                                                  \
-    } while( 0 )
-
-// ------------------------------------------------------------------------------------------------
-// One pair of maps on one communicator
-// ------------------------------------------------------------------------------------------------
-
-struct Method
-{
-    const char* name;
-    TempestOnlineMap::CAASType type;
-    bool dual;  // apply with the low-order companion map
-};
-const Method kMethods[] = {
-    { "none", TempestOnlineMap::CAAS_NONE, false },   { "caas", TempestOnlineMap::CAAS_LOCAL, false },
-    { "tree", TempestOnlineMap::QLT_TREE, false },    { "rows", TempestOnlineMap::ROW_PROJECTION, false },
-    { "global", TempestOnlineMap::CAAS_GLOBAL, false }, { "caas2", TempestOnlineMap::CAAS_LOCAL, true },
-    { "tree2", TempestOnlineMap::QLT_TREE, true } };
-const int kNumMethods = 7;
-enum
-{
-    mNone,
-    mCaas,
-    mTree,
-    mRows,
-    mGlobal,
-    mCaas2,
-    mTree2
-};
-
-class Remap
-{
-  public:
-#ifdef MOAB_HAVE_MPI
-    Remap( const GlobalMesh& src, const GlobalMesh& tgt, int order, Partition how, MPI_Comm comm, int ghosts = -1 )
-        : pcomm( &mb, comm, &pcommIndex ), remapper( &mb, &pcomm )
-    {
-        MPI_Comm_rank( comm, &rank );
-        MPI_Comm_size( comm, &np );
-#else
-    Remap( const GlobalMesh& src, const GlobalMesh& tgt, int order, Partition how, int ghosts = -1 ) : remapper( &mb )
-    {
-#endif
-        remapper.meshValidate     = true;
-        remapper.constructEdgeMap = false;
-        REQUIRE( remapper.initialize() );
-        addMesh( src, Remapper::SourceMesh, how );
-        addMesh( tgt, Remapper::TargetMesh, how );
-        REQUIRE( remapper.ConvertMeshToTempest( Remapper::SourceMesh ) );
-        REQUIRE( remapper.ConvertMeshToTempest( Remapper::TargetMesh ) );
-        // as mbtempest does: a fit of order p needs p + 1 layers of ghost cells
-        if( ghosts < 0 ) ghosts = order > 1 ? order + 1 : 0;
-        REQUIRE( remapper.ConstructCoveringSet( 1e-12, 1.0, 1.0, 1e-7, false, false, ghosts ) );
-        REQUIRE( remapper.ComputeOverlapMesh( true, false ) );
-
-        GenerateOfflineMapAlgorithmOptions options;
-        options.nPout     = 1;
-        options.fNoCheck  = true;
-        options.fMonotone = false;
-        high.reset( new TempestOnlineMap( &remapper ) );
-        options.nPin = order;
-        REQUIRE( high->GenerateRemappingWeights( "fv", "fv", options, "GLOBAL_ID", "GLOBAL_ID" ) );
-        low.reset( new TempestOnlineMap( &remapper ) );
-        options.nPin = 1;
-        REQUIRE( low->GenerateRemappingWeights( "fv", "fv", options, "GLOBAL_ID", "GLOBAL_ID" ) );
-
-        const double zero = 0.0;
-        REQUIRE( mb.tag_get_handle( "limiter_src", 1, MB_TYPE_DOUBLE, srcTag, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
-        REQUIRE( mb.tag_get_handle( "limiter_tgt", 1, MB_TYPE_DOUBLE, tgtTag, MB_TAG_DENSE | MB_TAG_CREAT, &zero ) );
-        ids( Remapper::CoveringMesh, srcGid );
-        ids( Remapper::TargetMesh, tgtGid );
-    }
-
-    ~Remap()
-    {
-        high.reset();
-        low.reset();
-        remapper.clear();
-    }
-
-    // Project the field (indexed by global id - 1) and limit it. Values are in the order of tgtGid.
-    ErrorCode apply( const std::vector< double >& field, const Method& m, std::vector< double >& y )
-    {
-        const std::vector< EntityHandle >& s = remapper.GetMeshEntitiesOrdered( Remapper::CoveringMesh );
-        const std::vector< EntityHandle >& t = remapper.GetMeshEntitiesOrdered( Remapper::TargetMesh );
-        std::vector< double > x( s.size() );
-        for( size_t i = 0; i < s.size(); ++i )
-            x[i] = field[srcGid[i] - 1];
-        // an empty list means "the whole mesh" to MOAB
-        if( !s.empty() ) MB_CHK_ERR( mb.tag_set_data( srcTag, s.data(), (int)s.size(), x.data() ) );
-        const ErrorCode rval = m.dual ? high->ApplyWeightsWithDualMap( srcTag, tgtTag, low.get(), m.type )
-                                      : high->ApplyWeights( srcTag, tgtTag, false, m.type );
-        y.assign( t.size(), 0.0 );
-        if( MB_SUCCESS == rval && !t.empty() )
-            MB_CHK_ERR( mb.tag_get_data( tgtTag, t.data(), (int)t.size(), y.data() ) );
-        return rval;
-    }
-
-    ErrorCode applyTransposed( TempestOnlineMap::CAASType type )
-    {
-        return high->ApplyWeights( srcTag, tgtTag, true, type );
-    }
-
-    std::vector< int > srcGid, tgtGid;  // covering source cells, owned target cells
-    Mesh* overlap()
-    {
-        return remapper.GetMesh( Remapper::OverlapMesh );
-    }
-    Mesh* target()
-    {
-        return remapper.GetMesh( Remapper::TargetMesh );
-    }
-
-  private:
-    // Create this rank's share of a mesh. Ids are those of the global mesh, never renumbered.
-    void addMesh( const GlobalMesh& g, Remapper::IntersectionContext ctx, Partition how )
-    {
-        EntityHandle set = remapper.GetMeshSet( ctx );
-        const Tag gid    = mb.globalId_tag();
-        std::map< int, EntityHandle > vertex;
-        Range cells;
-        for( int i = 0; i < (int)g.cell.size(); ++i )
-        {
-            if( owner_of( i, (int)g.cell.size(), how, ctx == Remapper::TargetMesh, np ) != rank ) continue;
-            std::vector< EntityHandle > conn;
-            for( size_t k = 0; k < g.cell[i].size(); ++k )
-            {
-                const int v = g.cell[i][k];
-                if( !vertex.count( v ) )
-                {
-                    const int id = v + 1;
-                    REQUIRE( mb.create_vertex( g.node[v].data(), vertex[v] ) );
-                    REQUIRE( mb.tag_set_data( gid, &vertex[v], 1, &id ) );
-                }
-                conn.push_back( vertex[v] );
-            }
-            EntityHandle e;
-            const int id = i + 1;
-            REQUIRE( mb.create_element( conn.size() == 4 ? MBQUAD : MBPOLYGON, conn.data(), (int)conn.size(), e ) );
-            REQUIRE( mb.tag_set_data( gid, &e, 1, &id ) );
-            cells.insert( e );
-        }
-        Range verts;
-        if( !cells.empty() ) REQUIRE( mb.get_connectivity( cells, verts ) );
-        REQUIRE( mb.add_entities( set, verts ) );
-        REQUIRE( mb.add_entities( set, cells ) );
-#ifdef MOAB_HAVE_MPI
-        if( np > 1 ) REQUIRE( pcomm.resolve_shared_ents( set, cells, 2, -1, nullptr, &gid ) );
-#endif
-        remapper.SetMeshSet( ctx, set, &cells );
-    }
-
-    void ids( Remapper::IntersectionContext ctx, std::vector< int >& gid )
-    {
-        const std::vector< EntityHandle >& e = remapper.GetMeshEntitiesOrdered( ctx );
-        gid.resize( e.size() );
-        if( !e.empty() ) REQUIRE( mb.tag_get_data( mb.globalId_tag(), e.data(), (int)e.size(), gid.data() ) );
-    }
-
-    Core mb;
-#ifdef MOAB_HAVE_MPI
-    int pcommIndex = 0;
-    ParallelComm pcomm;
-#endif
-    int rank = 0, np = 1;
-    TempestRemapper remapper;
-    std::unique_ptr< TempestOnlineMap > high, low;
-    Tag srcTag = 0, tgtTag = 0;
-};
 
 // ------------------------------------------------------------------------------------------------
 // Checks
@@ -358,13 +155,6 @@ void check_quality( const Reference& ref,
                 fmax  = std::max( fmax, hi[t] );
             }
         const double range = fmax - fmin;
-        std::vector< double > lo0( nt, 1e300 ), hi0( nt, -1e300 );  // CAAS_LOCAL: the overlapped source cells only
-        for( size_t t = 0; t < nt; ++t )
-            for( int s : ref.feeds[t] )
-            {
-                lo0[t] = std::min( lo0[t], source[f][s] );
-                hi0[t] = std::max( hi0[t], source[f][s] );
-            }
 
         // cells that share a source cell with an out-of-bounds cell of the unlimited projection
         const std::vector< double >& raw = ref.y[mNone][f];
@@ -388,8 +178,7 @@ void check_quality( const Reference& ref,
             cells[m]         = 0;
             for( size_t t = 0; t < nt; ++t )
             {
-                out = std::max( out, m == mCaas ? std::max( y[t] - hi0[t], lo0[t] - y[t] ) / range
-                                                : std::max( y[t] - hi[t], lo[t] - y[t] ) / range );
+                out = std::max( out, std::max( y[t] - hi[t], lo[t] - y[t] ) / range );
                 mass += (long double)ref.area[t] * y[t];
                 const double change = ref.area[t] * std::fabs( y[t] - raw[t] );
                 bool near           = false;
@@ -475,6 +264,8 @@ void check_parallel( const Reference& ref,
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
         {
+            // the two-map CAAS puts a NaN into its global sums, and what comes out depends on the partition
+            if( m == mCaas2 && f == kNaN ) continue;
             REQUIRE( r.apply( field[f], kMethods[m], y ) );
             int differ = 0;
             for( size_t i = 0; i < y.size(); ++i )
@@ -580,13 +371,13 @@ void check_ghosts( const GlobalMesh& src, const GlobalMesh& tgt, const std::vect
     Pair first( src, tgt, 1, 0 );
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
-            first.compare( field[f], m, "order 1, no ghosts" );
+            if( m != mCaas2 || f != kNaN ) first.compare( field[f], m, "order 1, no ghosts" );
 #ifdef MOAB_HAVE_MPI
     if( g_size == 1 ) return;
     Remap without( src, tgt, 2, Blocks, MPI_COMM_WORLD, 0 );
-    if( !g_rank ) printf( "\n(two error messages about ghost cells are expected here)\n" ), fflush( stdout );
+    if( !g_rank ) printf( "\n(three error messages about ghost cells are expected here)\n" ), fflush( stdout );
     std::vector< double > y;
-    for( int m : { mTree, mRows } )
+    for( int m : { mCaas, mTree, mRows } )
         CHECK( MB_SUCCESS != without.apply( field[kCylinders], kMethods[m], y ),
                "%s took bounds from neighbours without a ghost layer", kMethods[m].name );
 #endif
@@ -644,8 +435,8 @@ void check_partial_coverage( const GlobalMesh& whole, const GlobalMesh& tgt )
                     }
                     partial += covered[t] < 0.99 * area[t];
                     const double mean = y[t] * area[t] / covered[t];
-                    // bounds of CAAS_LOCAL, and of tree and rows at order 1
-                    if( m == mCaas || ( order == 1 && ( m == mTree || m == mRows ) ) )
+                    // at order 1 the overlapped source cells alone are the bounds
+                    if( order == 1 && ( m == mCaas || m == mTree || m == mRows ) )
                         out += mean < lo[t] - 1e-13 || mean > hi[t] + 1e-13;
                 }
                 CHECK( empty > 0 && partial > 0, "%d empty and %d partly covered cells, the test is empty", empty,
@@ -656,6 +447,38 @@ void check_partial_coverage( const GlobalMesh& whole, const GlobalMesh& tgt )
                        "partial coverage, order %d, %s %s: mass off by %.2e", order, kFieldName[f], kMethods[m].name,
                        (double)( mass - want ) );
             }
+        }
+    }
+}
+
+// Check 9. The CAAS with two maps has to give the bits of seq_nlmap_avNormArr in E3SM's MCT driver, on any
+// partition. Improve the one-map path as you like, but do not route two maps through it: this check is here to
+// stop that. The reference is a transcription of the Fortran, mct_nlmap() in limiter_remap_utils.hpp.
+void check_mct( const GlobalMesh& src, const GlobalMesh& tgt, int order, const std::vector< std::vector< double > >& field )
+{
+    Pair p( src, tgt, order, order + 1 );
+    const SparseRows high = p.one.rows( false ), low = p.one.rows( true );
+    const std::vector< double > area = p.one.targetAreas();
+    std::vector< double > ones( src.cell.size(), 1.0 ), coast( src.cell.size() );
+    for( size_t s = 0; s < coast.size(); ++s )  // zeros, ones and fractions in between
+        coast[s] = std::min( 1.0, std::max( 0.0, 0.5 + 0.8 * src.node[src.cell[s][0]][0] ) );
+    for( const std::vector< double >& frac : { ones, coast } )
+    {
+        p.one.setNorm( frac );
+        p.all.setNorm( frac );
+        for( int f = 0; f <= kNumFields; ++f )
+        {
+            if( f == kNaN ) continue;  // the MCT driver stops the run
+            std::vector< double > x = f < kNumFields ? field[f] : std::vector< double >( src.cell.size(), 7.25 );
+            for( size_t s = 0; s < x.size(); ++s )
+                x[s] *= frac[s];
+            const std::vector< double > want = mct_nlmap( high, low, area, x, frac );
+            const std::vector< double > have = p.compare( x, mCaas2, "normalized two-map CAAS" );
+            int differ = 0;
+            for( size_t t = 0; t < want.size(); ++t )
+                differ += !same_bits( want[t], have[t] );
+            CHECK( differ == 0, "two-map CAAS, field %d: %d of %d values differ from the MCT algorithm", f, differ,
+                   (int)want.size() );
         }
     }
 }
@@ -718,6 +541,8 @@ int main( int argc, char** argv )
         check_refusals( cs, hex, onCs[kCylinders] );
         check_ghosts( cs, hex, onCs );
         check_partial_coverage( cs, hex );
+        check_mct( cs, hex, 3, onCs );
+        check_mct( hex, cs, 2, onHex );
     }
     int failures = g_fail;
 #ifdef MOAB_HAVE_MPI
