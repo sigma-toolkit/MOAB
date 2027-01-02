@@ -1375,7 +1375,8 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  * \param[in] filter_type (int)                             Value specifying whether to use a nonlinear filter for property preservation.
  *                                                          default (none) = 0, global = 1, local = 2, patch = 3.
  *                                                          Same bits on any rank count: tree-based (QLT) = 5, row projection = 6
- *                                                          (maps computed online only), CAAS = 7
+ *                                                          (maps computed online only, not with a low-order map), CAAS = 7.
+ *                                                          See tools/docs/remap_limiters.md. Mask fill values such as 1e30 first.
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,
  *                                                          values could be identifiers such as "scalar", "flux" or "custom".
  * \param[in] source_solution_tag_name   (iMOAB_String)     list of tag names corresponding to participating degrees-of-freedom for the source discretization;

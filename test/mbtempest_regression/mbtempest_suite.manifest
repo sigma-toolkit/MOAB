@@ -431,6 +431,9 @@ SERIAL|mbtempest_remap_ne30_rll90_fv_fv_caas3|-t 5 -l ne30.h5m -l rll90.h5m -w -
 CMPMAP|mbtempest_gold_ne30_rll90_fv_fv_caas3|-1|0|1e-14|@BASELINE@/gold_ne30_rll90_fv_fv_caas3.nc|map_ne30_rll90_fv_fv_caas3.nc
 SERIAL|mbtempest_remap_ne30_rll90_fv_fv_caas4|-t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --limiter 4 --verify --var SH -f map_ne30_rll90_fv_fv_caas4.nc
 CMPMAP|mbtempest_gold_ne30_rll90_fv_fv_caas4|-1|0|1e-14|@BASELINE@/gold_ne30_rll90_fv_fv_caas4.nc|map_ne30_rll90_fv_fv_caas4.nc
+SERIAL|mbtempest_remap_cs10_icod10_fv_fv_o3_limiter5|-t 5 -l cs10.h5m -l icod10.h5m -w -m fv -m fv -o 3 -o 1 --limiter 5 --verify --var SH -f map_cs10_icod10_fv_fv_o3_limiter5.nc
+SERIAL|mbtempest_remap_cs10_icod10_fv_fv_o3_limiter6|-t 5 -l cs10.h5m -l icod10.h5m -w -m fv -m fv -o 3 -o 1 --limiter 6 --verify --var SH -f map_cs10_icod10_fv_fv_o3_limiter6.nc
+SERIAL|mbtempest_remap_cs10_icod10_fv_fv_o3_limiter7|-t 5 -l cs10.h5m -l icod10.h5m -w -m fv -m fv -o 3 -o 1 --limiter 7 --verify --var SH -f map_cs10_icod10_fv_fv_o3_limiter7.nc
 SERIAL|mbtempest_remap_ne30_rll90_gnomonic|-t 5 -l ne30.h5m -l rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH -f map_ne30_rll90_gnomonic.nc
 CMPMAP|mbtempest_gold_ne30_rll90_gnomonic|-1|0|1e-14|@BASELINE@/gold_ne30_rll90_gnomonic.nc|map_ne30_rll90_gnomonic.nc
 MPI|mbtempest_remap_ne30_rll90_gnomonic_np2|2|-t 5 -l ne30_inferred2_ne30_rll90.h5m -l rll90_part2_ne30_rll90.h5m -w --checkmap -m fv -m fv -o 1 -o 1 --gnomonic --verify --var SH -f map_ne30_rll90_gnomonic_np2.nc

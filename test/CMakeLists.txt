@@ -98,6 +98,28 @@ if(MOAB_HAVE_TEMPESTREMAP)
     add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
   endforeach()
 
+  # Limiters whose bits do not depend on the partition (ReproLimiter, mbtempest --limiter 5, 6, 7).
+  # repro_limiter_test: the class alone on synthetic data. limiter_remap_test: whole remaps on
+  # spherical meshes built in memory, with bounds, mass, accuracy and locality checked against the
+  # known behaviour of each method. Both compare every partition with the one-rank result bit for bit,
+  # so they run at several rank counts. A serial build runs the other checks.
+  foreach( base repro_limiter_test limiter_remap_test )
+    add_executable( ${base} parallel/${base}.cpp )
+    set_target_properties( ${base} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( ${base} MOAB ${TEMPESTREMAP_LIBRARIES} )
+    if(MOAB_HAVE_MPI)
+      foreach( np 1 2 4 5 )
+        add_test( NAME ${base}_np${np}
+                  COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                          ${EXECUTABLE_OUTPUT_PATH}/${base} ${MPIEXEC_POSTFLAGS} )
+        set_tests_properties( ${base}_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 300 )
+      endforeach()
+    else()
+      add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
+      set_tests_properties( ${base} PROPERTIES TIMEOUT 300 )
+    endif()
+  endforeach()
+
 endif()
 
 if(ENABLE_PYMOAB)
@@ -297,18 +319,6 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
                 COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
                         ${EXECUTABLE_OUTPUT_PATH}/gll_assembly_test ${MPIEXEC_POSTFLAGS} )
       set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
-    endforeach()
-
-    # ReproLimiter: limited values must carry the bits of the one-rank result for even, uneven,
-    # scattered and partly empty partitions, so each rank count compares against its own serial run.
-    add_executable( repro_limiter_test parallel/repro_limiter_test.cpp )
-    set_target_properties( repro_limiter_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
-    target_link_libraries( repro_limiter_test MOAB )
-    foreach( np 1 2 4 5 )
-      add_test( NAME repro_limiter_test_np${np}
-                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
-                        ${EXECUTABLE_OUTPUT_PATH}/repro_limiter_test ${MPIEXEC_POSTFLAGS} )
-      set_tests_properties( repro_limiter_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
     endforeach()
 
     # TempestRemapper::AppendCoverageEntities keeps the TempestRemap coverage mesh in step with

@@ -413,7 +413,7 @@ class ToolContext
         opts.addOpt< int >(
             "limiter",
             "With --verify, apply a CAAS nonlinear filter to the projected field: 0 = none (default), "
-            "1 = global, 2 = local, 3 = local with adjacent cells, 4 = QLT; same bits on any rank count: "
+            "1 = global, 2 = local, 3 = local with adjacent cells, 4 = rank-local; same bits on any rank count: "
             "5 = tree QLT, 6 = row projection, 7 = local CAAS",
             &useCAAS );
 
@@ -696,8 +696,8 @@ class ToolContext
                   << "                           1 = Global CAAS limiting\n"
                   << "                           2 = Local CAAS limiting\n"
                   << "                           3 = Local CAAS limiting with adjacent cells\n"
-                  << "                           4 = Quasi-Local Tree-based (QLT) limiting\n"
-                  << "                           5 = QLT on a fixed tree, same bits on any rank count\n"
+                  << "                           4 = Rank-local defect spreading, depends on the partition\n"
+                  << "                           5 = Quasi-local tree-based (QLT), same bits on any rank count\n"
                   << "                           6 = Row projection, same bits on any rank count\n"
                   << "                           7 = Local CAAS, same bits on any rank count\n\n"
                   << "Intersection Options:\n"

@@ -22,163 +22,184 @@ namespace moab
 
 namespace
 {
-constexpr double kInf = std::numeric_limits< double >::infinity();
-constexpr double kEps = std::numeric_limits< double >::epsilon();
-constexpr int kTagUp = 7410, kTagDown = 7450, kTagHalo = 7490, kTagFlag = 7491;
+    // Tolerances below are small multiples of kEps times a magnitude. They only decide whether a difference is
+    // roundoff, and they are compared with numbers that are themselves the same on every partition.
+    constexpr double kInf = std::numeric_limits< double >::infinity();
+    constexpr double kEps = std::numeric_limits< double >::epsilon();
+    // Message tags. Up and down sweeps add the level to theirs, and a tree of 2^31 cells has 17 levels.
+    constexpr int kTagUp = 7410, kTagDown = 7450, kTagHalo = 7490, kTagFlag = 7491;
 
-inline double clampd( double v, double lo, double hi )
-{
-    return v < lo ? lo : ( v > hi ? hi : v );
-}
-
-// Hilbert index of a cell of the 2^26 x 2^26 grid on one face of the cube (Warren's d-from-xy loop).
-std::uint64_t hilbert( std::uint32_t x, std::uint32_t y )
-{
-    constexpr int kBits = 26;
-    std::uint64_t d     = 0;
-    for( std::uint32_t s = 1u << ( kBits - 1 ); s; s >>= 1 )
+    // Order of the comparisons matters only for NaN, which no caller passes.
+    inline double clampd( double v, double lo, double hi )
     {
-        const std::uint32_t rx = ( x & s ) ? 1 : 0, ry = ( y & s ) ? 1 : 0;
-        d = 4 * d + ( ( 3 * rx ) ^ ry );
-        x &= s - 1;
-        y &= s - 1;
-        if( !ry )
-        {
-            if( rx )
-            {
-                x = s - 1 - x;
-                y = s - 1 - y;
-            }
-            std::swap( x, y );
-        }
+        return v < lo ? lo : ( v > hi ? hi : v );
     }
-    return d;
-}
 
-std::uint64_t curve_key( const double* p )
-{
-    const double a[3] = { std::fabs( p[0] ), std::fabs( p[1] ), std::fabs( p[2] ) };
-    int ax            = 0;
-    if( a[1] > a[ax] ) ax = 1;
-    if( a[2] > a[ax] ) ax = 2;
-    if( !( a[ax] > 0.0 ) ) return 0;
-    const double u = p[( ax + 1 ) % 3] / a[ax], v = p[( ax + 2 ) % 3] / a[ax];
-    const double n      = double( 1u << 26 );
-    const std::uint32_t i = (std::uint32_t)std::min( n - 1, std::max( 0.0, 0.5 * ( u + 1.0 ) * n ) );
-    const std::uint32_t j = (std::uint32_t)std::min( n - 1, std::max( 0.0, 0.5 * ( v + 1.0 ) * n ) );
-    return ( (std::uint64_t)( 2 * ax + ( p[ax] < 0 ? 1 : 0 ) ) << 52 ) | hilbert( i, j );
-}
+    // Hilbert index of a cell of the 2^26 x 2^26 grid on one face of the cube (Warren's d-from-xy loop).
+    std::uint64_t hilbert( std::uint32_t x, std::uint32_t y )
+    {
+        constexpr int kBits = 26;
+        std::uint64_t d     = 0;
+        for( std::uint32_t s = 1u << ( kBits - 1 ); s; s >>= 1 )
+        {
+            const std::uint32_t rx = ( x & s ) ? 1 : 0, ry = ( y & s ) ? 1 : 0;
+            d = 4 * d + ( ( 3 * rx ) ^ ry );
+            x &= s - 1;
+            y &= s - 1;
+            if( !ry )
+            {
+                if( rx )
+                {
+                    x = s - 1 - x;
+                    y = s - 1 - y;
+                }
+                std::swap( x, y );
+            }
+        }
+        return d;
+    }
 
-/*
+    // Position of a direction along the curve: the face of the cube it points through, then the Hilbert index
+    // on that face. Two cells in the same grid square (1e-8 rad) get equal keys and are told apart by global id.
+    // The curves of the six faces are not joined end to end, which costs a little locality and nothing else.
+    std::uint64_t curve_key( const double* p )
+    {
+        const double a[3] = { std::fabs( p[0] ), std::fabs( p[1] ), std::fabs( p[2] ) };
+        int ax            = 0;
+        if( a[1] > a[ax] ) ax = 1;
+        if( a[2] > a[ax] ) ax = 2;
+        if( !( a[ax] > 0.0 ) ) return 0;
+        const double u = p[( ax + 1 ) % 3] / a[ax], v = p[( ax + 2 ) % 3] / a[ax];
+        const double n        = double( 1u << 26 );
+        const std::uint32_t i = (std::uint32_t)std::min( n - 1, std::max( 0.0, 0.5 * ( u + 1.0 ) * n ) );
+        const std::uint32_t j = (std::uint32_t)std::min( n - 1, std::max( 0.0, 0.5 * ( v + 1.0 ) * n ) );
+        return ( ( std::uint64_t )( 2 * ax + ( p[ax] < 0 ? 1 : 0 ) ) << 52 ) | hilbert( i, j );
+    }
+
+    /*
  * One equation, box constraints: find t so that the sum over k of x_k(t) = clamp( c_k + t w_k, l_k, h_k )
  * is M, and return the x_k. The sum is piecewise linear and nondecreasing in t. This is the minimizer of
  * sum (x_k - c_k)^2 / w_k subject to the same constraints. The caller guarantees sum l <= M <= sum h up
  * to roundoff. What roundoff remains goes to the first entry with room for it.
  */
-void solve_box_line( int n, const double* c, const double* w, const double* l, const double* h, double M, double* x,
-                     std::vector< double >& t )
-{
-    auto total = [&]( double s ) {
+    void solve_box_line( int n,
+                         const double* c,
+                         const double* w,
+                         const double* l,
+                         const double* h,
+                         double M,
+                         double* x,
+                         std::vector< double >& t )
+    {
+        auto total = [&]( double s ) {
+            double sum = 0.0;
+            for( int k = 0; k < n; ++k )
+                sum += clampd( c[k] + s * w[k], l[k], h[k] );
+            return sum;
+        };
+        t.clear();
+        for( int k = 0; k < n; ++k )
+            if( w[k] > 0.0 )
+            {
+                if( std::isfinite( l[k] ) ) t.push_back( ( l[k] - c[k] ) / w[k] );
+                if( std::isfinite( h[k] ) ) t.push_back( ( h[k] - c[k] ) / w[k] );
+            }
+        std::sort( t.begin(), t.end() );
+        // first breakpoint whose sum reaches M; the solution lies in the segment that ends there
+        size_t a = 0, b = t.size();
+        while( a < b )
+        {
+            const size_t m = ( a + b ) / 2;
+            if( total( t[m] ) < M )
+                a = m + 1;
+            else
+                b = m;
+        }
+        double s = 0.0;
+        if( t.empty() )
+            s = 0.0;
+        else
+        {
+            const double left  = a > 0 ? t[a - 1] : -kInf;
+            const double right = a < t.size() ? t[a] : kInf;
+            // entries that move inside this segment
+            double fixed = 0.0, cc = 0.0, ww = 0.0;
+            for( int k = 0; k < n; ++k )
+            {
+                const double tl = w[k] > 0.0 ? ( l[k] - c[k] ) / w[k] : kInf;
+                const double th = w[k] > 0.0 ? ( h[k] - c[k] ) / w[k] : -kInf;
+                if( w[k] > 0.0 && tl <= left && th >= right )
+                {
+                    cc += c[k];
+                    ww += w[k];
+                }
+                else
+                    fixed += clampd( c[k] + ( a > 0 ? left : right ) * w[k], l[k], h[k] );
+            }
+            s = ww > 0.0 ? ( ( M - fixed ) - cc ) / ww : ( a < t.size() ? right : left );
+            s = clampd( s, left, right );
+        }
         double sum = 0.0;
         for( int k = 0; k < n; ++k )
-            sum += clampd( c[k] + s * w[k], l[k], h[k] );
-        return sum;
-    };
-    t.clear();
-    for( int k = 0; k < n; ++k )
-        if( w[k] > 0.0 )
         {
-            if( std::isfinite( l[k] ) ) t.push_back( ( l[k] - c[k] ) / w[k] );
-            if( std::isfinite( h[k] ) ) t.push_back( ( h[k] - c[k] ) / w[k] );
+            x[k] = clampd( c[k] + s * w[k], l[k], h[k] );
+            sum += x[k];
         }
-    std::sort( t.begin(), t.end() );
-    // first breakpoint whose sum reaches M; the solution lies in the segment that ends there
-    size_t a = 0, b = t.size();
-    while( a < b )
-    {
-        const size_t m = ( a + b ) / 2;
-        if( total( t[m] ) < M )
-            a = m + 1;
-        else
-            b = m;
-    }
-    double s = 0.0;
-    if( t.empty() )
-        s = 0.0;
-    else
-    {
-        const double left  = a > 0 ? t[a - 1] : -kInf;
-        const double right = a < t.size() ? t[a] : kInf;
-        // entries that move inside this segment
-        double fixed = 0.0, cc = 0.0, ww = 0.0;
-        for( int k = 0; k < n; ++k )
+        double r = M - sum;
+        for( int k = 0; k < n && r != 0.0; ++k )
         {
-            const double tl = w[k] > 0.0 ? ( l[k] - c[k] ) / w[k] : kInf;
-            const double th = w[k] > 0.0 ? ( h[k] - c[k] ) / w[k] : -kInf;
-            if( w[k] > 0.0 && tl <= left && th >= right )
-            {
-                cc += c[k];
-                ww += w[k];
-            }
-            else
-                fixed += clampd( c[k] + ( a > 0 ? left : right ) * w[k], l[k], h[k] );
+            const double v = clampd( x[k] + r, l[k], h[k] );
+            r -= v - x[k];
+            x[k] = v;
         }
-        s = ww > 0.0 ? ( ( M - fixed ) - cc ) / ww : ( a < t.size() ? right : left );
-        s = clampd( s, left, right );
     }
-    double sum = 0.0;
-    for( int k = 0; k < n; ++k )
-    {
-        x[k] = clampd( c[k] + s * w[k], l[k], h[k] );
-        sum += x[k];
-    }
-    double r = M - sum;
-    for( int k = 0; k < n && r != 0.0; ++k )
-    {
-        const double v = clampd( x[k] + r, l[k], h[k] );
-        r -= v - x[k];
-        x[k] = v;
-    }
-}
 
-/*
+    /*
  * Spread mass M over n members with masses m, bounds [lo, hi] (as masses) and areas w.
  * Feasible: closest to m in the area weighted norm. Infeasible: conservation wins and the bounds move.
  * Too much mass: members are filled to hi, then the lowest mean upper bounds rise to a common level.
  * Too little: the mirror image.
  */
-void share_mass( int n, const double* m, const double* lo, const double* hi, const double* w, double M, double* x,
-                 std::vector< double >& scratch, std::vector< double >& zero, std::vector< double >& inf )
-{
-    double sum = 0.0, L = 0.0, H = 0.0, W = 0.0;
-    bool ok = true;
-    for( int k = 0; k < n; ++k )
+    void share_mass( int n,
+                     const double* m,
+                     const double* lo,
+                     const double* hi,
+                     const double* w,
+                     double M,
+                     double* x,
+                     std::vector< double >& scratch,
+                     std::vector< double >& zero,
+                     std::vector< double >& inf )
     {
-        sum += m[k];
-        L += lo[k];
-        H += hi[k];
-        W += w[k];
-        ok = ok && m[k] >= lo[k] && m[k] <= hi[k];
-    }
-    if( ok && sum == M )
-    {
-        std::copy( m, m + n, x );  // nothing to do: leave every bit alone
-        return;
-    }
-    if( ( M > H || M < L ) && W > 0.0 )
-    {
-        zero.assign( n, 0.0 );
-        inf.assign( n, M > H ? kInf : -kInf );
+        double sum = 0.0, L = 0.0, H = 0.0, W = 0.0;
+        bool ok = true;
         for( int k = 0; k < n; ++k )
-            if( !( w[k] > 0.0 ) ) inf[k] = M > H ? hi[k] : lo[k];
-        if( M > H )
-            solve_box_line( n, zero.data(), w, hi, inf.data(), M, x, scratch );
-        else
-            solve_box_line( n, zero.data(), w, inf.data(), lo, M, x, scratch );
-        return;
+        {
+            sum += m[k];
+            L += lo[k];
+            H += hi[k];
+            W += w[k];
+            ok = ok && m[k] >= lo[k] && m[k] <= hi[k];
+        }
+        if( ok && sum == M )
+        {
+            std::copy( m, m + n, x );  // nothing to do: leave every bit alone
+            return;
+        }
+        if( ( M > H || M < L ) && W > 0.0 )
+        {
+            zero.assign( n, 0.0 );
+            inf.assign( n, M > H ? kInf : -kInf );
+            for( int k = 0; k < n; ++k )
+                if( !( w[k] > 0.0 ) ) inf[k] = M > H ? hi[k] : lo[k];
+            if( M > H )
+                solve_box_line( n, zero.data(), w, hi, inf.data(), M, x, scratch );
+            else
+                solve_box_line( n, zero.data(), w, inf.data(), lo, M, x, scratch );
+            return;
+        }
+        solve_box_line( n, m, w, lo, hi, M, x, scratch );
     }
-    solve_box_line( n, m, w, lo, hi, M, x, scratch );
-}
 }  // namespace
 
 // ------------------------------------------------------------------------------------------------
@@ -242,7 +263,9 @@ void ReproLimiter::AllToAll( const std::vector< std::vector< T > >& out, std::ve
 #endif
 }
 
-void ReproLimiter::GroupByPeer( std::vector< PlanItem >& items, std::vector< int >& ranks, std::vector< int >& ptr,
+void ReproLimiter::GroupByPeer( std::vector< PlanItem >& items,
+                                std::vector< int >& ranks,
+                                std::vector< int >& ptr,
                                 std::vector< int >& slots )
 {
     std::sort( items.begin(), items.end(), []( const PlanItem& a, const PlanItem& b ) {
@@ -263,20 +286,26 @@ void ReproLimiter::GroupByPeer( std::vector< PlanItem >& items, std::vector< int
     if( !ranks.empty() ) ptr.push_back( (int)items.size() );
 }
 
-void ReproLimiter::Exchange( const Plan& plan, bool reverse, int n, const double* from, double* to, int tag,
+void ReproLimiter::Exchange( const Plan& plan,
+                             bool reverse,
+                             int n,
+                             const double* from,
+                             double* to,
+                             int tag,
                              Report& rep ) const
 {
 #ifdef MOAB_HAVE_MPI
     const std::vector< int >&sr = reverse ? plan.recvRank : plan.sendRank, &sp = reverse ? plan.recvPtr : plan.sendPtr,
-          &ss = reverse ? plan.recvSlot : plan.sendSlot;
+                           &ss  = reverse ? plan.recvSlot : plan.sendSlot;
     const std::vector< int >&rr = reverse ? plan.sendRank : plan.recvRank, &rp = reverse ? plan.sendPtr : plan.recvPtr,
-          &rs = reverse ? plan.sendSlot : plan.recvSlot;
+                           &rs = reverse ? plan.sendSlot : plan.recvSlot;
     if( sr.empty() && rr.empty() ) return;
     std::vector< double > sb( ss.size() * n ), rb( rs.size() * n );
     std::vector< MPI_Request > req( sr.size() + rr.size() );
     size_t q = 0;
     for( size_t p = 0; p < rr.size(); ++p )
-        MPI_Irecv( rb.data() + (size_t)rp[p] * n, ( rp[p + 1] - rp[p] ) * n, MPI_DOUBLE, rr[p], tag, m_comm, &req[q++] );
+        MPI_Irecv( rb.data() + (size_t)rp[p] * n, ( rp[p + 1] - rp[p] ) * n, MPI_DOUBLE, rr[p], tag, m_comm,
+                   &req[q++] );
     for( size_t i = 0; i < ss.size(); ++i )
         std::copy( from + (size_t)ss[i] * n, from + ( (size_t)ss[i] + 1 ) * n, sb.begin() + i * n );
     for( size_t p = 0; p < sr.size(); ++p )
@@ -309,7 +338,7 @@ void ReproLimiter::GlobalizeReport( Report& r ) const
     r.massTarget    = m[0];
     r.massBefore    = m[1];
     r.massShortfall = m[2];
-    long long c[3] = { r.skipped, r.messages, r.bytes }, g[3];
+    long long c[3]  = { r.skipped, r.messages, r.bytes }, g[3];
     MPI_Allreduce( c, g, 3, MPI_LONG_LONG, MPI_SUM, m_comm );
     r.skipped  = g[0];
     r.messages = g[1];
@@ -323,7 +352,8 @@ void ReproLimiter::GlobalizeReport( Report& r ) const
 // Tree
 // ------------------------------------------------------------------------------------------------
 
-ErrorCode ReproLimiter::SetupCells( const std::vector< int >& gids, const std::vector< double >& xyz,
+ErrorCode ReproLimiter::SetupCells( const std::vector< int >& gids,
+                                    const std::vector< double >& xyz,
                                     const std::vector< double >& areas )
 {
     struct Item
@@ -335,6 +365,14 @@ ErrorCode ReproLimiter::SetupCells( const std::vector< int >& gids, const std::v
             return key != o.key ? key < o.key : gid < o.gid;
         }
     };
+    /*
+     * 1. Number all cells 0..N-1 along the curve (parallel sample sort).
+     * 2. Derive from its own positions which tree nodes this rank sums: those whose first cell it owns.
+     *    With compact partitions most children are local.
+     * 3. Ask the rank that holds a position in the sorted order who owns it, to find remote parents
+     *    and children, and build one message plan per level.
+     * Only integers and coordinates are used here. Which rank sums a node has no effect on the result.
+     */
     const size_t n = gids.size();
     m_hasCells = m_hasRows = false;
     const bool useXyz      = AnyRank( !xyz.empty() );
@@ -457,7 +495,7 @@ ErrorCode ReproLimiter::SetupCells( const std::vector< int >& gids, const std::v
         m_rootOwner = N > 0 ? ownerOf[0] : 0;
     }
 
-    m_nSlots = 0;
+    m_nSlots   = 0;
     m_leafCell = order;
     for( int l = 0; l < L; ++l )
     {
@@ -467,8 +505,8 @@ ErrorCode ReproLimiter::SetupCells( const std::vector< int >& gids, const std::v
     }
     for( int l = 1; l < L; ++l )
     {
-        Level& lev             = m_levels[l];
-        const Level& below     = m_levels[l - 1];
+        Level& lev         = m_levels[l];
+        const Level& below = m_levels[l - 1];
         std::vector< PlanItem > recv, send;
         lev.child.assign( 4 * (size_t)lev.n, -1 );
         for( int i = 0; i < lev.n; ++i )
@@ -503,8 +541,11 @@ ErrorCode ReproLimiter::SetupCells( const std::vector< int >& gids, const std::v
     return MB_SUCCESS;
 }
 
-ErrorCode ReproLimiter::ApplyTree( const std::vector< double >& loIn, const std::vector< double >& hiIn,
-                                   const std::vector< double >& ref, std::vector< double >& y, Report* report,
+ErrorCode ReproLimiter::ApplyTree( const std::vector< double >& loIn,
+                                   const std::vector< double >& hiIn,
+                                   const std::vector< double >& ref,
+                                   std::vector< double >& y,
+                                   Report* report,
                                    const std::vector< char >* frozen )
 {
     const size_t n = m_gid.size();
@@ -513,6 +554,10 @@ ErrorCode ReproLimiter::ApplyTree( const std::vector< double >& loIn, const std:
         MB_SET_ERR( MB_FAILURE, "ReproLimiter: field arrays do not match the cells" );
     static_assert( sizeof( Node ) == kNodeDoubles * sizeof( double ), "Node is sent as doubles" );
 
+    // Up: each node sums its children, so the root knows the total mass and room. Down: each node splits
+    // the mass it was assigned among its children, as close to what they had as the bounds allow. A node
+    // whose children already hold the assigned mass inside their bounds leaves every bit below alone,
+    // which is why a correction stays near the violation that caused it.
     Report rep;
     std::vector< Node > node( m_nSlots );
     std::vector< double > want( m_nSlots, 0.0 );  // mass assigned on the way down
@@ -532,8 +577,10 @@ ErrorCode ReproLimiter::ApplyTree( const std::vector< double >& loIn, const std:
         else if( !( a > 0.0 ) || ( frozen && ( *frozen )[c] ) )
             q = Node{ 0, 0, 0, 0, 0, 0, 0 };
         else
-            q = Node{ lo * a, y[c] * a, hi * a, std::max( std::fabs( y[c] ), std::max( std::fabs( lo ), std::fabs( hi ) ) ) * a,
-                      ref[c], a, 0 };
+            q = Node{ lo * a, y[c] * a,
+                      hi * a, std::max( std::fabs( y[c] ), std::max( std::fabs( lo ), std::fabs( hi ) ) ) * a,
+                      ref[c], a,
+                      0 };
     }
 
     // leaves to root
@@ -565,10 +612,10 @@ ErrorCode ReproLimiter::ApplyTree( const std::vector< double >& loIn, const std:
     // root
     if( L && m_levels[L - 1].n )
     {
-        const int r     = m_levels[L - 1].begin;
-        const Node& q   = node[r];
+        const int r      = m_levels[L - 1].begin;
+        const Node& q    = node[r];
         const double tol = 8.0 * kEps * q.mag;
-        double M        = q.ref;
+        double M         = q.ref;
         // a difference at roundoff is not a defect: do not touch every cell for it
         if( std::fabs( M - q.m ) <= tol ) M = q.m;
         if( M > q.hi && M - q.hi <= tol ) M = q.hi;
@@ -635,13 +682,17 @@ ErrorCode ReproLimiter::ApplyTree( const std::vector< double >& loIn, const std:
 // Clip and assured sum with reproducible global sums
 // ------------------------------------------------------------------------------------------------
 
-ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& loIn, const std::vector< double >& hiIn,
-                                   const std::vector< double >& ref, std::vector< double >& y, Report* report )
+ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& loIn,
+                                   const std::vector< double >& hiIn,
+                                   const std::vector< double >& ref,
+                                   std::vector< double >& y,
+                                   Report* report )
 {
     const size_t n = m_gid.size();
     if( !m_hasCells ) MB_SET_ERR( MB_FAILURE, "ReproLimiter: SetupCells was not called" );
     if( loIn.size() != n || hiIn.size() != n || ref.size() != n || y.size() != n )
         MB_SET_ERR( MB_FAILURE, "ReproLimiter: field arrays do not match the cells" );
+    // Clip, then spread what the clip and the projection left over in proportion to the room of each cell.
     Report rep;
     // required mass, mass on entry, mass cut by the clip, room to lower, room to raise, magnitude
     std::vector< std::vector< double > > f( 6, std::vector< double >( n, 0.0 ) );
@@ -696,7 +747,8 @@ ErrorCode ReproLimiter::ApplyCaas( const std::vector< double >& loIn, const std:
 // Row projection
 // ------------------------------------------------------------------------------------------------
 
-ErrorCode ReproLimiter::SetupRows( const std::vector< int >& cell, const std::vector< int >& srcGid,
+ErrorCode ReproLimiter::SetupRows( const std::vector< int >& cell,
+                                   const std::vector< int >& srcGid,
                                    const std::vector< double >& area )
 {
     if( !m_hasCells ) MB_SET_ERR( MB_FAILURE, "ReproLimiter: call SetupCells first" );
@@ -821,14 +873,22 @@ ErrorCode ReproLimiter::SetupRows( const std::vector< int >& cell, const std::ve
     return MB_SUCCESS;
 }
 
-ErrorCode ReproLimiter::ApplyRows( const std::vector< double >& loIn, const std::vector< double >& hiIn,
-                                   const std::vector< double >& pieceMass, std::vector< double >& y, Report* report )
+ErrorCode ReproLimiter::ApplyRows( const std::vector< double >& loIn,
+                                   const std::vector< double >& hiIn,
+                                   const std::vector< double >& pieceMass,
+                                   std::vector< double >& y,
+                                   Report* report )
 {
     const int n = (int)m_gid.size(), ne = (int)m_entCell.size(), nr = (int)m_rowPtr.size() - 1;
     if( !m_hasRows ) MB_SET_ERR( MB_FAILURE, "ReproLimiter: SetupRows was not called" );
-    if( (int)loIn.size() != n || (int)hiIn.size() != n || (int)y.size() != n || pieceMass.size() != m_pieceEntry.size() )
+    if( (int)loIn.size() != n || (int)hiIn.size() != n || (int)y.size() != n ||
+        pieceMass.size() != m_pieceEntry.size() )
         MB_SET_ERR( MB_FAILURE, "ReproLimiter: field arrays do not match the cells or pieces" );
 
+    // Each pass projects all rows that feed a cell still out of bounds. That puts every entry of those rows
+    // inside its bounds, so the cell is inside too and never comes back. The mass it gave up can push a
+    // neighbour out, hence the repetition. No row is projected twice, so the loop ends. Which rows are
+    // flagged is a global property, so the passes are the same on any partition.
     Report rep;
     // per entry slot: mass, lo and hi as masses
     std::vector< std::array< double, 3 > > ent( m_entArea.size(), std::array< double, 3 >{ { 0, 0, 0 } } );
@@ -840,6 +900,7 @@ ErrorCode ReproLimiter::ApplyRows( const std::vector< double >& loIn, const std:
         ent[e][1]   = std::min( loIn[c], hiIn[c] ) * m_entArea[e];
         ent[e][2]   = std::max( loIn[c], hiIn[c] ) * m_entArea[e];
     }
+    // a cell is always summed anew over its entries in source id order, never updated by a difference
     auto value = [&]( int c ) {
         double s = 0.0;
         for( int e = m_cellPtr[c]; e < m_cellPtr[c + 1]; ++e )
@@ -888,8 +949,8 @@ ErrorCode ReproLimiter::ApplyRows( const std::vector< double >& loIn, const std:
             hi.resize( k );
             w.resize( k );
             x.resize( k );
-            double M = 0.0;
-            bool ok  = true;
+            double M = 0.0, L = 0.0, H = 0.0, mag = 0.0;
+            bool ok = true;
             for( int j = 0; j < k; ++j )
             {
                 const int e = m_rowEnt[m_rowPtr[r] + j];
@@ -898,9 +959,16 @@ ErrorCode ReproLimiter::ApplyRows( const std::vector< double >& loIn, const std:
                 hi[j]       = ent[e][2];
                 w[j]        = m_entArea[e];
                 M += m[j];
+                L += lo[j];
+                H += hi[j];
+                mag += std::max( std::fabs( m[j] ), std::max( std::fabs( lo[j] ), std::fabs( hi[j] ) ) );
                 ok = ok && std::isfinite( m[j] ) && std::isfinite( lo[j] ) && std::isfinite( hi[j] );
             }
             if( !ok ) continue;  // a NaN stays where the projection put it
+            // The mass of a row whose bounds all meet can miss them by roundoff. Giving way to that would turn
+            // an exact zero into -1e-20, so the mass gives way instead, by no more than the sum's own error.
+            if( M > H && M - H <= 8.0 * kEps * mag ) M = H;
+            if( M < L && L - M <= 8.0 * kEps * mag ) M = L;
             share_mass( k, m.data(), lo.data(), hi.data(), w.data(), M, x.data(), scratch, zero, inf );
             for( int j = 0; j < k; ++j )
             {

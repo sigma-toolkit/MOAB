@@ -22,8 +22,47 @@
  *     fully evaluated child values, whichever ranks those come from.
  *     Rows: every rank holding a piece of a source cell holds the values of the whole row, sorted
  *     by target global id, and evaluates the same projection on the same numbers.
- *     Both need what every bit-for-bit path in MOAB needs: inputs (y, lo, hi, areas) that are
+ *     Caas: every global sum goes through IntegerReprosum, which adds integers.
+ *     All need what every bit-for-bit path in MOAB needs: inputs (y, lo, hi, areas) that are
  *     themselves identical across partitions, and one binary for all ranks.
+ *
+ *   THE PROBLEM EACH NODE OR ROW SOLVES
+ *     Members k = 1..n hold masses m_k, areas w_k and bounds l_k <= h_k (bounds as masses). Find
+ *         min sum (x_k - m_k)^2 / w_k   subject to   sum x_k = M,   l_k <= x_k <= h_k.
+ *     The solution is x_k = clamp( m_k + t w_k, l_k, h_k ) for one number t, found exactly by
+ *     sorting the 2n values of t at which a member meets a bound. In the tree n is at most 4. In
+ *     a row n is the number of target cells that one source cell overlaps.
+ *
+ *   WHEN THE BOUNDS CANNOT HOLD THE MASS
+ *     Mass wins. With too much mass every member is filled to its upper bound, then the lowest
+ *     upper bounds rise to a common level until the mass fits. With too little, the mirror image.
+ *     Report::massShortfall says by how much, and TempestOnlineMap prints a warning. In ApplyRows a
+ *     row always holds its own mass when the bounds contain the source value, so nothing is moved
+ *     between rows and there is no shortfall to report.
+ *
+ *   COST PER FIELD
+ *     Tree: two message rounds per level, ceil(log4 N) levels, with ranks that share a node only.
+ *     Rows: one neighbour exchange, then one flag exchange and one reduction per pass. A pass
+ *     projects the rows that feed a cell still out of bounds. Each row is projected at most once,
+ *     and two or three passes are usual.
+ *     Caas: two reductions.
+ *
+ *   NOT FINITE AND HUGE VALUES
+ *     A cell whose value, bounds or area is NaN or infinite is left alone and counted in
+ *     Report::skipped. Its mass is not part of any sum. A fill value such as 1e30 is finite and is
+ *     NOT caught: it leaves no digits for the other cells in the sums of ApplyCaas and of the upper
+ *     tree levels, and most of the field is then wrong, still inside its bounds and with no message.
+ *     Mask fill values before limiting. ApplyRows confines the damage to the rows that hold one.
+ *
+ *   USE
+ *     ReproLimiter lim( comm );
+ *     lim.SetupCells( gids, xyz, areas );           // once per target mesh, collective
+ *     lim.ApplyTree( lo, hi, ref, y, &report );     // once per field, collective
+ *     For ApplyRows also call SetupRows once per overlap mesh.
+ *
+ *   TESTS
+ *     test/parallel/repro_limiter_test.cpp   this class alone, on synthetic data
+ *     test/parallel/limiter_remap_test.cpp   through TempestOnlineMap, on spherical meshes
  *
  *   REFERENCE
  *     A. M. Bradley, P. A. Bosler, O. Guba, M. A. Taylor, G. A. Barnett, "Communication-efficient
@@ -49,24 +88,26 @@
 namespace moab
 {
 
+/// Bounds-preserving, conservative limiters with partition-independent bits. See the top of this file.
 class ReproLimiter
 {
   public:
     /// What one apply did. Counts and masses are global only after GlobalizeReport().
     struct Report
     {
-        double massTarget    = 0.0;  ///< mass the result must carry
-        double massBefore    = 0.0;  ///< mass of y on entry
-        double massShortfall = 0.0;  ///< mass the bounds could not hold: > 0 too much, < 0 too little
-        long long skipped    = 0;    ///< cells left alone because y, a bound or the area is not finite
+        double massTarget    = 0.0;    ///< mass the result must carry
+        double massBefore    = 0.0;    ///< mass of y on entry
+        double massShortfall = 0.0;    ///< mass the bounds could not hold: > 0 too much, < 0 too little
+        long long skipped    = 0;      ///< cells left alone because y, a bound or the area is not finite
         bool holdsMass       = false;  ///< true on the one rank that prints: its masses are the global ones
-        int passes           = 0;    ///< ApplyRows: number of projection passes
-        long long messages   = 0;    ///< point-to-point messages sent by this rank
-        long long bytes      = 0;    ///< point-to-point bytes sent by this rank
-        int reductions       = 0;    ///< global reductions this rank took part in
+        int passes           = 0;      ///< ApplyRows: number of projection passes
+        long long messages   = 0;      ///< point-to-point messages sent by this rank
+        long long bytes      = 0;      ///< point-to-point bytes sent by this rank
+        int reductions       = 0;      ///< global reductions this rank took part in
     };
 
 #ifdef MOAB_HAVE_MPI
+    /// \param comm  communicator of every later call; it is not duplicated and must outlive this object
     explicit ReproLimiter( MPI_Comm comm );
 #else
     explicit ReproLimiter( int comm = 0 );
@@ -78,6 +119,8 @@ class ReproLimiter
      * \param xyz   3 per cell: any point that locates the cell (only its direction is used).
      *              Empty on every rank: cells are ordered by global id alone.
      * \param areas cell areas. Cells with area <= 0 are clipped and carry no mass.
+     * \return MB_FAILURE on every rank if the arrays differ in length on any rank, or if two cells
+     *         have the same global id and the same position.
      */
     ErrorCode SetupCells( const std::vector< int >& gids,
                           const std::vector< double >& xyz,
@@ -88,27 +131,39 @@ class ReproLimiter
      * \param cell    index of the owned target cell
      * \param srcGid  global id of the source cell
      * \param area    area of the piece
+     * Several pieces may share one (cell, source) pair. They are merged in the order of their areas.
+     * \return MB_FAILURE on every rank if the input is inconsistent on any rank.
      */
     ErrorCode SetupRows( const std::vector< int >& cell,
                          const std::vector< int >& srcGid,
                          const std::vector< double >& area );
 
-    bool HasCells() const { return m_hasCells; }
-    bool HasRows() const { return m_hasRows; }
+    bool HasCells() const
+    {
+        return m_hasCells;
+    }
+    bool HasRows() const
+    {
+        return m_hasRows;
+    }
 
     /**
      * Collective. Limit y to [lo, hi] so that its mass equals the sum of \p ref over all cells.
-     * \param ref  mass each cell contributes to the required total (e.g. area * low-order value)
+     * \param lo      lower bound of each cell. If lo > hi the two are swapped.
+     * \param hi      upper bound of each cell
+     * \param ref     mass each cell contributes to the required total (e.g. area * low-order value)
+     * \param y       values on entry, limited values on return. A cell that needs no change keeps its bits.
+     * \param report  optional, what was done. Local to this rank until GlobalizeReport().
+     * \param frozen  optional. Cells with a nonzero entry are only clipped and give or take no mass.
      * If the bounds cannot hold that mass, conservation wins: bounds are relaxed, lowest upper
      * bounds first (highest lower bounds first when mass is missing), so the result stays
      * inside the range of the bounds themselves whenever the mean value does.
-     * Cells with a nonzero entry in \p frozen are only clipped and give or take no mass.
      */
     ErrorCode ApplyTree( const std::vector< double >& lo,
                          const std::vector< double >& hi,
                          const std::vector< double >& ref,
                          std::vector< double >& y,
-                         Report* report                     = nullptr,
+                         Report* report                    = nullptr,
                          const std::vector< char >* frozen = nullptr );
 
     /// Collective. As ApplyTree, with one global scaling in place of the tree. If the bounds
@@ -123,6 +178,8 @@ class ReproLimiter
      * Collective. Row projection. \p pieceMass holds area * (projected value) on each piece given
      * to SetupRows and y the cell values they add up to. Only cells that share a source cell with an
      * out-of-bounds cell can change; the others keep their bits.
+     * The bounds of a cell should contain the value of every source cell it overlaps. Then each row
+     * can meet them, mass is kept source cell by source cell, and the result is inside its bounds.
      */
     ErrorCode ApplyRows( const std::vector< double >& lo,
                          const std::vector< double >& hi,
@@ -134,9 +191,16 @@ class ReproLimiter
     void GlobalizeReport( Report& report ) const;
 
   private:
+    /// What a tree node passes to its parent: sums over the cells below it.
     struct Node
     {
-        double lo, m, hi, mag, ref, area, bad;
+        double lo;    ///< mass at the lower bounds
+        double m;     ///< mass of the values on entry
+        double hi;    ///< mass at the upper bounds
+        double mag;   ///< sum of magnitudes, sets the roundoff tolerance at the root
+        double ref;   ///< required mass
+        double area;  ///< area of the cells that take part
+        double bad;   ///< number of cells left out because they are not finite
     };
     static constexpr int kNodeDoubles = 7;
 
@@ -160,8 +224,10 @@ class ReproLimiter
                              std::vector< int >& ptr,
                              std::vector< int >& slots );
 
+    /// Collective, used in setup only: list out[p] goes to rank p, list in[p] came from rank p.
     template < typename T >
     void AllToAll( const std::vector< std::vector< T > >& out, std::vector< std::vector< T > >& in ) const;
+    /// Collective. True on every rank if the flag is true on any.
     bool AnyRank( bool flag ) const;
 
 #ifdef MOAB_HAVE_MPI
@@ -171,7 +237,7 @@ class ReproLimiter
 #endif
     int m_rank = 0, m_size = 1;
 
-    // --- cells ---
+    // --- cells, in the caller's order ---
     bool m_hasCells = false;
     std::vector< int > m_gid;
     std::vector< double > m_area;
@@ -187,17 +253,17 @@ class ReproLimiter
     };
     std::vector< Level > m_levels;
     std::vector< int > m_leafCell;  ///< leaf slot -> local cell
-    int m_nSlots    = 0;
-    int m_rootOwner = 0;
+    int m_nSlots    = 0;            ///< length of the node array: own nodes of all levels, then children of other ranks
+    int m_rootOwner = 0;            ///< rank that sums the root and knows the global masses
 
-    // --- rows ---
+    // --- rows. An entry is one (target cell, source cell) pair; a row is all entries of one source cell ---
     bool m_hasRows = false;
-    std::vector< int > m_pieceEntry;  ///< piece -> entry
-    std::vector< int > m_pieceOrder;  ///< pieces ordered by (entry, area)
-    std::vector< double > m_entArea;  ///< per entry: local entries first, then those of other ranks
-    std::vector< int > m_entCell;     ///< local entry -> local cell
-    std::vector< int > m_entRow;      ///< local entry -> local row
-    std::vector< int > m_cellPtr;     ///< entries of a cell are contiguous, by source global id
+    std::vector< int > m_pieceEntry;        ///< piece -> entry
+    std::vector< int > m_pieceOrder;        ///< pieces ordered by (entry, area)
+    std::vector< double > m_entArea;        ///< per entry: local entries first, then those of other ranks
+    std::vector< int > m_entCell;           ///< local entry -> local cell
+    std::vector< int > m_entRow;            ///< local entry -> local row
+    std::vector< int > m_cellPtr;           ///< entries of a cell are contiguous, by source global id
     std::vector< int > m_rowPtr, m_rowEnt;  ///< entries of a row, by target global id
     Plan m_rowHalo;                         ///< local entries -> ranks sharing the source cell
     Plan m_rowFlag;                         ///< row flags -> ranks sharing the source cell

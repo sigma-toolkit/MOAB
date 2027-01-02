@@ -101,14 +101,15 @@ class TempestOnlineMap : public OfflineMap
         CAAS_GLOBAL         = 1,
         CAAS_LOCAL          = 2,
         CAAS_LOCAL_ADJACENT = 3,
-        CAAS_QLT            = 4,
-        // Same bits on any rank count and partition, one pass, see ReproLimiter.hpp
+        CAAS_QLT            = 4,  ///< spreads each defect over neighbours on the same rank: depends on the partition
+        // The result of these three has the same bits on any rank count and partition. One pass, no iteration.
+        // Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
         LIMITER_TREE = 5,  ///< quasi-local tree-based limiter (QLT) over the target cells
         LIMITER_ROWS = 6,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
         LIMITER_CAAS = 7   ///< clip-and-assured-sum with reproducible sums
     };
 
-    /// True for the limiters implemented by ReproLimiter.
+    /// True for the limiters implemented by ReproLimiter, whose bits do not depend on the partition.
     static bool IsReproLimiter( CAASType type )
     {
         return type == LIMITER_TREE || type == LIMITER_ROWS || type == LIMITER_CAAS;
@@ -218,7 +219,10 @@ class TempestOnlineMap : public OfflineMap
     ///		Compute the remapping weights for a FV field defined on the source to a
     ///     FV field defined on the target mesh.
     ///	</summary>
+    /// \param nOrder      order of the polynomial fit, 1 to 4
     /// \param piecesOnly  leave the map alone and store the projection onto every overlap piece instead
+    ///                    (m_pieceFace, m_piecePtr, m_pieceCol, m_pieceVal). Summed over the pieces of a
+    ///                    target cell and divided by its area, these are the weights of the map.
     void LinearRemapFVtoFV_Tempest_MOAB( int nOrder, bool piecesOnly = false );
 
     ///	<summary>
@@ -689,11 +693,36 @@ class TempestOnlineMap : public OfflineMap
                        std::vector< double >& dataUpperBound,
                        std::vector< double >& dMassDefect );
 
-    /// Collective. Limit a projected FV field with one of the ReproLimiter methods (overlap-based path).
+    /**
+     * Limit a projected FV field with one of the ReproLimiter methods, on the overlap-based path.
+     * Collective. The limiter is set up on the first call and kept for later fields.
+     *
+     * Bounds of a target cell: the smallest and largest source value among the source cells it overlaps
+     * and, for a map of order above one, the cells sharing a vertex with those. Required mass: the source
+     * mass over the overlap. Both are the same for the three methods.
+     *
+     * \param srcVals  source values in the order of the covering mesh
+     * \param tgtVals  projected values in the order of the target mesh, limited in place
+     * \param type     LIMITER_TREE, LIMITER_ROWS or LIMITER_CAAS
+     */
     moab::ErrorCode ApplyReproLimiter( const std::vector< double >& srcVals,
                                        std::vector< double >& tgtVals,
                                        CAASType type );
-    /// Collective. Set up a limiter over the given target entities.
+
+    /// Return MB_NOT_IMPLEMENTED, with a message, if this map cannot be limited by \p type on the
+    /// overlap-based path. Same answer on every rank. Called before any field is changed.
+    moab::ErrorCode CheckReproLimiter( CAASType type, bool transpose ) const;
+
+    /// Forget the limiters and the per-piece projection. Called whenever this object gets a new map.
+    void ResetReproLimiters();
+
+    /**
+     * Create a limiter over the owned target cells. Collective.
+     * \param cells    target cells, any subset of them per rank, each on one rank only
+     * \param gids     their global ids, only read
+     * \param areas    their areas
+     * \param limiter  the new limiter, or null if setup failed
+     */
     moab::ErrorCode SetupReproLimiter( const std::vector< moab::EntityHandle >& cells,
                                        const std::vector< int >& gids,
                                        const std::vector< double >& areas,
@@ -856,14 +885,18 @@ class TempestOnlineMap : public OfflineMap
     /// </summary>
     moab::ErrorCode CheckEmptyApplyContext( size_t nCovSrcEnts, size_t nTgtEnts, const char* caller );
 
+    /// Print what a limiter did: in full for the first field of a map, and a warning, at most ten times,
+    /// when the bounds could not hold the mass. Collective if \p firstUse.
     void ReportLimiter( const ReproLimiter& limiter, ReproLimiter::Report& report, CAASType type, bool firstUse );
-    int m_nLimiterWarnings = 0;
+    int m_nLimiterWarnings = 0;  ///< warnings printed so far
     /* Reproducible limiters, set up on first use. The overlap path and the dual-map path take
      * their cell areas from different places, so each has its own. */
     std::shared_ptr< ReproLimiter > m_overlapLimiter, m_dualMapLimiter;
     /// Order of the FV-FV kernel that built this map online, 0 for any other map.
     int m_fvKernelOrder = 0;
-    /// Projection onto overlap pieces, compressed rows: piece -> (covering source face, weight * area).
+    /// Projection onto overlap pieces, filled on the first use of LIMITER_ROWS. Compressed rows:
+    /// piece i is overlap face m_pieceFace[i] and holds the mass sum of m_pieceVal[k] * source[m_pieceCol[k]]
+    /// for k from m_piecePtr[i] to m_piecePtr[i + 1] - 1. Ghost pieces are left out.
     std::vector< int > m_pieceFace, m_piecePtr, m_pieceCol;
     std::vector< double > m_pieceVal;
 

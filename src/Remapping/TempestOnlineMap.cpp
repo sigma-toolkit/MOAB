@@ -1273,9 +1273,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // indexing and only replaces areas it can justify.
         }
 
-        m_fvKernelOrder = 0;
-        m_piecePtr.clear();
-        m_overlapLimiter.reset();
+        this->ResetReproLimiters();
 
         // Finite volume input / Finite volume output
         if( ( eInputType == DiscretizationType_FV ) && ( eOutputType == DiscretizationType_FV ) )
@@ -2405,6 +2403,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       CAASType caasType,
                                                       double default_projection )
 {
+    // refuse what a limiter cannot do before any field is touched
+    if( IsReproLimiter( caasType ) ) MB_CHK_ERR( this->CheckReproLimiter( caasType, transpose ) );
+
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 
@@ -2476,7 +2477,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
 
     if( IsReproLimiter( caasType ) )
     {
-        if( transpose ) MB_SET_ERR( MB_NOT_IMPLEMENTED, "limiters apply to the forward projection only" );
         MB_CHK_SET_ERR( this->ApplyReproLimiter( solSTagVals, solTTagVals, caasType ), "Limiting the projection failed" );
         if( tents.size() )
             MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
@@ -2520,6 +2520,35 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
         }
     }
 
+    return moab::MB_SUCCESS;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Limiters whose bits do not depend on the partition. The methods live in ReproLimiter; the functions
+// below hand them the cells, bounds and masses of this map. tools/docs/remap_limiters.md is the guide.
+// ------------------------------------------------------------------------------------------------
+
+void moab::TempestOnlineMap::ResetReproLimiters()
+{
+    m_fvKernelOrder = 0;
+    m_pieceFace.clear();
+    m_piecePtr.clear();
+    m_pieceCol.clear();
+    m_pieceVal.clear();
+    m_overlapLimiter.reset();
+    m_dualMapLimiter.reset();
+}
+
+moab::ErrorCode moab::TempestOnlineMap::CheckReproLimiter( CAASType type, bool transpose ) const
+{
+    if( transpose ) MB_SET_ERR( MB_NOT_IMPLEMENTED, "limiters apply to the forward projection only" );
+    if( m_eInputType != DiscretizationType_FV || m_eOutputType != DiscretizationType_FV || m_meshOverlap == nullptr ||
+        m_remapper->point_cloud_source || m_remapper->point_cloud_target )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, "this limiter needs an FV to FV map and its overlap mesh" );
+    if( type == LIMITER_ROWS && m_fvKernelOrder < 1 )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED,
+                    "the row limiter needs the projection onto each overlap piece, which only maps built online by "
+                    "the conservative FV-FV kernel have; use the tree or CAAS limiter for a map read from a file" );
     return moab::MB_SUCCESS;
 }
 
@@ -2590,14 +2619,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyReproLimiter( const std::vector< do
                                                            std::vector< double >& tgtVals,
                                                            CAASType type )
 {
-    if( m_eInputType != DiscretizationType_FV || m_eOutputType != DiscretizationType_FV || m_meshOverlap == nullptr ||
-        m_remapper->point_cloud_source || m_remapper->point_cloud_target )
-        MB_SET_ERR( MB_NOT_IMPLEMENTED, "this limiter needs an FV to FV map and its overlap mesh" );
-    if( type == LIMITER_ROWS && m_fvKernelOrder < 1 )
-        MB_SET_ERR( MB_NOT_IMPLEMENTED,
-                    "the row limiter needs the projection onto each overlap piece, which only maps built online by "
-                    "the conservative FV-FV kernel have; use the tree or CAAS limiter for a map read from a file" );
-
     const std::vector< moab::EntityHandle >& cells = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
     const size_t nTgt = tgtVals.size(), nSrc = srcVals.size(), nOv = m_meshOverlap->faces.size();
     const bool firstUse = !m_overlapLimiter;
@@ -2688,6 +2709,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                                                                   TempestOnlineMap* loWeightMap,
                                                                   CAASType caasType )
 {
+    if( caasType == LIMITER_ROWS )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, "the row limiter needs overlap pieces and does not apply to a pair of maps" );
+
     // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
     std::vector< double > solSTagVals, solTTagVals;
     std::vector< moab::EntityHandle > sents, tents;
@@ -3284,8 +3308,6 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // Same inputs as the CAAS below: the unclipped high-order values, the scaled per-row bounds and the
     // low-order mass as the required total. LIMITER_CAAS needs no branch, the steps below are already
     // reproducible. Rows masked in Step 4 are zero and must stay zero, so they carry no area.
-    if( caasType == LIMITER_ROWS )
-        MB_SET_ERR( MB_NOT_IMPLEMENTED, "the row limiter needs overlap pieces and does not apply to a pair of maps" );
     if( caasType == LIMITER_TREE )
     {
         std::vector< moab::EntityHandle > cells;

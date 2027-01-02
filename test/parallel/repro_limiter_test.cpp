@@ -7,6 +7,7 @@
  * out over MPI_COMM_WORLD in several ways (blocks, very uneven blocks, scattered, ranks with no cells, all
  * cells on the last rank), in a shuffled local order, and limited in parallel. Each value must have the same
  * bits as the serial one. Conservation, bounds, bounds that cannot hold the mass, NaN and huge values are checked too.
+ * Without MPI the second problem is the same cells in a shuffled order. limiter_remap_test.cpp covers real meshes.
  */
 #include "moab/Remapping/ReproLimiter.hpp"
 #include "moab/MOABConfig.h"
@@ -20,28 +21,36 @@
 #include <random>
 #include <vector>
 
+#ifdef MOAB_HAVE_MPI
+#define SELF_COMM  MPI_COMM_SELF
+#define WORLD_COMM MPI_COMM_WORLD
+#else
+#define SELF_COMM  0
+#define WORLD_COMM 0
+#endif
+
 using moab::MB_SUCCESS;
 using moab::ReproLimiter;
 
 static int g_rank = 0, g_size = 1, g_fail = 0;
-#define CHECK( cond, ... )                                     \
-    do                                                         \
-    {                                                          \
-        if( !( cond ) )                                        \
-        {                                                      \
-            ++g_fail;                                          \
+#define CHECK( cond, ... )                                            \
+    do                                                                \
+    {                                                                 \
+        if( !( cond ) )                                               \
+        {                                                             \
+            ++g_fail;                                                 \
             printf( "[%d] FAIL %s:%d ", g_rank, __FILE__, __LINE__ ); \
-            printf( __VA_ARGS__ );                             \
-            printf( "\n" );                                    \
-        }                                                      \
+            printf( __VA_ARGS__ );                                    \
+            printf( "\n" );                                           \
+        }                                                             \
     } while( 0 )
 
 struct Problem
 {
     std::vector< int > gid;
     std::vector< double > xyz, area, lo, hi, y, ref;
-    std::vector< int > pc, ps;            // pieces: cell, source gid
-    std::vector< double > parea, pmass;   // piece area and mass
+    std::vector< int > pc, ps;           // pieces: cell, source gid
+    std::vector< double > parea, pmass;  // piece area and mass
 };
 
 enum Kind
@@ -51,7 +60,7 @@ enum Kind
     TooMuch,    // mass above what the upper bounds hold
     TooLittle,  // mass below what the lower bounds hold
     WithNaN,
-    WithFill    // a few cells at 1e30
+    WithFill  // a few cells at 1e30
 };
 
 // n cells at random points. Each overlaps 1 to 6 of n/3 "source cells"; the bounds contain every source value,
@@ -130,11 +139,20 @@ static std::vector< int > deal( int n, int how )
     for( int i = 0; i < n; ++i )
         switch( how )
         {
-            case 0: owner[i] = (int)( (long long)i * g_size / n ); break;                 // blocks
-            case 1: owner[i] = std::min( g_size - 1, (int)std::log2( 1.0 + i ) ); break;  // 1, 2, 4, ... cells
-            case 2: owner[i] = ( i * 7919 + i / 5 ) % g_size; break;                      // scattered
-            case 3: owner[i] = 2 * ( ( i * 31 ) % ( ( g_size + 1 ) / 2 ) ); break;        // odd ranks empty
-            default: owner[i] = g_size - 1;                                               // all on the last rank
+            case 0:
+                owner[i] = (int)( (long long)i * g_size / n );
+                break;  // blocks
+            case 1:
+                owner[i] = std::min( g_size - 1, (int)std::log2( 1.0 + i ) );
+                break;  // 1, 2, 4, ... cells
+            case 2:
+                owner[i] = ( i * 7919 + i / 5 ) % g_size;
+                break;  // scattered
+            case 3:
+                owner[i] = 2 * ( ( i * 31 ) % ( ( g_size + 1 ) / 2 ) );
+                break;  // odd ranks empty
+            default:
+                owner[i] = g_size - 1;  // all on the last rank
         }
     return owner;
 }
@@ -144,8 +162,12 @@ static bool same_bits( double a, double b )
     return 0 == std::memcmp( &a, &b, sizeof( double ) );
 }
 
-static int run( ReproLimiter& lim, int method, const Problem& q, const std::vector< int >& cells,
-                std::vector< double >& y, ReproLimiter::Report& rep )
+static int run( ReproLimiter& lim,
+                int method,
+                const Problem& q,
+                const std::vector< int >& cells,
+                std::vector< double >& y,
+                ReproLimiter::Report& rep )
 {
     std::vector< int > gid, pc, ps, loc( q.gid.size(), -1 );
     std::vector< double > xyz, area, lo, hi, ref, pa, pm;
@@ -189,12 +211,17 @@ static double mass( const Problem& q, const std::vector< double >& y )
 
 int main( int argc, char** argv )
 {
+#ifdef MOAB_HAVE_MPI
     MPI_Init( &argc, &argv );
     MPI_Comm_rank( MPI_COMM_WORLD, &g_rank );
     MPI_Comm_size( MPI_COMM_WORLD, &g_size );
-    const char* name[3]     = { "tree", "rows", "caas" };
-    const char* kname[6]    = { "random", "flat", "too much", "too little", "nan", "fill" };
-    const int sizes[]       = { 1, 2, 5, 16, 17, 64, 65, 400, 4097 };
+#else
+    (void)argc;
+    (void)argv;
+#endif
+    const char* name[3]  = { "tree", "rows", "caas" };
+    const char* kname[6] = { "random", "flat", "too much", "too little", "nan", "fill" };
+    const int sizes[]    = { 1, 2, 5, 16, 17, 64, 65, 400, 4097 };
     long long compared = 0, changed = 0;
     for( int n : sizes )
         for( int kind = 0; kind < 6; ++kind )
@@ -206,7 +233,7 @@ int main( int argc, char** argv )
                 std::vector< double > serial;
                 ReproLimiter::Report rep;
                 {
-                    ReproLimiter lim( MPI_COMM_SELF );
+                    ReproLimiter lim( SELF_COMM );
                     const int rc = run( lim, method, q, all, serial, rep );
                     CHECK( rc == 0, "serial rc %d", rc );
                 }
@@ -221,11 +248,14 @@ int main( int argc, char** argv )
                 const bool canHold = kind != TooMuch && kind != TooLittle;
                 if( kind != WithFill && ( method != 2 || canHold ) )
                     CHECK( std::fabs( (double)( mass( q, serial ) - target ) ) <= 1e-14 * (double)mag,
-                           "%s %s n %d mass %.3e", name[method], kname[kind], n, (double)( mass( q, serial ) - target ) );
-                if( method != 1 && !canHold ) CHECK( rep.massShortfall != 0.0, "%s %s n %d: shortfall not reported", name[method], kname[kind], n );
+                           "%s %s n %d mass %.3e", name[method], kname[kind], n,
+                           (double)( mass( q, serial ) - target ) );
+                if( method != 1 && !canHold )
+                    CHECK( rep.massShortfall != 0.0, "%s %s n %d: shortfall not reported", name[method], kname[kind],
+                           n );
                 if( method != 1 && canHold && kind != WithNaN && kind != WithFill )
-                    CHECK( std::fabs( rep.massShortfall ) <= 1e-14 * (double)mag, "%s %s n %d shortfall %.3e", name[method],
-                           kname[kind], n, rep.massShortfall );
+                    CHECK( std::fabs( rep.massShortfall ) <= 1e-14 * (double)mag, "%s %s n %d shortfall %.3e",
+                           name[method], kname[kind], n, rep.massShortfall );
                 int out = 0, nanIn = 0, nanOut = 0;
                 for( int i = 0; i < n; ++i )
                 {
@@ -248,29 +278,35 @@ int main( int argc, char** argv )
                     std::mt19937 g( 7 * g_rank + how );
                     std::shuffle( mine.begin(), mine.end(), g );
                     std::vector< double > y;
-                    ReproLimiter lim( MPI_COMM_WORLD );
+                    ReproLimiter lim( WORLD_COMM );
                     const int rc = run( lim, method, q, mine, y, rep );
                     CHECK( rc == 0, "parallel rc %d", rc );
                     int diff = 0;
                     for( size_t i = 0; i < mine.size(); ++i )
                         diff += !same_bits( y[i], serial[mine[i]] );
                     compared += (long long)mine.size();
-                    CHECK( diff == 0, "%s %s n %d deal %d: %d of %d values differ from serial", name[method], kname[kind], n,
-                           how, diff, (int)mine.size() );
+                    CHECK( diff == 0, "%s %s n %d deal %d: %d of %d values differ from serial", name[method],
+                           kname[kind], n, how, diff, (int)mine.size() );
                 }
             }
-    {   // a cell owned twice must be refused, on every rank
-        ReproLimiter lim( MPI_COMM_WORLD );
+    {  // a cell owned twice must be refused, on every rank
+        ReproLimiter lim( WORLD_COMM );
         if( g_size > 1 && g_rank == 0 ) printf( "(one error message about a doubly owned cell is expected)\n" );
-        const moab::ErrorCode rv =
-            lim.SetupCells( std::vector< int >( 1, 5 ), std::vector< double >( 3, 0.5 ), std::vector< double >( 1, 1.0 ) );
+        const moab::ErrorCode rv = lim.SetupCells( std::vector< int >( 1, 5 ), std::vector< double >( 3, 0.5 ),
+                                                   std::vector< double >( 1, 1.0 ) );
         CHECK( ( rv == MB_SUCCESS ) == ( g_size == 1 ), "doubly owned cell accepted" );
     }
-    long long loc[2] = { g_fail, compared }, glob[2];
+    long long glob[2] = { g_fail, compared };
+#ifdef MOAB_HAVE_MPI
+    const long long loc[2] = { glob[0], glob[1] };
     MPI_Allreduce( loc, glob, 2, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD );
+#endif
     if( !g_rank )
-        printf( "%s: %lld values compared with serial bits on %d ranks, limiters changed %lld serial values, %lld failures\n",
+        printf( "%s: %lld values compared with serial bits on %d ranks, limiters changed %lld serial values, %lld "
+                "failures\n",
                 glob[0] ? "FAIL" : "PASS", glob[1], g_size, changed, glob[0] );
+#ifdef MOAB_HAVE_MPI
     MPI_Finalize();
+#endif
     return glob[0] ? 1 : 0;
 }

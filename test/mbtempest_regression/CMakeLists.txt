@@ -1847,6 +1847,17 @@ add_baseline_test(NAME mbtempest_gold_ne30_rll90_fv_fv_caas4
   LABELS "mbtempest_remap;mbtempest_options"
   DEPENDS mbtempest_remap_ne30_rll90_fv_fv_caas4)
 
+# Limiters 5 (tree), 6 (row projection) and 7 (CAAS), whose bits do not depend on the partition. They act
+# on the --verify field only, so there is no map to compare with a baseline: these cases check that the
+# option runs, at an order that overshoots. limiter_remap_test checks the values.
+foreach(limiter 5 6 7)
+  add_mbtempest_test(NAME mbtempest_remap_cs10_icod10_fv_fv_o3_limiter${limiter}
+    ARGS -t 5 -l cs10.h5m -l icod10.h5m -w -m fv -m fv -o 3 -o 1 --limiter ${limiter}
+         --verify --var SH -f map_cs10_icod10_fv_fv_o3_limiter${limiter}.nc
+    LABELS "mbtempest_remap;mbtempest_options"
+    DEPENDS "")
+endforeach()
+
 # ==============================================================================
 # Category 9: Advanced Options
 # ==============================================================================
@@ -2296,6 +2307,7 @@ set_tests_properties(mbtempest_manifest_in_sync PROPERTIES
 #   FV sub-methods:            4 tests + 4 gold
 #   Monotonicity:              4 tests + 4 gold
 #   CAAS limiter:              4 tests + 4 gold
+#   Limiters 5 to 7:           3 tests
 #   Advanced options:          7 tests + 7 gold
 #   Convergence:               3 additional tests + 1 gold
 #   -----------------------------------------------
