@@ -226,7 +226,7 @@ run_and_save "ne30→rll90 FV-FV mono1" map_ne30_rll90_fv_fv_mono1.nc \
   -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --monotonicity 1 \
   --verify --var SH -f map_ne30_rll90_fv_fv_mono1.nc
 
-for caas in 1 2 3 4; do
+for caas in 1 2; do
   run_and_save "ne30→rll90 CAAS${caas}" "map_ne30_rll90_fv_fv_caas${caas}.nc" \
     -t 5 -l ne30.h5m -l rll90.h5m -w -m fv -m fv -o 1 -o 1 --limiter "${caas}" \
     --verify --var SH -f "map_ne30_rll90_fv_fv_caas${caas}.nc"

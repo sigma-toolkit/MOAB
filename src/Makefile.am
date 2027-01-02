@@ -330,6 +330,11 @@ if HAVE_TEMPESTREMAP
      Remapping/TempestOnlineMap.cpp \
      Remapping/TempestOnlineMapIO.cpp \
      Remapping/IntegerReprosum.cpp \
+     Remapping/ReproLimiter.cpp \
+     Remapping/ReproLimiterTree.cpp \
+     Remapping/ReproLimiterNear.cpp \
+     Remapping/ReproLimiterRows.cpp \
+     Remapping/ReproLimiterDetail.hpp \
      Remapping/SharedDofDirectory.cpp \
      Remapping/GllRowAssembler.cpp \
      Remapping/GllTargetAssembly.cpp \
@@ -339,6 +344,7 @@ if HAVE_TEMPESTREMAP
      moab/Remapping/TempestRemapper.hpp \
      moab/Remapping/TempestOnlineMap.hpp \
      moab/Remapping/IntegerReprosum.hpp \
+     moab/Remapping/ReproLimiter.hpp \
      moab/Remapping/SharedDofDirectory.hpp \
      moab/Remapping/GllRowAssembler.hpp
 

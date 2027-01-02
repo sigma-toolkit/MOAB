@@ -297,6 +297,15 @@ int main( int argc, char* argv[] )
                                                bottomTempField.c_str(), bottomTempProjectedField.c_str() );
     CHECKIERR( ierr, "failed to apply projection weights for scalar conservative field" );
 
+    /* Filter types that iMOAB does not have must fail, and must not pass for "no filter".
+       Error messages are expected here. */
+    for( int unsupported : { -1, 5 } )
+    {
+        ierr = iMOAB_ApplyScalarProjectionWeights( atmocnPID, &unsupported, weights_identifiers[2].c_str(),
+                                                   bottomTempField.c_str(), bottomTempProjectedField.c_str() );
+        CHECKIERR( ierr == moab::MB_SUCCESS, "an unsupported filter type was accepted" );
+    }
+
     if( gen_baseline )
     {
         // get temp field on ocean, from conservative, the global ids, and dump to the baseline file

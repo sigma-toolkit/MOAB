@@ -32,7 +32,6 @@
 #include <string>
 #include <map>
 #include "moab/TupleList.hpp"
-#include "moab/MeshTopoUtil.hpp"
 
 #pragma GCC diagnostic pop
 
@@ -42,10 +41,8 @@
 #include <sstream>
 #include <numeric>
 #include <algorithm>
-#include <unordered_set>
 
 // #define VERBOSE
-#define USE_ComputeAdjacencyRelations
 
 /// <summary>
 ///     Face index and distance metric pair.
@@ -122,8 +119,16 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapNN_MOAB( bool use_GID_matchin
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
+void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder, bool piecesOnly )
 {
+    if( piecesOnly )
+    {
+        m_pieceFace.clear();
+        m_pieceCol.clear();
+        m_pieceVal.clear();
+        m_piecePtr.assign( 1, 0 );
+    }
+
     // First order is a special case in the native kernel (LinearRemapFVtoFV_np1): the weight of
     // a piece is its area over the target area, added directly, with no fit array, no quadrature
     // and no constraint. Going through the general path instead gives the same weights to
@@ -144,6 +149,14 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
                 const int ixFirstFace  = m_meshOverlap->vecSourceFaceIx[j];
                 const int ixSecondFace = m_meshOverlap->vecTargetFaceIx[j];
                 if( ixSecondFace < 0 ) continue;  // ghost target: owned by another rank
+                if( piecesOnly )
+                {
+                    m_pieceFace.push_back( (int)j );
+                    m_pieceCol.push_back( ixFirstFace );
+                    m_pieceVal.push_back( m_meshOverlap->vecFaceArea[j] );
+                    m_piecePtr.push_back( (int)m_pieceCol.size() );
+                    continue;
+                }
                 smatMap( ixSecondFace, ixFirstFace ) +=
                     m_meshOverlap->vecFaceArea[j] / m_meshOutput->vecFaceArea[ixSecondFace];
             }
@@ -319,6 +332,24 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
             }
         }
 
+        if( piecesOnly )
+        {
+            // the same numbers, kept per overlap piece instead of summed into target rows
+            for( unsigned j = 0; j < nOverlapFaces; j++ )
+            {
+                if( m_meshOverlap->vecTargetFaceIx[ixOverlap + j] < 0 ) continue;
+                m_pieceFace.push_back( ixOverlap + (int)j );
+                for( unsigned i = 0; i < vecAdjFaces.size(); i++ )
+                {
+                    m_pieceCol.push_back( vecAdjFaces[i].first );
+                    m_pieceVal.push_back( dComposedArray[i][j] );
+                }
+                m_piecePtr.push_back( (int)m_pieceCol.size() );
+            }
+            ixOverlap += nOverlapFaces;
+            continue;
+        }
+
         // Put composed array into map
         for( unsigned i = 0; i < vecAdjFaces.size(); i++ )
         {
@@ -458,495 +489,6 @@ void moab::TempestOnlineMap::copy_tempest_sparsemat_to_eigen3()
     return;
 }
 #endif
-
-///////////////////////////////////////////////////////////////////////////////
-
-template < typename T >
-static std::vector< size_t > sort_indexes( const std::vector< T >& v )
-{
-    // initialize original index locations
-    std::vector< size_t > idx( v.size() );
-    std::iota( idx.begin(), idx.end(), 0 );
-
-    // sort indexes based on comparing values in v
-    // using std::stable_sort instead of std::sort
-    // to avoid unnecessary index re-orderings
-    // when v contains elements of equal values
-    std::stable_sort( idx.begin(), idx.end(), [&v]( size_t i1, size_t i2 ) { return fabs( v[i1] ) > fabs( v[i2] ); } );
-
-    return idx;
-}
-
-double moab::TempestOnlineMap::QLTLimiter( int caasIteration,
-                                           std::vector< double >& dataCorrectedField,
-                                           std::vector< double >& dataLowerBound,
-                                           std::vector< double >& dataUpperBound,
-                                           std::vector< double >& dMassDefect )
-{
-    const size_t nrows = dataCorrectedField.size();
-    double dMassL      = 0.0;
-    double dMassU      = 0.0;
-    std::vector< double > dataCorrection( nrows );
-    double dMassDiffCum                       = 0.0;
-    double dLMinusU                           = fabs( dataUpperBound[0] - dataLowerBound[0] );
-    const DataArray1D< double >& dTargetAreas = this->m_remapper->m_target->vecFaceArea;
-
-    // std::vector< size_t > sortedIdx = sort_indexes( dMassDefect );
-    std::vector< std::unordered_set< int > > vecAdjTargetFaces( nrows );
-    constexpr bool useMOABAdjacencies = true;
-#ifdef USE_ComputeAdjacencyRelations
-    if( useMOABAdjacencies )
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies );
-    else
-        ComputeAdjacencyRelations( vecAdjTargetFaces, caasIteration, Remapper::TargetMesh, useMOABAdjacencies,
-                                   this->m_remapper->m_target );
-#else
-    moab::MeshTopoUtil mtu( m_interface );
-    ;
-#endif
-
-    for( size_t i = 0; i < nrows; i++ )
-    {
-        // size_t index = sortedIdx[i];
-        size_t index          = i;
-        dataCorrection[index] = fmax( dataLowerBound[index], fmin( dataUpperBound[index], 0.0 ) );
-        // dMassDiff[index] = dMassDefect[index] - dTargetAreas[index] * dataCorrection[index];
-        // dMassDiff[index] = dMassDefect[index];
-
-        dMassL += dTargetAreas[index] * dataLowerBound[index];
-        dMassU += dTargetAreas[index] * dataUpperBound[index];
-        dLMinusU = fmax( dLMinusU, fabs( dataUpperBound[index] - dataLowerBound[index] ) );
-        dMassDiffCum += dMassDefect[index] - dTargetAreas[index] * dataCorrection[index];
-
-#ifndef USE_ComputeAdjacencyRelations
-        vecAdjTargetFaces[index].insert( index );  // add self target face first
-        {
-            // Compute the adjacent faces to the target face
-            if( useMOABAdjacencies )
-            {
-                moab::Range ents;
-                ents.insert( m_remapper->m_target_ordered.handles[index] );
-                moab::Range adjEnts;
-                moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
-                for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
-                {
-                    // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::TargetMesh, *it );
-                    // printf("rank: %d, Element %lu, entity: %lu, adjIndex %d\n", rank, index, *it, adjIndex);
-                    if( adjIndex >= 0 ) vecAdjTargetFaces[index].insert( adjIndex );
-                }
-            }
-            else
-            {
-                AdjacentFaceVector vecAdjFaces;
-                GetAdjacentFaceVectorByEdge( *this->m_remapper->m_target, index,
-                                             ( m_output_order + 1 ) * ( m_output_order + 1 ) * ( m_output_order + 1 ),
-                                             //  ( m_output_order + 1 ) * ( m_output_order + 1 ),
-                                             //  ( 4 ) * ( m_output_order + 1 ) * ( m_output_order + 1 ),
-                                             vecAdjFaces );
-
-                // Add the adjacent faces to the target face list
-                for( auto adjFace : vecAdjFaces )
-                    if( adjFace.first >= 0 )
-                        vecAdjTargetFaces[index].insert( adjFace.first );  // map target face to source face
-            }
-        }
-#endif
-    }
-
-#ifdef MOAB_HAVE_MPI
-    std::vector< double > localDefects( 5, 0.0 ), globalDefects( 5, 0.0 );
-    localDefects[0] = dMassL;
-    localDefects[1] = dMassU;
-    localDefects[2] = dMassDiffCum;
-    localDefects[3] = dLMinusU;
-    // localDefects[4] = dMassCorrectU;
-
-    MPI_Allreduce( localDefects.data(), globalDefects.data(), 4, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
-
-    dMassL       = globalDefects[0];
-    dMassU       = globalDefects[1];
-    dMassDiffCum = globalDefects[2];
-    dLMinusU     = globalDefects[3];
-    // dMassCorrectU = globalDefects[4];
-#endif
-
-    //If the upper and lower bounds are too close together, just clip
-    if( fabs( dMassDiffCum ) < 1e-15 || dLMinusU < 1e-15 )
-    {
-        for( size_t i = 0; i < nrows; i++ )
-            dataCorrectedField[i] += dataCorrection[i];
-        return dMassDiffCum;
-    }
-    else
-    {
-        if( dMassL > dMassDiffCum )
-        {
-            Announce( "Lower bound mass exceeds target mass by %1.15e: CAAS will need another iteration",
-                      dMassL - dMassDiffCum );
-            dMassDiffCum = dMassL;
-            // dMass -= dMassL;
-        }
-        else if( dMassU < dMassDiffCum )
-        {
-            Announce( "Target mass exceeds upper bound mass by %1.15e: CAAS will need another iteration",
-                      dMassDiffCum - dMassU );
-            dMassDiffCum = dMassU;
-            // dMass -= dMassU;
-        }
-
-        // TODO: optimize away dataMassVec by a simple transient double within the loop
-        // DataArray1D< double > dataMassVec( nrows );  //vector of mass redistribution
-        for( size_t i = 0; i < nrows; i++ )
-        {
-            // size_t index   = sortedIdx[i];
-            size_t index                               = i;
-            const std::unordered_set< int >& neighbors = vecAdjTargetFaces[index];
-            if( dMassDefect[index] > 0.0 )
-            {
-                double dMassCorrectU = 0.0;
-                for( auto it : neighbors )
-                    dMassCorrectU += dTargetAreas[it] * ( dataUpperBound[it] - dataCorrection[it] );
-
-                // double dMassDiffCumOld = dMassDefect[index];
-                for( auto it : neighbors )
-                    dataCorrection[it] +=
-                        dMassDefect[index] * ( dataUpperBound[it] - dataCorrection[it] ) / dMassCorrectU;
-            }
-            else
-            {
-                double dMassCorrectL = 0.0;
-                for( auto it : neighbors )
-                    dMassCorrectL += dTargetAreas[it] * ( dataCorrection[it] - dataLowerBound[it] );
-
-                // double dMassDiffCumOld = dMassDefect[index];
-                for( auto it : neighbors )
-                    dataCorrection[it] +=
-                        dMassDefect[index] * ( dataCorrection[it] - dataLowerBound[it] ) / dMassCorrectL;
-            }
-        }
-
-        for( size_t i = 0; i < nrows; i++ )
-            dataCorrectedField[i] += dataCorrection[i];
-    }
-
-    return dMassDiffCum;
-}
-
-void moab::TempestOnlineMap::CAASLimiter( std::vector< double >& dataCorrectedField,
-                                          std::vector< double >& dataLowerBound,
-                                          std::vector< double >& dataUpperBound,
-                                          double& dMass )
-{
-    const size_t nrows = dataCorrectedField.size();
-    double dMassL      = 0.0;
-    double dMassU      = 0.0;
-    std::vector< double > dataCorrection( nrows );
-    const DataArray1D< double >& dTargetAreas = this->m_remapper->m_target->vecFaceArea;
-    double dMassDiff                          = dMass;
-    double dLMinusU                           = fabs( dataUpperBound[0] - dataLowerBound[0] );
-    double dMassCorrectU                      = 0.0;
-    double dMassCorrectL                      = 0.0;
-    for( size_t i = 0; i < nrows; i++ )
-    {
-        dataCorrection[i] = fmax( dataLowerBound[i], fmin( dataUpperBound[i], 0.0 ) );
-        dMassL += dTargetAreas[i] * dataLowerBound[i];
-        dMassU += dTargetAreas[i] * dataUpperBound[i];
-        dMassDiff -= dTargetAreas[i] * dataCorrection[i];
-        dLMinusU = fmax( dLMinusU, fabs( dataUpperBound[i] - dataLowerBound[i] ) );
-        dMassCorrectL += dTargetAreas[i] * ( dataCorrection[i] - dataLowerBound[i] );
-        dMassCorrectU += dTargetAreas[i] * ( dataUpperBound[i] - dataCorrection[i] );
-    }
-
-#ifdef MOAB_HAVE_MPI
-    std::vector< double > localDefects( 5, 0.0 ), globalDefects( 5, 0.0 );
-    localDefects[0] = dMassL;
-    localDefects[1] = dMassU;
-    localDefects[2] = dMassDiff;
-    localDefects[3] = dMassCorrectL;
-    localDefects[4] = dMassCorrectU;
-
-    MPI_Allreduce( localDefects.data(), globalDefects.data(), 5, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
-
-    dMassL        = globalDefects[0];
-    dMassU        = globalDefects[1];
-    dMassDiff     = globalDefects[2];
-    dMassCorrectL = globalDefects[3];
-    dMassCorrectU = globalDefects[4];
-#endif
-
-    //If the upper and lower bounds are too close together, just clip
-    if( fabs( dMassDiff ) < 1e-15 || fabs( dLMinusU ) < 1e-15 )
-    {
-        for( size_t i = 0; i < nrows; i++ )
-            dataCorrectedField[i] += dataCorrection[i];
-        return;
-    }
-    else
-    {
-        if( dMassL > dMassDiff )
-        {
-            Announce( "%d: Lower bound mass exceeds target mass by %1.15e: CAAS will need another iteration", rank,
-                      dMassL - dMassDiff );
-            dMassDiff = dMassL;
-            dMass -= dMassL;
-        }
-        else if( dMassU < dMassDiff )
-        {
-            Announce( "%d: Target mass exceeds upper bound mass by %1.15e: CAAS will need another iteration", rank,
-                      dMassDiff - dMassU );
-            dMassDiff = dMassU;
-            dMass -= dMassU;
-        }
-
-        // TODO: optimize away dataMassVec by a simple transient double within the loop
-        DataArray1D< double > dataMassVec( nrows );  //vector of mass redistribution
-        if( dMassDiff > 0.0 )
-        {
-            for( size_t i = 0; i < nrows; i++ )
-            {
-                dataMassVec[i] = ( dataUpperBound[i] - dataCorrection[i] ) / dMassCorrectU;
-                dataCorrection[i] += dMassDiff * dataMassVec[i];
-            }
-        }
-        else
-        {
-            for( size_t i = 0; i < nrows; i++ )
-            {
-                dataMassVec[i] = ( dataCorrection[i] - dataLowerBound[i] ) / dMassCorrectL;
-                dataCorrection[i] += dMassDiff * dataMassVec[i];
-            }
-        }
-
-        for( size_t i = 0; i < nrows; i++ )
-            dataCorrectedField[i] += dataCorrection[i];
-    }
-
-    return;
-}
-
-std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::vector< double >& dataInDouble,
-                                                                         std::vector< double >& dataOutDouble,
-                                                                         CAASType caasType,
-                                                                         int caasIteration,
-                                                                         double mismatch )
-{
-    // Currently only implemented for FV to FV remapping
-    // We should generalize this to other types of remapping
-    assert( !dataGLLNodesSrcCov.IsAttached() && !dataGLLNodesDest.IsAttached() );
-
-    std::pair< double, double > massDefect( 0.0, 0.0 );
-
-    // Check if the source and target data are of the same size
-    const size_t nTargetCount                    = dataOutDouble.size();
-    const DataArray1D< double >& m_dOverlapAreas = this->m_remapper->m_overlap->vecFaceArea;
-
-    // Apply the offline map to the data
-    double dMassDiff = 0.0;
-    std::vector< double > x( nTargetCount );
-    std::vector< double > dataLowerBound( nTargetCount );
-    std::vector< double > dataUpperBound( nTargetCount );
-    std::vector< double > massVector( nTargetCount );
-    std::vector< std::unordered_set< int > > vecSourceOvTarget( nTargetCount );
-
-#undef USE_ComputeAdjacencyRelations
-    constexpr bool useMOABAdjacencies = true;
-#ifdef USE_ComputeAdjacencyRelations
-    // Compute the adjacent faces to the source face
-    // However, calling MOAB to do this does not work correctly as we need ixS to be the index
-    // Cannot just iterate over all entities in the source covering mesh
-    if( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT )
-    {
-        if( useMOABAdjacencies )
-        {
-            moab::ErrorCode rval =
-                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, Remapper::CoveringMesh, useMOABAdjacencies );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
-        }
-        else
-        {
-            moab::ErrorCode rval =
-                ComputeAdjacencyRelations( vecSourceOvTarget, caasIteration, Remapper::CoveringMesh, useMOABAdjacencies,
-                                           m_meshInputCov );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
-        }
-    }
-#else
-    moab::MeshTopoUtil mtu( m_interface );
-#endif
-
-    // Initialize the bounds on the given source and target data
-    double dSourceMin = dataInDouble[0];
-    double dSourceMax = dataInDouble[0];
-    double dTargetMin = dataOutDouble[0];
-    double dTargetMax = dataOutDouble[0];
-    for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
-    {
-        const int ixS = m_meshOverlap->vecSourceFaceIx[i];
-        const int ixT = m_meshOverlap->vecTargetFaceIx[i];
-
-        if( ixT < 0 ) continue;  // skip ghost target faces
-
-        assert( m_dOverlapAreas[i] > 0.0 );
-        assert( ixS >= 0 );
-        assert( ixT >= 0 );
-
-#ifndef USE_ComputeAdjacencyRelations
-        // Compute the adjacent faces to the target face
-        vecSourceOvTarget[ixT].insert( ixS );  // map target face to source face
-        if( ( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT ) )
-        {
-            if( useMOABAdjacencies )
-            {
-                moab::Range ents;
-                ents.insert( m_remapper->m_covering_source_ordered.handles[ixS] );
-                moab::Range adjEnts;
-                moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, caasIteration );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
-                for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
-                {
-                    int adjIndex = m_remapper->GetMeshEntityIndex( Remapper::CoveringMesh, *it );
-                    if( adjIndex >= 0 ) vecSourceOvTarget[ixT].insert( adjIndex );
-                }
-            }
-            else
-            {
-                // Compute the adjacent faces to the target face
-                AdjacentFaceVector vecAdjFaces;
-                GetAdjacentFaceVectorByEdge( *m_meshInputCov, ixS,
-                                             ( caasIteration ) * ( m_input_order + 1 ) * ( m_input_order + 1 ),
-                                             vecAdjFaces );
-
-                //Compute min/max over neighboring faces
-                for( size_t iadj = 0; iadj < vecAdjFaces.size(); iadj++ )
-                    vecSourceOvTarget[ixT].insert( vecAdjFaces[iadj].first );  // map target face to source face
-            }
-        }
-#endif
-
-        // Update the min and max values of the source data
-        dSourceMax = fmax( dSourceMax, dataInDouble[ixS] );
-        dSourceMin = fmin( dSourceMin, dataInDouble[ixS] );
-
-        // Update the min and max values of the target data
-        dTargetMin = fmin( dTargetMin, dataOutDouble[ixT] );
-        dTargetMax = fmax( dTargetMax, dataOutDouble[ixT] );
-
-        const double locMassDiff = ( dataInDouble[ixS] * m_dOverlapAreas[i] ) -  // source mass
-                                   ( dataOutDouble[ixT] * m_dOverlapAreas[i] );  // target mass
-
-        // Update the mass difference between source and target faces
-        // linked to the overlap mesh element
-        dMassDiff += locMassDiff;  // target mass
-        massVector[ixT] += locMassDiff;
-    }
-
-#ifdef MOAB_HAVE_MPI
-    std::vector< double > localMinMaxDefects( 5, 0.0 ), globalMinMaxDefects( 5, 0.0 );
-    localMinMaxDefects[0] = dSourceMin;
-    localMinMaxDefects[1] = dTargetMin;
-    localMinMaxDefects[2] = dSourceMax;
-    localMinMaxDefects[3] = dTargetMax;
-    localMinMaxDefects[4] = dMassDiff;
-
-    if( caasType == CAAS_GLOBAL )
-    {
-        MPI_Allreduce( localMinMaxDefects.data(), globalMinMaxDefects.data(), 2, MPI_DOUBLE, MPI_MIN, m_pcomm->comm() );
-        MPI_Allreduce( localMinMaxDefects.data() + 2, globalMinMaxDefects.data() + 2, 2, MPI_DOUBLE, MPI_MAX,
-                       m_pcomm->comm() );
-        dSourceMin = globalMinMaxDefects[0];
-        dSourceMax = globalMinMaxDefects[2];
-        dTargetMin = globalMinMaxDefects[1];
-        dTargetMax = globalMinMaxDefects[3];
-    }
-    if( caasIteration == 1 )
-        MPI_Allreduce( localMinMaxDefects.data() + 4, globalMinMaxDefects.data() + 4, 1, MPI_DOUBLE, MPI_SUM,
-                       m_pcomm->comm() );
-    else
-        globalMinMaxDefects[4] = mismatch;
-
-    dMassDiff = localMinMaxDefects[4];
-    // massDefect.first = localMinMaxDefects[4];
-    massDefect.first = globalMinMaxDefects[4];
-#else
-
-    // massDefect.first = fabs( dMassDiff / ( dSourceMax - dSourceMin ) );
-    massDefect.first = dMassDiff;
-#endif
-
-    // Early exit if the values are monotone already.
-    // if( ( dTargetMax <= dSourceMax && dTargetMin <= dSourceMin ) || fabs( massDefect.first ) < 1e-16 )
-    if( fabs( massDefect.first ) > 1e-20 )
-    {
-        if( caasType == CAAS_GLOBAL )
-        {
-            for( size_t i = 0; i < nTargetCount; i++ )
-            {
-                dataLowerBound[i] = dSourceMin - dataOutDouble[i];
-                dataUpperBound[i] = dSourceMax - dataOutDouble[i];
-            }
-        }  // if( caasType == CAAS_GLOBAL )
-        else  // caasType == CAAS_LOCAL
-        {
-            // Compute the local min and max values of the target data
-            std::vector< double > vecLocalUpperBound( nTargetCount );
-            std::vector< double > vecLocalLowerBound( nTargetCount );
-            // Loop over the target faces and compute the min and max values
-            // of the source data linked to the target faces
-            for( size_t i = 0; i < nTargetCount; i++ )
-            {
-                assert( vecSourceOvTarget[i].size() );
-
-                double dMinI = 1E10;   // dataInDouble[vecSourceOvTarget[i][0]];
-                double dMaxI = -1E10;  // dataInDouble[vecSourceOvTarget[i][0]];
-
-                // Compute max over intersecting source faces
-                for( const auto& srcElem : vecSourceOvTarget[i] )
-                {
-                    dMinI = fmin( dMinI, dataInDouble[srcElem] );  // min over intersecting source faces
-                    dMaxI = fmax( dMaxI, dataInDouble[srcElem] );  // max over intersecting source faces
-                }
-
-                // Update the min and max values of the target data
-                vecLocalLowerBound[i] = dMinI;
-                vecLocalUpperBound[i] = dMaxI;
-            }
-
-            for( size_t i = 0; i < nTargetCount; i++ )
-            {
-                dataLowerBound[i] = vecLocalLowerBound[i] - dataOutDouble[i];
-                dataUpperBound[i] = vecLocalUpperBound[i] - dataOutDouble[i];
-            }
-        }  // caasType == CAAS_LOCAL
-
-        // Invoke CAAS or QLT application on the map
-        if( fabs( dMassDiff ) > 1e-20 )
-        {
-            if( caasType == CAAS_QLT )
-                dMassDiff = QLTLimiter( caasIteration, dataOutDouble, dataLowerBound, dataUpperBound, massVector );
-            else
-                CAASLimiter( dataOutDouble, dataLowerBound, dataUpperBound, dMassDiff );
-        }
-
-        // Announce output mass
-        double dMassDiffPost = 0.0;
-        for( size_t i = 0; i < m_meshOverlap->faces.size(); i++ )
-        {
-            const int ixS = m_meshOverlap->vecSourceFaceIx[i];
-            const int ixT = m_meshOverlap->vecTargetFaceIx[i];
-
-            if( ixT < 0 ) continue;  // skip ghost target faces
-
-            // Update the mass difference between source and target faces
-            // linked to the overlap mesh element
-            dMassDiffPost += ( dataInDouble[ixS] * m_dOverlapAreas[i] ) -  // source mass
-                             ( dataOutDouble[ixT] * m_dOverlapAreas[i] );  // target mass
-        }
-        // massDefect.second = fabs( dMassDiffPost / ( dSourceMax - dSourceMin ) );
-        massDefect.second = dMassDiffPost;
-    }
-
-    // Ideally should perform an AllReduce here to get the global mass difference across all processors
-    // But if we satisfy the constraint on every task, essentially, the global mass difference should be zero!
-    return massDefect;
-}
 
 ///////////////////////////////////////////////////////////////////////////////
 

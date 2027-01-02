@@ -14,7 +14,9 @@
 #endif
 
 #include "moab/Remapping/TempestRemapper.hpp"
+#include "moab/Remapping/ReproLimiter.hpp"
 #include <map>
+#include <memory>
 
 // Tempest includes
 #pragma GCC diagnostic push
@@ -35,7 +37,6 @@
 #include <Eigen/Sparse>
 #endif
 
-#include <unordered_set>
 
 #pragma GCC diagnostic pop
 
@@ -92,15 +93,40 @@ class TempestOnlineMap : public OfflineMap
         DiscretizationType_PCLOUD = 3
     };
 
-    // Type of limiter
+    /// Nonlinear limiter applied to a projected field. The number is the one that `mbtempest --limiter` and
+    /// the filter_type of iMOAB take. Keep the numbers as they are, because callers such as E3SM pass them.
+    /// Every limiter gives the same bits on any rank count and partition.
+    ///
+    /// The CAAS types clip and then share out the missing mass over all cells with room, near or far (but see
+    /// CAAS_LOCAL with two maps below). The other two keep the mass near the cell that was out of bounds. Bounds of a target cell with one map:
+    ///
+    ///   CAAS_GLOBAL  the smallest and largest source value of the whole field
+    ///   all others   those of the source cells it overlaps. For a map of order above 1 also those of the source
+    ///                cells around them, because such a map may rightly leave the range of the overlapped ones.
+    ///                This needs a ghost layer in the coverage mesh. Without it the limiter returns an error.
+    ///
+    /// With a low-order companion map (ApplyWeightsWithDualMap) every type has one pair of bounds per target
+    /// cell, from its row in the high-order map. This holds for CAAS_GLOBAL too, in spite of the name.
+    /// RULE: CAAS_GLOBAL with two maps replicates the nonlinear map of E3SM's MCT driver bit for bit, and must
+    /// not change. CAAS_LOCAL is not tied to the driver. With two maps it moves what it clips from a cell to the
+    /// target cells next to it first, and shares only the rest with all cells.
+    ///
+    /// Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
     enum CAASType
     {
-        CAAS_NONE           = 0,
-        CAAS_GLOBAL         = 1,
-        CAAS_LOCAL          = 2,
-        CAAS_LOCAL_ADJACENT = 3,
-        CAAS_QLT            = 4
+        CAAS_NONE      = 0,  ///< no limiter
+        CAAS_GLOBAL    = 1,  ///< CAAS, one pair of bounds for the whole field
+        CAAS_LOCAL     = 2,  ///< CAAS, bounds from the source cells near the target cell
+        QLT_TREE       = 3,  ///< quasi-local tree-based limiter (QLT) over the target cells
+        ROW_PROJECTION = 4   ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
     };
+
+    /// Turn a limiter number into its type. Any other number than those above is an error and
+    /// leaves \p type alone. The one lookup behind mbtempest and iMOAB.
+    static moab::ErrorCode GetLimiterType( int number, CAASType& type );
+
+    /// A few words that say what a limiter does, for messages and help texts.
+    static const char* GetLimiterDescription( CAASType type );
 
     ///	<summary>
     ///		Generate the offline map, given the source and target mesh and discretization details.
@@ -206,7 +232,11 @@ class TempestOnlineMap : public OfflineMap
     ///		Compute the remapping weights for a FV field defined on the source to a
     ///     FV field defined on the target mesh.
     ///	</summary>
-    void LinearRemapFVtoFV_Tempest_MOAB( int nOrder );
+    /// \param nOrder      order of the polynomial fit, 1 to 4
+    /// \param piecesOnly  leave the map alone and store the projection onto every overlap piece instead
+    ///                    (m_pieceFace, m_piecePtr, m_pieceCol, m_pieceVal). Summed over the pieces of a
+    ///                    target cell and divided by its area, these are the weights of the map.
+    void LinearRemapFVtoFV_Tempest_MOAB( int nOrder, bool piecesOnly = false );
 
     ///	<summary>
     ///		Bilinear FV->FV interpolation on the dual of the source mesh, computed from the
@@ -450,33 +480,6 @@ class TempestOnlineMap : public OfflineMap
                                           bool isTgtContinuous,
                                           DataArray3D< int >* tgtdataGLLNodes );
 
-    ///	<summary>
-    /// @brief ApplyBoundsLimiting - Apply bounds limiting to the data field
-    /// @param dataInDouble - input data field
-    /// @param dataOutDouble - output data field
-    /// @param caasType - type of limiter
-    /// @param caasIteration - iteration number of limiter
-    /// @return - pair of mass defect pre and post limiter application
-    ///	</summary>
-    std::pair< double, double > ApplyBoundsLimiting( std::vector< double >& dataInDouble,
-                                                     std::vector< double >& dataOutDouble,
-                                                     CAASType caasType = CAAS_GLOBAL,
-                                                     int caasIteration = 0,
-                                                     double mismatch   = 0.0 );
-
-    /// @brief
-    /// @param vecAdjFaces
-    /// @param nrings
-    /// @param entities
-    /// @param useMOABAdjacencies
-    /// @param trMesh
-    /// @return
-    void ComputeAdjacencyRelations( std::vector< std::unordered_set< int > >& vecAdjFaces,
-                                    int nrings,
-                                    Remapper::IntersectionContext ctx,
-                                    bool useMOABAdjacencies = true,
-                                    Mesh* trMesh            = nullptr );
-
 #ifdef MOAB_HAVE_EIGEN3
 
     typedef Eigen::Matrix< double, 1, Eigen::Dynamic > WeightDRowVector;
@@ -582,11 +585,17 @@ class TempestOnlineMap : public OfflineMap
     ///	<summary>
     ///		Apply the high-order weight matrix onto the source vector (tag), and then enforce
     ///     bounds computed from the stencil of a separate low-order weight map using the
-    ///     Clip-And-Assert-Sum (CAAS) algorithm. This implements the dual-map nonlinear
-    ///     remapping pattern used in E3SM coupling.
+    ///     Clip-And-Assured-Sum (CAAS) algorithm. This implements the dual-map nonlinear
+    ///     remapping pattern used in E3SM coupling. CAAS_GLOBAL has to give the bits of
+    ///     seq_nlmap_avNormArr in E3SM's driver-mct. limiter_remap_test checks that. It returns an error
+    ///     if a NaN or an infinity reaches the target. The tag then holds the plain projection.
     ///     \p loWeightMap provides the low-order (monotone) map whose per-row stencil defines
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.
+    ///     \p caasType: CAAS_GLOBAL is the filter above. CAAS_LOCAL takes the same bounds and mass, but hands
+    ///     what it clips to target cells that draw from the same source cells first (ReproLimiter::ApplyNearCaas).
+    ///     QLT_TREE puts the tree in its place. Both need one degree of freedom per target cell.
+    ///     ROW_PROJECTION does not apply to a pair of maps and is an error.
     ///	</summary>
     moab::ErrorCode ApplyWeightsWithDualMap( moab::Tag srcSolutionTag,
                                              moab::Tag tgtSolutionTag,
@@ -666,15 +675,43 @@ class TempestOnlineMap : public OfflineMap
 
     void setup_sizes_dimensions();
 
-    void CAASLimiter( std::vector< double >& dataCorrectedField,
-                      std::vector< double >& dataLowerBound,
-                      std::vector< double >& dataUpperBound,
-                      double& dMass );
-    double QLTLimiter( int caasIteration,
-                       std::vector< double >& dataCorrectedField,
-                       std::vector< double >& dataLowerBound,
-                       std::vector< double >& dataUpperBound,
-                       std::vector< double >& dMassDefect );
+    /**
+     * Limit a projected FV field with one of the ReproLimiter methods, on the overlap-based path.
+     * Collective. The limiter is set up on the first call and kept for later fields.
+     *
+     * Bounds of a target cell: see CAASType. Required mass: the source mass over the overlap, for every type.
+     *
+     * \param srcVals  source values in the order of the covering mesh
+     * \param tgtVals  projected values in the order of the target mesh, limited in place
+     * \param type     any type but CAAS_NONE
+     */
+    moab::ErrorCode ApplyReproLimiter( const std::vector< double >& srcVals,
+                                       std::vector< double >& tgtVals,
+                                       CAASType type );
+
+    /// True if the bounds of \p type include the source cells around the overlapped ones, for this map.
+    bool BoundsUseNeighbours( CAASType type ) const;
+
+    /// Return MB_NOT_IMPLEMENTED, with a message, if this map cannot be limited by \p type on the
+    /// overlap-based path. Same answer on every rank. Called before any field is changed.
+    moab::ErrorCode CheckReproLimiter( CAASType type, bool transpose ) const;
+
+    /// Forget the limiters and the per-piece projection. Called whenever this object gets a new map.
+    void ResetReproLimiters();
+
+    /**
+     * Create the limiter on first use and give it the owned target cells if \p type needs them. Collective.
+     * \param type     any type but CAAS_NONE. CAAS needs no cells.
+     * \param cells    target cells, any subset of them per rank, each on one rank only
+     * \param gids     their global ids, only read
+     * \param areas    their areas
+     * \param limiter  null before the first use
+     */
+    moab::ErrorCode SetupReproLimiter( CAASType type,
+                                       const std::vector< moab::EntityHandle >& cells,
+                                       const std::vector< int >& gids,
+                                       const std::vector< double >& areas,
+                                       std::shared_ptr< ReproLimiter >& limiter );
 
     ///	<summary>
     ///		Apply the weight matrix onto the source vector provided as input, and return the column
@@ -832,6 +869,29 @@ class TempestOnlineMap : public OfflineMap
     ///     with the local weight matrix, and MB_SUCCESS when there is genuinely nothing to do.
     /// </summary>
     moab::ErrorCode CheckEmptyApplyContext( size_t nCovSrcEnts, size_t nTgtEnts, const char* caller );
+
+    /// Print what a limiter did: in full for the first field of a map, and a warning, at most ten times,
+    /// when the bounds could not hold the mass. Collective if \p firstUse.
+    void ReportLimiter( const ReproLimiter& limiter, ReproLimiter::Report& report, CAASType type, bool firstUse );
+    int m_nLimiterWarnings = 0;  ///< warnings printed so far
+    /* Reproducible limiters, set up on first use. The overlap path and the dual-map path take
+     * their cell areas from different places, so each has its own. */
+    std::shared_ptr< ReproLimiter > m_overlapLimiter, m_dualMapLimiter;
+    /// Number of the weights in this map, new for every map and after every change of its weights. Unlike an
+    /// address it is never used twice, so all ranks agree on whether two maps are the same.
+    unsigned long m_weightsNumber = NextWeightsNumber();
+    static unsigned long NextWeightsNumber();
+    /// Number of the low-order map that the neighbours in m_dualMapLimiter come from.
+    unsigned long m_neighbourMap = 0;
+    /// Overlap path: area of each target cell that the source mesh covers. Its whole area if that is all of it.
+    std::vector< double > m_limitedArea;
+    /// Order of the FV-FV kernel that built this map online, 0 for any other map.
+    int m_fvKernelOrder = 0;
+    /// Projection onto overlap pieces, filled on the first use of ROW_PROJECTION. Compressed rows:
+    /// piece i is overlap face m_pieceFace[i] and holds the mass sum of m_pieceVal[k] * source[m_pieceCol[k]]
+    /// for k from m_piecePtr[i] to m_piecePtr[i + 1] - 1. Ghost pieces are left out.
+    std::vector< int > m_pieceFace, m_piecePtr, m_pieceCol;
+    std::vector< double > m_pieceVal;
 
     /// Limits the empty-partition notice to one line per rank per map instance.
     bool m_warnedEmptyApply = false;

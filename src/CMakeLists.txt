@@ -276,6 +276,10 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/LinearRemapDualMesh.cpp
                         Remapping/TempestOnlineMapIO.cpp
                         Remapping/IntegerReprosum.cpp
+                        Remapping/ReproLimiter.cpp
+                        Remapping/ReproLimiterTree.cpp
+                        Remapping/ReproLimiterNear.cpp
+                        Remapping/ReproLimiterRows.cpp
                         Remapping/SharedDofDirectory.cpp
                         Remapping/GllRowAssembler.cpp
                         Remapping/GllTargetAssembly.cpp
@@ -286,6 +290,7 @@ if (MOAB_HAVE_TEMPESTREMAP)
         moab/Remapping/TempestRemapper.hpp
         moab/Remapping/TempestOnlineMap.hpp
         moab/Remapping/IntegerReprosum.hpp
+        moab/Remapping/ReproLimiter.hpp
         moab/Remapping/SharedDofDirectory.hpp
         moab/Remapping/GllRowAssembler.hpp )
 

@@ -98,6 +98,28 @@ if(MOAB_HAVE_TEMPESTREMAP)
     add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
   endforeach()
 
+  # Limiters whose bits do not depend on the partition (ReproLimiter, mbtempest --limiter 1 to 4).
+  # repro_limiter_test: the class alone on synthetic data. limiter_remap_test: whole remaps on
+  # spherical meshes built in memory, with bounds, mass, accuracy and locality checked against the
+  # known behaviour of each method. Both compare every partition with the one-rank result bit for bit,
+  # so they run at several rank counts. A serial build runs the other checks.
+  foreach( base repro_limiter_test limiter_remap_test )
+    add_executable( ${base} parallel/${base}.cpp )
+    set_target_properties( ${base} PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( ${base} MOAB ${TEMPESTREMAP_LIBRARIES} )
+    if(MOAB_HAVE_MPI)
+      foreach( np 1 2 4 5 )
+        add_test( NAME ${base}_np${np}
+                  COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                          ${EXECUTABLE_OUTPUT_PATH}/${base} ${MPIEXEC_POSTFLAGS} )
+        set_tests_properties( ${base}_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 300 )
+      endforeach()
+    else()
+      add_test( ${base} ${EXECUTABLE_OUTPUT_PATH}/${base} )
+      set_tests_properties( ${base} PROPERTIES TIMEOUT 300 )
+    endif()
+  endforeach()
+
 endif()
 
 if(ENABLE_PYMOAB)

@@ -91,6 +91,12 @@ if HAVE_TEMPESTREMAP
   HDF5_TESTS += mesh_boundary_test
   mesh_boundary_test_SOURCES = mesh_boundary_test.cpp
   mesh_boundary_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += repro_limiter_test
+  repro_limiter_test_SOURCES = repro_limiter_test.cpp
+  repro_limiter_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
+  HDF5_TESTS += limiter_remap_test
+  limiter_remap_test_SOURCES = limiter_remap_test.cpp
+  limiter_remap_test_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS)
 if HAVE_NETCDF
   HDF5_TESTS += test_mapweights_bcast
   test_mapweights_bcast_LDADD = $(LDADD) $(TEMPESTREMAP_LIBS) $(FCLIBS)
@@ -263,7 +269,7 @@ par_intx_sph_LDADD = $(LDADD)
 # Other files to clean up (e.g. output from tests)
 MOSTLYCLEANFILES = *.h5m *.nc *.vtk *.txt
 
-EXTRA_DIST = imoab_coupler_utils.hpp imoab_dualmap_caas_bfb.sh \
+EXTRA_DIST = imoab_coupler_utils.hpp limiter_remap_utils.hpp limiter_remap_case.hpp imoab_dualmap_caas_bfb.sh \
              regression/imoab_test_runner.sh \
              regression/lib_common.sh \
              regression/lib_bfb_harness.sh \

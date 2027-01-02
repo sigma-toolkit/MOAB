@@ -139,8 +139,8 @@ class ToolContext
 
     // Remapping options
     GenerateOfflineMapAlgorithmOptions mapOptions;  ///< Configuration for offline map generation
-    moab::TempestOnlineMap::CAASType cassType{
-        moab::TempestOnlineMap::CAAS_NONE };  ///< Conservative and accurate advection scheme type
+    moab::TempestOnlineMap::CAASType limiterType{
+        moab::TempestOnlineMap::CAAS_NONE };  ///< Nonlinear limiter of the --verify field
     int ensureMonotonicity{ 0 };              ///< Monotonicity enforcement level (0=none, 1=basic, 2=full, 3=strict)
     bool rrmGrids{ false };                   ///< Flag to use RRM (Regional Refinement Meshes)
     bool kdtreeSearch{ true };                ///< Enable KD-tree for spatial searches
@@ -277,7 +277,7 @@ class ToolContext
         std::string expectedFVMethod   = "none";
         std::string expectedDofTagName = "GLOBAL_ID";
         int expectedOrder              = 1;
-        int useCAAS                    = 0;
+        int limiterNumber              = 0;
         int nlayer_input               = -1;  // -1 means not set by user
         bool version_info              = false;
 
@@ -412,9 +412,9 @@ class ToolContext
 
         opts.addOpt< int >(
             "limiter",
-            "With --verify, apply a CAAS nonlinear filter to the projected field: 0 = none (default), "
-            "1 = global, 2 = local, 3 = local with adjacent cells, 4 = QLT",
-            &useCAAS );
+            "With --verify, apply a nonlinear limiter to the projected field: 0 = none (default), "
+            "1 = CAAS global, 2 = CAAS local, 3 = tree QLT, 4 = row projection",
+            &limiterNumber );
 
         opts.addOpt< std::string >( "baseline", "With --verify on one rank: write the projected field to this file",
                                     &baselineFile );
@@ -489,25 +489,8 @@ class ToolContext
                 break;
         }
 
-        // Process CAAS type
-        switch( useCAAS )
-        {
-            case 1:
-                this->cassType = moab::TempestOnlineMap::CAAS_GLOBAL;
-                break;
-            case 2:
-                this->cassType = moab::TempestOnlineMap::CAAS_LOCAL;
-                break;
-            case 3:
-                this->cassType = moab::TempestOnlineMap::CAAS_LOCAL_ADJACENT;
-                break;
-            case 4:
-                this->cassType = moab::TempestOnlineMap::CAAS_QLT;
-                break;
-            default:
-                this->cassType = moab::TempestOnlineMap::CAAS_NONE;
-                break;
-        }
+        // Process the limiter: the same numbers as the filter type of iMOAB
+        if( moab::MB_SUCCESS != moab::TempestOnlineMap::GetLimiterType( limiterNumber, this->limiterType ) ) exit( 1 );
 
         // Process input files if provided
         if( !expectedFName.empty() )
@@ -681,12 +664,14 @@ class ToolContext
                   << "                           1 = Monotone\n"
                   << "                           2 = mono2 (spectral element source or target only)\n"
                   << "                           3 = mono3 (spectral element source or target only)\n\n"
-                  << "  --limiter N           Nonlinear limiting of the --verify field (default: 0):\n"
-                  << "                           0 = No limiting\n"
-                  << "                           1 = Global CAAS limiting\n"
-                  << "                           2 = Local CAAS limiting\n"
-                  << "                           3 = Local CAAS limiting with adjacent cells\n"
-                  << "                           4 = Quasi-Local Tree-based (QLT) limiting\n\n"
+                  << "  --limiter N           Nonlinear limiting of the --verify field (default: 0):\n";
+        for( int number = moab::TempestOnlineMap::CAAS_NONE; number <= moab::TempestOnlineMap::ROW_PROJECTION;
+             ++number )
+            std::cout << "                           " << number << " = "
+                      << moab::TempestOnlineMap::GetLimiterDescription(
+                             static_cast< moab::TempestOnlineMap::CAASType >( number ) )
+                      << "\n";
+        std::cout << "\n"
                   << "Intersection Options:\n"
                   << "  --area_method NAME    Spherical area formula (default: vos):\n"
                   << "                           vos = Van Oosterom-Strackee, lhuiller, girard,\n"
@@ -1871,7 +1856,7 @@ int main( int argc, char* argv[] )
 
                 runCtx->timer_push( "compute solution projection on target grid" );
                 MB_CHK_SET_ERR( weightMap->ApplyWeights( srcAnalyticalFunction, tgtProjectedFunction, false,
-                                                         runCtx->cassType ),
+                                                         runCtx->limiterType ),
                                 "Failed to apply weights" );
                 runCtx->timer_pop();
 

@@ -1606,6 +1606,9 @@ moab::ErrorCode moab::TempestOnlineMap::ReadParallelMap( const char* strSource,
 #error "Cannot enable SCRIP reading without NetCDF or PNetCDF interfaces"
 #endif
 
+    // limiters set up for a map this object held before do not fit the one being read
+    this->ResetReproLimiters();
+
     const bool readAreaA = ( 1 == arearead || 3 == arearead );
     const bool readAreaB = ( 2 == arearead || 3 == arearead );
     int nS = 0;

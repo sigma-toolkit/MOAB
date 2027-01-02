@@ -1373,7 +1373,15 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  *
  * \param[in] pid_intersection (iMOAB_AppID)                The unique pointer to the intersection application ID.
  * \param[in] filter_type (int)                             Value specifying whether to use a nonlinear filter for property preservation.
- *                                                          default (none) = 0, global = 1, local = 2, patch = 3
+ *                                                          The numbers are those of TempestOnlineMap::CAASType and mbtempest --limiter.
+ *                                                          None = 0 (default), CAAS with global bounds = 1, CAAS with local bounds = 2,
+ *                                                          tree-based (QLT) = 3, row projection = 4 (maps computed online only).
+ *                                                          Every one gives the same bits on any rank count.
+ *                                                          On one map of order above 1, types 2 to 4 need a ghost layer, see iMOAB_SetMapGhostLayers.
+ *                                                          With a low-order map, 1 replicates E3SM's MCT driver bit for bit and returns an error if the source has a NaN.
+ *                                                          There 2 moves mass between neighbouring target cells first, without that promise, and 4 is an error.
+ *                                                          Any other number is an error and leaves the target field alone.
+ *                                                          See tools/docs/remap_limiters.md. Mask fill values such as 1e30 first.
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,
  *                                                          values could be identifiers such as "scalar", "flux" or "custom".
  * \param[in] source_solution_tag_name   (iMOAB_String)     list of tag names corresponding to participating degrees-of-freedom for the source discretization;
@@ -1384,7 +1392,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
 */
 ErrCode iMOAB_ApplyScalarProjectionWeights(
     iMOAB_AppID pid_intersection,
-    int* filter_type, /*  CAAS_NONE = 0, CAAS_GLOBAL = 1, CAAS_LOCAL = 2, CAAS_LOCAL_ADJACENT = 3 */
+    int* filter_type, /* CAAS_NONE = 0, CAAS_GLOBAL = 1, CAAS_LOCAL = 2, QLT_TREE = 3, ROW_PROJECTION = 4 */
     const iMOAB_String solution_weights_identifier, /* "scalar", "flux", "custom" */
     const iMOAB_String source_solution_tag_name,
     const iMOAB_String target_solution_tag_name );

@@ -28,11 +28,12 @@
 
 #include "moab/Remapping/TempestOnlineMap.hpp"
 #include "moab/Remapping/IntegerReprosum.hpp"
+#include "moab/Remapping/ReproLimiter.hpp"
 #include "moab/IntxMesh/IntxUtils.hpp"
 #include "DebugOutput.hpp"
 #include "moab/TupleList.hpp"
-#include "moab/MeshTopoUtil.hpp"
 
+#include <array>
 #include <fstream>
 #include <iostream>
 #include <cmath>
@@ -1271,6 +1272,8 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             // indexing and only replaces areas it can justify.
         }
 
+        this->ResetReproLimiters();
+
         // Finite volume input / Finite volume output
         if( ( eInputType == DiscretizationType_FV ) && ( eOutputType == DiscretizationType_FV ) )
         {
@@ -1401,6 +1404,7 @@ moab::ErrorCode moab::TempestOnlineMap::GenerateRemappingWeights( std::string st
             else
             {
                 if( is_root ) dbgprint.printf( 0, "Calculating conservative FV-FV map\n" );
+                m_fvKernelOrder = ( mapOptions.fMonotone ? 1 : mapOptions.nPin );
                 if( m_meshInputCov->faces.size() )
                 {
 #ifdef USE_NATIVE_TEMPESTREMAP_ROUTINES
@@ -2285,57 +2289,6 @@ int moab::TempestOnlineMap::IsMonotone( double dTolerance )
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void moab::TempestOnlineMap::ComputeAdjacencyRelations( std::vector< std::unordered_set< int > >& vecAdjFaces,
-                                                        int nrings,
-                                                        Remapper::IntersectionContext ctx,
-                                                        bool useMOABAdjacencies,
-                                                        Mesh* trMesh )
-{
-    assert( nrings > 0 );
-    assert( useMOABAdjacencies || trMesh != nullptr );
-
-    // Face indices are TempestRemap face indices (GLOBAL_ID order), so entities are addressed
-    // through the ordered handle list of the context rather than the MOAB range.
-    const std::vector< EntityHandle >& entities = m_remapper->GetMeshEntitiesOrdered( ctx );
-    const size_t nrows = vecAdjFaces.size();
-    moab::MeshTopoUtil mtu( m_interface );
-    for( size_t index = 0; index < nrows; index++ )
-    {
-        vecAdjFaces[index].insert( index );  // add self target face first
-        {
-            // Compute the adjacent faces to the target face
-            if( useMOABAdjacencies )
-            {
-                moab::Range ents;
-                // ents.insert( entities.index( entities[index] ) );
-                ents.insert( entities[index] );
-                moab::Range adjEnts;
-                moab::ErrorCode rval = mtu.get_bridge_adjacencies( ents, 0, 2, adjEnts, nrings );MB_CHK_SET_ERR_CONT( rval, "Failed to get adjacent faces" );
-                for( moab::Range::iterator it = adjEnts.begin(); it != adjEnts.end(); ++it )
-                {
-                    // int adjIndex = m_interface->id_from_handle(*it)-1;
-                    int adjIndex = m_remapper->GetMeshEntityIndex( ctx, *it );
-                    if( adjIndex >= 0 ) vecAdjFaces[index].insert( adjIndex );
-                }
-            }
-            else
-            {
-                ///  Vector storing adjacent Faces.
-                typedef std::pair< int, int > FaceDistancePair;
-                typedef std::vector< FaceDistancePair > AdjacentFaceVector;
-                AdjacentFaceVector adjFaces;
-                Face& face = trMesh->faces[index];
-                GetAdjacentFaceVectorByEdge( *trMesh, index, nrings * face.edges.size(), adjFaces );
-
-                // Add the adjacent faces to the target face list
-                for( auto adjFace : adjFaces )
-                    if( adjFace.first >= 0 )
-                        vecAdjFaces[index].insert( adjFace.first );  // map target face to source face
-            }
-        }
-    }
-}
-
 // A rank can reach an apply with nothing in a context, and the two cases mean very different
 // things.
 //
@@ -2398,6 +2351,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
                                                       CAASType caasType,
                                                       double default_projection )
 {
+    // refuse what a limiter cannot do before any field is touched
+    if( caasType != CAAS_NONE ) MB_CHK_ERR( this->CheckReproLimiter( caasType, transpose ) );
+
     std::vector< double > solSTagVals;
     std::vector< double > solTTagVals;
 
@@ -2469,42 +2425,298 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
 
     if( caasType != CAAS_NONE )
     {
-        std::string tgtSolutionTagName;
-        MB_CHK_SET_ERR( m_interface->tag_get_name( tgtSolutionTag, tgtSolutionTagName ), "Getting tag name failed" );
-
-        // Perform CAAS iterations iteratively until convergence
-        constexpr int nmax_caas_iterations = 10;
-        double mismatch                    = 1.0;
-        int caasIteration                  = 0;
-        double initialMismatch             = 0.0;
-        while( ( fabs( mismatch / initialMismatch ) > 1e-15 && fabs( mismatch ) > 1e-15 ) &&
-               caasIteration++ < nmax_caas_iterations )  // iterate until convergence or a maximum of 5 iterations
-        {
-            double dMassDiffPostGlobal;
-            std::pair< double, double > mDefect =
-                this->ApplyBoundsLimiting( solSTagVals, solTTagVals, caasType, caasIteration, mismatch );
-#ifdef MOAB_HAVE_MPI
-            double dMassDiffPost = mDefect.second;
-            MPI_Allreduce( &dMassDiffPost, &dMassDiffPostGlobal, 1, MPI_DOUBLE, MPI_SUM, m_pcomm->comm() );
-#else
-            dMassDiffPostGlobal = mDefect.second;
-#endif
-            if( caasIteration == 1 ) initialMismatch = mDefect.first;
-            if( m_remapper->verbose && is_root )
-            {
-                printf( "Field {%s} -> CAAS iteration: %d, mass defect: %3.4e, post-CAAS: %3.4e\n",
-                        tgtSolutionTagName.c_str(), caasIteration, mDefect.first, dMassDiffPostGlobal );
-            }
-            mismatch = dMassDiffPostGlobal;
-
-            // The tag data is np*np*n_el_dest
-            if( tents.size() )
-                MB_CHK_SET_ERR(
-                    m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
-                    "Setting local tag data failed" );
-        }
+        MB_CHK_SET_ERR( this->ApplyReproLimiter( solSTagVals, solTTagVals, caasType ), "Limiting the projection failed" );
+        if( tents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                            "Setting target tag data failed" );
     }
 
+    return moab::MB_SUCCESS;
+}
+
+const char* moab::TempestOnlineMap::GetLimiterDescription( CAASType type )
+{
+    switch( type )
+    {
+        case CAAS_NONE:
+            return "no limiter";
+        case CAAS_GLOBAL:
+            return "CAAS, global bounds";
+        case CAAS_LOCAL:
+            return "CAAS, local bounds";
+        case QLT_TREE:
+            return "quasi-local tree-based limiter (QLT)";
+        case ROW_PROJECTION:
+            return "row projection, mass moves inside one source cell only";
+    }
+    return "unknown limiter";
+}
+
+moab::ErrorCode moab::TempestOnlineMap::GetLimiterType( int number, CAASType& type )
+{
+    if( number < CAAS_NONE || number > ROW_PROJECTION )
+        MB_SET_ERR( MB_UNSUPPORTED_OPERATION, "unknown limiter " << number << ": expected a number from "
+                                                                 << (int)CAAS_NONE << " (none) to "
+                                                                 << (int)ROW_PROJECTION );
+    type = static_cast< CAASType >( number );
+    return moab::MB_SUCCESS;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Limiters whose bits do not depend on the partition. The methods live in ReproLimiter; the functions
+// below hand them the cells, bounds and masses of this map. tools/docs/remap_limiters.md is the guide.
+// ------------------------------------------------------------------------------------------------
+
+unsigned long moab::TempestOnlineMap::NextWeightsNumber()
+{
+    static unsigned long last = 0;
+    return ++last;
+}
+
+void moab::TempestOnlineMap::ResetReproLimiters()
+{
+    m_weightsNumber = NextWeightsNumber();
+    m_fvKernelOrder = 0;
+    m_pieceFace.clear();
+    m_piecePtr.clear();
+    m_pieceCol.clear();
+    m_pieceVal.clear();
+    m_overlapLimiter.reset();
+    m_dualMapLimiter.reset();
+}
+
+bool moab::TempestOnlineMap::BoundsUseNeighbours( CAASType type ) const
+{
+    return type != CAAS_NONE && type != CAAS_GLOBAL && m_input_order > 1;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::CheckReproLimiter( CAASType type, bool transpose ) const
+{
+    if( transpose ) MB_SET_ERR( MB_NOT_IMPLEMENTED, "limiters apply to the forward projection only" );
+    if( m_eInputType != DiscretizationType_FV || m_eOutputType != DiscretizationType_FV || m_meshOverlap == nullptr ||
+        m_remapper->point_cloud_source || m_remapper->point_cloud_target )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, "this limiter needs an FV to FV map and its overlap mesh" );
+    if( type == ROW_PROJECTION && m_fvKernelOrder < 1 )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED,
+                    "the row limiter needs the projection onto each overlap piece, which only maps built online by "
+                    "the conservative FV-FV kernel have; use the tree or CAAS limiter with a pair of maps read from files" );
+    if( BoundsUseNeighbours( type ) && !m_remapper->CoverageHasNeighbours() )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED,
+                    "the bounds of this limiter include the source cells around the overlapped ones, so the coverage "
+                    "mesh needs at least one layer of ghost cells. Without it the result would depend on the "
+                    "partition" );
+    if( !m_overlapLimiter )
+    {
+        // A map read from a file has an overlap mesh without cells, so there is nothing to take bounds from.
+        // A single rank may have none at any time.
+        int cells = m_meshOverlap->faces.empty() ? 0 : 1;
+#ifdef MOAB_HAVE_MPI
+        MPI_Allreduce( MPI_IN_PLACE, &cells, 1, MPI_INT, MPI_MAX, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#endif
+        if( !cells )
+            MB_SET_ERR( MB_NOT_IMPLEMENTED,
+                        "the overlap mesh is empty, as for a map read from a file. Limiting one map needs it. Give a "
+                        "low-order companion map as well, which takes its place" );
+    }
+    return moab::MB_SUCCESS;
+}
+
+moab::ErrorCode moab::TempestOnlineMap::SetupReproLimiter( CAASType type,
+                                                           const std::vector< moab::EntityHandle >& cells,
+                                                           const std::vector< int >& gids,
+                                                           const std::vector< double >& areas,
+                                                           std::shared_ptr< ReproLimiter >& limiter )
+{
+#ifdef MOAB_HAVE_MPI
+    if( !limiter ) limiter = std::make_shared< ReproLimiter >( m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#else
+    if( !limiter ) limiter = std::make_shared< ReproLimiter >();
+#endif
+    if( type == CAAS_GLOBAL || type == CAAS_LOCAL || limiter->HasCells() ) return moab::MB_SUCCESS;
+
+    // A point that locates each cell, free of the order and padding of its vertex list: the sum of its
+    // distinct vertices, added in sorted order.
+    std::vector< double > xyz( 3 * cells.size(), 0.0 );
+    std::vector< std::array< double, 3 > > pts;
+    for( size_t i = 0; i < cells.size(); ++i )
+    {
+        const moab::EntityHandle* conn = &cells[i];
+        int nconn                      = 1;
+        if( m_interface->type_from_handle( cells[i] ) != moab::MBVERTEX )
+            MB_CHK_SET_ERR( m_interface->get_connectivity( cells[i], conn, nconn ), "Failed to get cell connectivity" );
+        pts.resize( nconn );
+        MB_CHK_SET_ERR( m_interface->get_coords( conn, nconn, pts[0].data() ), "Failed to get cell coordinates" );
+        std::sort( pts.begin(), pts.end() );
+        pts.erase( std::unique( pts.begin(), pts.end() ), pts.end() );
+        for( const auto& p : pts )
+            for( int d = 0; d < 3; ++d )
+                xyz[3 * i + d] += p[d];
+    }
+    return limiter->SetupCells( gids, xyz, areas );
+}
+
+void moab::TempestOnlineMap::ReportLimiter( const ReproLimiter& limiter, ReproLimiter::Report& report, CAASType type,
+                                            bool firstUse )
+{
+    // Full report, which takes two collectives, on the first field only.
+    const double shortfall = report.massShortfall;
+    const bool holdsMass   = report.holdsMass;
+    if( firstUse && m_remapper->verbose )
+    {
+        limiter.GlobalizeReport( report );
+        if( is_root && type == ROW_PROJECTION )  // mass is kept source cell by source cell, there is no global total
+            printf( "Limiter %d (%s): passes %d, cells skipped (not finite) %lld, messages %lld, bytes %lld, "
+                    "reductions %d\n",
+                    (int)type, GetLimiterDescription( type ), report.passes, report.skipped, report.messages,
+                    report.bytes, report.reductions );
+        else if( is_root )
+            printf( "Limiter %d (%s): mass before %.15e, required %.15e, not held by the bounds %.3e, cells skipped "
+                    "(not finite) %lld, messages %lld, bytes %lld, reductions %d\n",
+                    (int)type, GetLimiterDescription( type ), report.massBefore, report.massTarget,
+                    report.massShortfall, report.skipped, report.messages, report.bytes, report.reductions );
+    }
+    // Infeasible bounds are never silent, but do not flood the log of a long run either.
+    if( holdsMass && shortfall != 0.0 && m_nLimiterWarnings < 10 )
+    {
+        ++m_nLimiterWarnings;
+        fprintf( stderr,
+                 "WARNING: limiter %d: the bounds cannot hold the required mass %.15e, off by %.6e. Mass is kept and "
+                 "the bounds are exceeded.%s\n",
+                 (int)type, report.massTarget, shortfall,
+                 m_nLimiterWarnings == 10 ? " Further warnings for this map are suppressed." : "" );
+    }
+}
+
+moab::ErrorCode moab::TempestOnlineMap::ApplyReproLimiter( const std::vector< double >& srcVals,
+                                                           std::vector< double >& tgtVals,
+                                                           CAASType type )
+{
+    const std::vector< moab::EntityHandle >& cells = m_remapper->GetMeshEntitiesOrdered( moab::Remapper::TargetMesh );
+    const size_t nTgt = tgtVals.size(), nSrc = srcVals.size(), nOv = m_meshOverlap->faces.size();
+    const bool firstUse = !m_overlapLimiter;
+    if( firstUse )
+    {
+        // A cell that the source mesh covers in part holds its mass on that part only, and its projected value
+        // is the mean over the whole cell. Limit the mean over the covered part, or the bounds would not fit.
+        std::vector< double > covered( nTgt, 0.0 );
+        for( size_t i = 0; i < nOv; ++i )
+            if( m_meshOverlap->vecTargetFaceIx[i] >= 0 )
+                covered[m_meshOverlap->vecTargetFaceIx[i]] += m_meshOverlap->vecFaceArea[i];
+        m_limitedArea.resize( nTgt );
+        for( size_t i = 0; i < nTgt; ++i )
+        {
+            const double whole = m_meshOutput->vecFaceArea[i];
+            const bool partial = covered[i] > 0.0 && covered[i] < ( 1.0 - 1e-10 ) * whole;
+            m_limitedArea[i]   = partial ? covered[i] : whole;
+        }
+    }
+    std::vector< int > gids( nTgt );
+    if( nTgt )
+        MB_CHK_SET_ERR( m_interface->tag_get_data( m_interface->globalId_tag(), cells.data(), nTgt, gids.data() ),
+                        "Failed to get target ids" );
+    MB_CHK_ERR( this->SetupReproLimiter( type, cells, gids, m_limitedArea, m_overlapLimiter ) );
+
+    // Bounds of a target cell: the source cells it overlaps and, if BoundsUseNeighbours(), the cells sharing
+    // a vertex with those. CheckReproLimiter() made sure that the coverage holds them. CAAS_GLOBAL replaces
+    // them below by the extremes of all source cells.
+    const bool ring = BoundsUseNeighbours( type );
+    if( ring && nSrc && m_meshInputCov->revnodearray.size() == 0 ) m_meshInputCov->ConstructReverseNodeArray();
+    std::vector< double > lo( nTgt, std::numeric_limits< double >::max() ), hi( nTgt, -std::numeric_limits< double >::max() );
+    std::vector< double > slo( nSrc ), shi( nSrc ), ref( nTgt, 0.0 );
+    std::vector< char > have( nSrc, 0 );
+    for( size_t i = 0; i < nOv; ++i )
+    {
+        const int s = m_meshOverlap->vecSourceFaceIx[i], t = m_meshOverlap->vecTargetFaceIx[i];
+        if( t < 0 ) continue;  // ghost piece, limited by the owner of its target cell
+        if( !have[s] )
+        {
+            have[s] = 1;
+            slo[s] = shi[s] = srcVals[s];
+            if( ring )
+                for( const Edge& e : m_meshInputCov->faces[s].edges )
+                    for( int k : m_meshInputCov->revnodearray[e[0]] )
+                    {
+                        // written so that a NaN neighbour gives NaN bounds, whatever the visiting order
+                        slo[s] = ( srcVals[k] >= slo[s] ) ? slo[s] : ( std::isnan( slo[s] ) ? slo[s] : srcVals[k] );
+                        shi[s] = ( srcVals[k] <= shi[s] ) ? shi[s] : ( std::isnan( shi[s] ) ? shi[s] : srcVals[k] );
+                    }
+        }
+        lo[t] = ( slo[s] >= lo[t] ) ? lo[t] : ( std::isnan( lo[t] ) ? lo[t] : slo[s] );
+        hi[t] = ( shi[s] <= hi[t] ) ? hi[t] : ( std::isnan( hi[t] ) ? hi[t] : shi[s] );
+        ref[t] += srcVals[s] * m_meshOverlap->vecFaceArea[i];
+    }
+    if( type == CAAS_GLOBAL )
+    {
+        // Values that are not finite are left out, or one NaN would switch the limiter off everywhere.
+        double ext[2] = { std::numeric_limits< double >::max(), std::numeric_limits< double >::max() };
+        for( size_t s = 0; s < nSrc; ++s )
+            if( have[s] && std::isfinite( srcVals[s] ) )
+            {
+                ext[0] = std::min( ext[0], srcVals[s] );
+                ext[1] = std::min( ext[1], -srcVals[s] );
+            }
+#ifdef MOAB_HAVE_MPI
+        MPI_Allreduce( MPI_IN_PLACE, ext, 2, MPI_DOUBLE, MPI_MIN, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#endif
+        for( size_t i = 0; i < nTgt; ++i )
+            if( lo[i] <= hi[i] )
+            {
+                lo[i] = ext[0];
+                hi[i] = -ext[1];
+            }
+    }
+    std::vector< double > y( nTgt );
+    for( size_t i = 0; i < nTgt; ++i )
+    {
+        const double whole = m_meshOutput->vecFaceArea[i];
+        y[i]               = m_limitedArea[i] == whole ? tgtVals[i] : tgtVals[i] * ( whole / m_limitedArea[i] );
+        if( lo[i] > hi[i] ) lo[i] = hi[i] = y[i];  // covered by nothing: leave it
+        // 0.0 and -0.0 compare equal, so which one an extreme keeps depends on the order of the cells
+        lo[i] += 0.0;
+        hi[i] += 0.0;
+    }
+
+    const std::vector< double > before( y );
+    ReproLimiter::Report report;
+    if( type == QLT_TREE )
+        MB_CHK_ERR( m_overlapLimiter->ApplyTree( lo, hi, ref, y, &report ) );
+    else if( type != ROW_PROJECTION )
+        MB_CHK_ERR( m_overlapLimiter->ApplyCaas( m_limitedArea, lo, hi, ref, y, &report ) );
+    else
+    {
+        if( !m_overlapLimiter->HasRows() )
+        {
+            // run the kernel once more, this time keeping its result per piece
+            m_piecePtr.assign( 1, 0 );
+            if( m_meshInputCov->faces.size() ) this->LinearRemapFVtoFV_Tempest_MOAB( m_fvKernelOrder, true );
+            std::vector< int > covGid( nSrc ), cell( m_pieceFace.size() ), src( m_pieceFace.size() );
+            std::vector< double > area( m_pieceFace.size() );
+            if( nSrc )
+                MB_CHK_SET_ERR( m_interface->tag_get_data(
+                                    m_interface->globalId_tag(),
+                                    m_remapper->GetMeshEntitiesOrdered( moab::Remapper::CoveringMesh ).data(), nSrc,
+                                    covGid.data() ),
+                                "Failed to get source ids" );
+            for( size_t i = 0; i < m_pieceFace.size(); ++i )
+            {
+                cell[i] = m_meshOverlap->vecTargetFaceIx[m_pieceFace[i]];
+                src[i]  = covGid[m_meshOverlap->vecSourceFaceIx[m_pieceFace[i]]];
+                area[i] = m_meshOverlap->vecFaceArea[m_pieceFace[i]];
+            }
+            MB_CHK_ERR( m_overlapLimiter->SetupRows( cell, src, area ) );
+        }
+        std::vector< double > mass( m_pieceFace.size(), 0.0 );
+        for( size_t i = 0; i < mass.size(); ++i )
+            for( int k = m_piecePtr[i]; k < m_piecePtr[i + 1]; ++k )
+                mass[i] += m_pieceVal[k] * srcVals[m_pieceCol[k]];
+        MB_CHK_ERR( m_overlapLimiter->ApplyRows( lo, hi, mass, y, &report ) );
+    }
+    for( size_t i = 0; i < nTgt; ++i )
+    {
+        const double whole = m_meshOutput->vecFaceArea[i];
+        if( y[i] != before[i] ) tgtVals[i] = m_limitedArea[i] == whole ? y[i] : y[i] * ( m_limitedArea[i] / whole );
+    }
+    this->ReportLimiter( *m_overlapLimiter, report, type, firstUse );
     return moab::MB_SUCCESS;
 }
 
@@ -2513,6 +2725,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                                                                   TempestOnlineMap* loWeightMap,
                                                                   CAASType caasType )
 {
+    if( caasType == ROW_PROJECTION )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, "the row limiter needs overlap pieces and does not apply to a pair of maps" );
+
     // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
     std::vector< double > solSTagVals, solTTagVals;
     std::vector< moab::EntityHandle > sents, tents;
@@ -2672,6 +2887,16 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     //   above. The dual-map machinery only runs when the caller explicitly
     //   activates it with a non-null low-order map and a non-CAAS_NONE
     //   filter type.
+
+    // WHICH TYPE REPLICATES MCT
+    //   RULE: CAAS_GLOBAL gives the bits of seq_nlmap_avNormArr for a conservative map, in every case. Do not
+    //   change what it does here. limiter_remap_test holds it to a transcription of the Fortran.
+    //   The other types are not tied to the driver. Where `mct` is tested below they scale the bounds of a
+    //   map without norm8wt and take tiny weights and fractions for zero. After Step 4 they leave for
+    //   ReproLimiter, and Steps 5 to 9 are for CAAS_GLOBAL alone.
+    //   The name is that of the one-map type. Here too the bounds are one pair per target cell, as in the
+    //   driver. Global are the mass fix and the last clip.
+    const bool mct = ( caasType == CAAS_GLOBAL );
 
     const size_t nTargetDofs = solTTagVals.size();
     const size_t nSourceDofs = solSTagVals.size();
@@ -2837,12 +3062,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // maps routinely emit explicit zeros. MCT's
             // sMat_avMult_and_calc_bounds explicitly does
             //     if (wgt == 0) cycle
-            // before extending bounds (seq_nlmap_mod.F90:855). We can't use
-            // an exact-zero compare here (FP-fragile), but 1e-50 is below
+            // before extending bounds (seq_nlmap_mod.F90:855), and so does
+            // CAAS_GLOBAL. For the other types 1e-50 is below
             // any physically meaningful map weight while still robust to
             // sign and denormal noise — entries this small can't shift the
             // per-row [lo, hi] enough to cross a clip threshold either.
-            if( fabs( it.value() ) < 1e-50 ) continue;
+            if( mct ? it.value() == 0.0 : fabs( it.value() ) < 1e-50 ) continue;
             const int mc = (int)it.col();
 
             // Hard checks: a nonzero high-order weight at column mc means
@@ -2899,7 +3124,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             if( hasNorm8wt )
             {
                 const double n = srcNorm8wt[srcIdx];
-                if( fabs(n) < 1E-20 ) continue;
+                if( mct ? n == 0.0 : fabs( n ) < 1E-20 ) continue;
                 v /= n;
             }
             if( v < lcl_lo[i] ) lcl_lo[i] = v;
@@ -3026,7 +3251,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // Step 9 (redistribution) which both use lcl_lo/lcl_hi. Note: g_lo/g_hi
     // were already snapshotted above and remain UNSCALED (matching MCT's
     // gmins/gmaxs which are the global min/max of the unscaled per-row bounds).
-    for( size_t i = 0; i < nTargetDofs; i++ )
+    // Without norm8wt (lnorm false) MCT leaves the bounds alone, and so does CAAS_GLOBAL.
+    for( size_t i = 0; i < nTargetDofs && ( hasNorm8wt || !mct ); i++ )
     {
         const double w = mappedNorm8wt[i];
         lcl_lo[i] *= w;
@@ -3105,6 +3331,80 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         }
     }
 
+    // ----- CAAS_LOCAL and the tree in place of Steps 5 to 9 ----------------
+    // Same inputs as below: the unclipped high-order values, the scaled per-row bounds and the low-order mass as
+    // the required total. Rows masked in Step 4 are zero and must stay zero, so they give and take no mass.
+    if( !mct )
+    {
+        std::vector< moab::EntityHandle > cells;
+        std::vector< int > own, gids;
+        std::vector< double > areas, lo, hi, ref, y;
+        for( size_t i = 0; i < nTargetDofs; i++ )
+        {
+            const int r = row_dtoc_dofmap[i];
+            if( r < 0 || r >= (int)row_gdofmap.size() || !IsRowEmitted( r ) ) continue;  // not owned
+            own.push_back( (int)i );
+            lo.push_back( lcl_lo[i] );
+            hi.push_back( lcl_hi[i] );
+            ref.push_back( yLow[i] * tgtAreas[i] );
+            y.push_back( solTTagVals[i] );
+        }
+        const bool firstUse = !m_dualMapLimiter;
+        int unsupported     = ( nTargetDofs != tents.size() ) ? 1 : 0;
+#ifdef MOAB_HAVE_MPI
+        if( firstUse )
+            MPI_Allreduce( MPI_IN_PLACE, &unsupported, 1, MPI_INT, MPI_MAX, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#endif
+        if( unsupported )
+            MB_SET_ERR( MB_NOT_IMPLEMENTED, "CAAS_LOCAL and QLT_TREE with two maps support one degree of freedom per "
+                                            "target cell. CAAS_GLOBAL has no such limit" );
+        if( firstUse )
+        {
+            for( int i : own )
+            {
+                cells.push_back( tents[i] );
+                gids.push_back( (int)row_gdofmap[row_dtoc_dofmap[i]] );
+                areas.push_back( tgtAreas[i] );
+            }
+            MB_CHK_ERR( this->SetupReproLimiter( QLT_TREE, cells, gids, areas, m_dualMapLimiter ) );
+        }
+        ReproLimiter::Report report;
+        if( caasType == QLT_TREE )
+        {
+            // a masked row takes no part: bounds [0, 0], no mass required, and no room if the bounds must move
+            std::vector< char > frozen( own.size() );
+            for( size_t k = 0; k < own.size(); ++k )
+                frozen[k] = ( yLow[own[k]] == 0.0 );
+            MB_CHK_ERR( m_dualMapLimiter->ApplyTree( lo, hi, ref, y, &report, &frozen ) );
+        }
+        else
+        {
+            if( !m_dualMapLimiter->HasNeighbours() || m_neighbourMap != loWeightMap->m_weightsNumber )
+            {
+                // Neighbours are target cells that draw from the same source cell in the low-order map.
+                std::vector< int > cell, source;
+                const WeightMatrix& loW = loWeightMap->m_weightMatrix;
+                for( size_t k = 0; k < own.size(); ++k )
+                    for( WeightMatrix::InnerIterator it( loW, loWeightMap->row_dtoc_dofmap[own[k]] ); it; ++it )
+                        if( it.value() != 0.0 )
+                        {
+                            cell.push_back( (int)k );
+                            source.push_back( (int)loWeightMap->col_gdofmap[it.col()] );
+                        }
+                MB_CHK_ERR( m_dualMapLimiter->SetupNeighbours( cell, source ) );
+                m_neighbourMap = loWeightMap->m_weightsNumber;
+            }
+            MB_CHK_ERR( m_dualMapLimiter->ApplyNearCaas( lo, hi, ref, y, &report ) );
+        }
+        this->ReportLimiter( *m_dualMapLimiter, report, caasType, firstUse );
+        for( size_t k = 0; k < own.size(); ++k )
+            solTTagVals[own[k]] = y[k];
+        if( tents.size() )
+            MB_CHK_SET_ERR( m_interface->tag_set_data( tgtSolutionTag, tents.data(), tents.size(), solTTagVals.data() ),
+                            "Setting target tag data failed" );
+        return moab::MB_SUCCESS;
+    }
+
     // ----- Step 5: build per-cell CAAS weights ----------------------------
     // For BFB summation, we accumulate per-row (gid, value) pairs and reduce
     // them deterministically.
@@ -3114,6 +3414,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     std::vector< double > clipDefectPerRow( nTargetDofs, 0.0 );
     std::vector< double > capLowPerRow( nTargetDofs, 0.0 );
     std::vector< double > capHighPerRow( nTargetDofs, 0.0 );
+    const std::vector< double > yHigh( solTTagVals );  // before clipping
 
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
@@ -3155,6 +3456,21 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         solTTagVals[i] = yc;
     }
 
+    // MCT stops in shr_reprosum_calc when a summand is NaN or infinite, and so does CAAS_GLOBAL: integer sums
+    // of such values have no meaning. All ranks return the error.
+    int bad = 0;
+    for( size_t i = 0; i < nTargetDofs; i++ )
+        bad += rowGids[i] >= 0 && !( std::isfinite( massLowPerRow[i] ) && std::isfinite( massHiUnclippedPerRow[i] ) &&
+                                     std::isfinite( clipDefectPerRow[i] ) && std::isfinite( capLowPerRow[i] ) &&
+                                     std::isfinite( capHighPerRow[i] ) );
+#ifdef MOAB_HAVE_MPI
+    MPI_Allreduce( MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_SUM, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#endif
+    if( bad )
+        MB_SET_ERR( moab::MB_FAILURE, "CAAS_GLOBAL with two maps: NaN or infinity reaches "
+                                          << bad
+                                          << " target cells. The source field has to be finite, as in E3SM's "
+                                             "MCT driver" );
 
     // ----- Step 6: BFB-deterministic global reductions --------------------
 
@@ -3233,25 +3549,26 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // `room/area`, which doesn't algebraically cancel in FP and added two
     // extra roundings per cell. The straightforward `(hi - yc)/cap_g *
     // dM_total` form below matches MCT bit-for-bit.
-    if( dM_total > 0.0 && cap_high_g > 0.0 )
+    if( dM_total > 0.0 && cap_high_g != 0.0 )
     {
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            const double area = tgtAreas[i];
-            const double yc   = solTTagVals[i];
-            if( area > 0.0 )
-                solTTagVals[i] = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
+            const double yc = solTTagVals[i];
+            solTTagVals[i]  = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
         }
     }
-    else if( dM_total < 0.0 && cap_low_g > 0.0 )
+    else if( dM_total < 0.0 && cap_low_g != 0.0 )
     {
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            const double area = tgtAreas[i];
-            const double yc   = solTTagVals[i];
-            if( area > 0.0 )
-                solTTagVals[i] = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
+            const double yc = solTTagVals[i];
+            solTTagVals[i]  = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
         }
+    }
+    else
+    {
+        // MCT clips inside the two branches above, so with nothing to hand out it keeps the unclipped value
+        solTTagVals = yHigh;
     }
 
     // Final hard clip for floating-point safety, against UNSCALED global
@@ -3268,7 +3585,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // coastal coverage cells where wghts is tiny but nonzero.
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
-        if( fabs(yLow[i]) < 1E-40 ) continue;
+        if( yLow[i] == 0.0 ) continue;
         if( solTTagVals[i] < g_lo ) solTTagVals[i] = g_lo;
         if( solTTagVals[i] > g_hi ) solTTagVals[i] = g_hi;
     }

@@ -6538,6 +6538,10 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
 
     moab::ErrorCode rval;
 
+    // Refuse a filter that does not exist before any field is touched, instead of applying none in silence
+    moab::TempestOnlineMap::CAASType caasType = moab::TempestOnlineMap::CAAS_NONE;
+    if( filter_type ) MB_CHK_ERR( moab::TempestOnlineMap::GetLimiterType( *filter_type, caasType ) );
+
     // Get the source and target data and pcomm objects
     appData& data_intx       = context.appDatas[*pid_intersection];
     TempestMapAppData& tdata = data_intx.tempestData;
@@ -6640,25 +6644,6 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
     }
 #endif
 
-    moab::TempestOnlineMap::CAASType caasType = moab::TempestOnlineMap::CAAS_NONE;
-    if( filter_type )
-    {
-        switch( *filter_type )
-        {
-            case 1:
-                caasType = moab::TempestOnlineMap::CAAS_GLOBAL;
-                break;
-            case 2:
-                caasType = moab::TempestOnlineMap::CAAS_LOCAL;
-                break;
-            case 3:
-                caasType = moab::TempestOnlineMap::CAAS_LOCAL_ADJACENT;
-                break;
-            default:
-                caasType = moab::TempestOnlineMap::CAAS_NONE;
-        }
-    }
-
     // Look up the low-order weight map
     std::string lo_weights_identifier =
         ( strlen( solution_weights_identifier ) > 3 ? std::string( solution_weights_identifier + 3 ) : "" );
@@ -6677,7 +6662,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         for( size_t i = 0; i < srcTagHandles.size(); i++ )
         {
             // Apply high-order projection with dual-map CAAS bounds from low-order map
-            // If caasType == CAAS_NONE, this just returns the low-order projection back
+            // The pair of maps sets the bounds. Type 1 has to give the bits of E3SM's MCT driver
             MB_CHK_ERR(
                 weightMap->ApplyWeightsWithDualMap( srcTagHandles[i], tgtTagHandles[i], loWeightMap, caasType ) );
         }
