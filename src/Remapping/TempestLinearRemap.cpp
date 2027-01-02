@@ -916,14 +916,13 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
             }
         }  // caasType == CAAS_LOCAL
 
-        // Invoke CAAS or QLT application on the map
-        if( fabs( dMassDiff ) > 1e-20 )
-        {
-            if( caasType == CAAS_QLT )
-                dMassDiff = QLTLimiter( caasIteration, dataOutDouble, dataLowerBound, dataUpperBound, massVector );
-            else
-                CAASLimiter( dataOutDouble, dataLowerBound, dataUpperBound, dMassDiff );
-        }
+        // Invoke CAAS or QLT application on the map. Both reduce over all ranks, so the decision to
+        // call them must be the global one taken above, never this rank's own defect: a rank whose
+        // share happens to be exactly zero would skip the reduction and mismatch the next one.
+        if( caasType == CAAS_QLT )
+            dMassDiff = QLTLimiter( caasIteration, dataOutDouble, dataLowerBound, dataUpperBound, massVector );
+        else
+            CAASLimiter( dataOutDouble, dataLowerBound, dataUpperBound, dMassDiff );
 
         // Announce output mass
         double dMassDiffPost = 0.0;
