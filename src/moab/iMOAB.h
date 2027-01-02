@@ -1379,7 +1379,7 @@ ErrCode iMOAB_ComputeScalarProjectionWeights(
  *                                                          Every one gives the same bits on any rank count.
  *                                                          On one map of order above 1, types 2 to 4 need a ghost layer, see iMOAB_SetMapGhostLayers.
  *                                                          With a low-order map, 1 replicates E3SM's MCT driver bit for bit and returns an error if the source has a NaN.
- *                                                          There 2 is the same method without that promise, and 4 is an error.
+ *                                                          There 2 moves mass between neighbouring target cells first, without that promise, and 4 is an error.
  *                                                          Any other number is an error and leaves the target field alone.
  *                                                          See tools/docs/remap_limiters.md. Mask fill values such as 1e30 first.
  * \param[in] solution_weights_identifier  (iMOAB_String)   The unique identifier used to store the computed projection weights locally. Typically,

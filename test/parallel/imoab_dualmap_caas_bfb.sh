@@ -83,7 +83,12 @@ if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 3 --digest
     cat step1b_tree.log >&2
     exit 1
 fi
-for f in digest_lo_1.txt digest_hi_1.txt digest_dual_1.txt tree_dual_1.txt ; do
+if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 1 --digest_prefix global >step1b_global.log 2>&1 ; then
+    echo "FAIL: serial CAAS_GLOBAL step exited non-zero. See $WORKDIR/step1b_global.log" >&2
+    cat step1b_global.log >&2
+    exit 1
+fi
+for f in digest_lo_1.txt digest_hi_1.txt digest_dual_1.txt tree_dual_1.txt global_dual_1.txt ; do
     if [ ! -s "$f" ]; then
         echo "FAIL: expected serial digest '$f' missing or empty" >&2
         exit 1
@@ -108,14 +113,20 @@ for n in "${RANKS[@]}" ; do
         cat "step2_tree_n${n}.log" >&2
         exit 1
     fi
-    echo "  n=$n digests:     digest_{lo,hi,dual}_${n}.txt tree_dual_${n}.txt"
+    if ! mpirun -n "$n" "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 1 \
+                                --digest_prefix global >"step2_global_n${n}.log" 2>&1 ; then
+        echo "FAIL: parallel CAAS_GLOBAL run at n=$n exited non-zero. See $WORKDIR/step2_global_n${n}.log" >&2
+        cat "step2_global_n${n}.log" >&2
+        exit 1
+    fi
+    echo "  n=$n digests:     digest_{lo,hi,dual}_${n}.txt tree_dual_${n}.txt global_dual_${n}.txt"
 done
 
 # Step 3: strict byte-for-byte diff against serial baseline
 echo ""
 echo "--- Step 3: strict cmp vs serial (n=1) baseline ---"
 fail=0
-for kernel in digest_lo digest_hi digest_dual tree_dual ; do
+for kernel in digest_lo digest_hi digest_dual tree_dual global_dual ; do
     for n in "${RANKS[@]}" ; do
         if [ "$n" = "1" ]; then continue ; fi
         a="${kernel}_1.txt"

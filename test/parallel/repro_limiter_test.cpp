@@ -194,8 +194,10 @@ static int run( ReproLimiter& lim,
     }
     if( MB_SUCCESS != lim.SetupCells( gid, xyz, area ) ) return 1;
     if( method == 1 && MB_SUCCESS != lim.SetupRows( pc, ps, pa ) ) return 2;
+    if( method == 3 && MB_SUCCESS != lim.SetupNeighbours( pc, ps ) ) return 2;
     moab::ErrorCode rv = method == 0   ? lim.ApplyTree( lo, hi, ref, y, &rep )
                          : method == 1 ? lim.ApplyRows( lo, hi, pm, y, &rep )
+                         : method == 3 ? lim.ApplyNearCaas( lo, hi, ref, y, &rep )
                                        : lim.ApplyCaas( area, lo, hi, ref, y, &rep );
     return rv == MB_SUCCESS ? 0 : 3;
 }
@@ -218,13 +220,13 @@ int main( int argc, char** argv )
     (void)argc;
     (void)argv;
 #endif
-    const char* name[3]  = { "tree", "rows", "caas" };
+    const char* name[4]  = { "tree", "rows", "caas", "near" };
     const char* kname[6] = { "random", "flat", "too much", "too little", "nan", "fill" };
     const int sizes[]    = { 1, 2, 5, 16, 17, 64, 65, 400, 4097 };
     long long compared = 0, changed = 0;
     for( int n : sizes )
         for( int kind = 0; kind < 6; ++kind )
-            for( int method = 0; method < 3; ++method )
+            for( int method = 0; method < 4; ++method )
             {
                 const Problem q = make( n, (Kind)kind, 100 * n + kind, method != 1 );
                 std::vector< int > all( n );
@@ -245,7 +247,7 @@ int main( int argc, char** argv )
                         mag += std::fabs( q.ref[i] ) + std::fabs( q.y[i] ) * q.area[i];
                     }
                 const bool canHold = kind != TooMuch && kind != TooLittle;
-                if( kind != WithFill && ( method != 2 || canHold ) )
+                if( kind != WithFill && ( method < 2 || canHold ) )
                     CHECK( std::fabs( (double)( mass( q, serial ) - target ) ) <= 1e-14 * (double)mag,
                            "%s %s n %d mass %.3e", name[method], kname[kind], n,
                            (double)( mass( q, serial ) - target ) );

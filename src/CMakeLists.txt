@@ -278,6 +278,7 @@ if (MOAB_HAVE_TEMPESTREMAP)
                         Remapping/IntegerReprosum.cpp
                         Remapping/ReproLimiter.cpp
                         Remapping/ReproLimiterTree.cpp
+                        Remapping/ReproLimiterNear.cpp
                         Remapping/ReproLimiterRows.cpp
                         Remapping/SharedDofDirectory.cpp
                         Remapping/GllRowAssembler.cpp

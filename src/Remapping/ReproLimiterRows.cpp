@@ -142,7 +142,8 @@ ErrorCode ReproLimiter::SetupRows( const std::vector< int >& cell,
         m_rowPtr[a.first + 1]++;
     for( int r = 0; r < nr; ++r )
         m_rowPtr[r + 1] += m_rowPtr[r];
-    m_hasRows = true;
+    m_hasRows       = true;
+    m_hasNeighbours = false;
     return MB_SUCCESS;
 }
 

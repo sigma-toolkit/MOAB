@@ -2467,8 +2467,15 @@ moab::ErrorCode moab::TempestOnlineMap::GetLimiterType( int number, CAASType& ty
 // below hand them the cells, bounds and masses of this map. tools/docs/remap_limiters.md is the guide.
 // ------------------------------------------------------------------------------------------------
 
+unsigned long moab::TempestOnlineMap::NextWeightsNumber()
+{
+    static unsigned long last = 0;
+    return ++last;
+}
+
 void moab::TempestOnlineMap::ResetReproLimiters()
 {
+    m_weightsNumber = NextWeightsNumber();
     m_fvKernelOrder = 0;
     m_pieceFace.clear();
     m_piecePtr.clear();
@@ -2882,11 +2889,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     //   filter type.
 
     // WHICH TYPE REPLICATES MCT
-    //   RULE: CAAS_GLOBAL gives the bits of seq_nlmap_avNormArr for a conservative map, in every case. Where
-    //   `mct` is tested below, the other types differ from the driver: they scale the bounds of a map
-    //   without norm8wt, take tiny weights, fractions and values for zero, always clip, and go on after a
-    //   NaN. Do not change what CAAS_GLOBAL does here. limiter_remap_test holds it to a transcription of the
-    //   Fortran. CAAS_LOCAL is not tied to the driver and may be improved.
+    //   RULE: CAAS_GLOBAL gives the bits of seq_nlmap_avNormArr for a conservative map, in every case. Do not
+    //   change what it does here. limiter_remap_test holds it to a transcription of the Fortran.
+    //   The other types are not tied to the driver. Where `mct` is tested below they scale the bounds of a
+    //   map without norm8wt and take tiny weights and fractions for zero. After Step 4 they leave for
+    //   ReproLimiter, and Steps 5 to 9 are for CAAS_GLOBAL alone.
     //   The name is that of the one-map type. Here too the bounds are one pair per target cell, as in the
     //   driver. Global are the mass fix and the last clip.
     const bool mct = ( caasType == CAAS_GLOBAL );
@@ -3324,14 +3331,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         }
     }
 
-    // ----- Tree limiter in place of Steps 5 to 9 ---------------------------
-    // Same inputs as the CAAS below: the unclipped high-order values, the scaled per-row bounds and the
-    // low-order mass as the required total. Rows masked in Step 4 are zero and must stay zero, so they
-    // carry no area.
-    //
-    // The two CAAS types go on to Step 5. They share this code on purpose and not ReproLimiter::ApplyCaas of the
-    // one-map path, because CAAS_GLOBAL has to keep the bits of the MCT driver (see the RULE above).
-    if( caasType == QLT_TREE )
+    // ----- CAAS_LOCAL and the tree in place of Steps 5 to 9 ----------------
+    // Same inputs as below: the unclipped high-order values, the scaled per-row bounds and the low-order mass as
+    // the required total. Rows masked in Step 4 are zero and must stay zero, so they give and take no mass.
+    if( !mct )
     {
         std::vector< moab::EntityHandle > cells;
         std::vector< int > own, gids;
@@ -3353,7 +3356,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             MPI_Allreduce( MPI_IN_PLACE, &unsupported, 1, MPI_INT, MPI_MAX, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
 #endif
         if( unsupported )
-            MB_SET_ERR( MB_NOT_IMPLEMENTED, "the tree limiter supports one degree of freedom per target cell" );
+            MB_SET_ERR( MB_NOT_IMPLEMENTED, "CAAS_LOCAL and QLT_TREE with two maps support one degree of freedom per "
+                                            "target cell. CAAS_GLOBAL has no such limit" );
         if( firstUse )
         {
             for( int i : own )
@@ -3364,12 +3368,34 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             }
             MB_CHK_ERR( this->SetupReproLimiter( QLT_TREE, cells, gids, areas, m_dualMapLimiter ) );
         }
-        // a masked row takes no part: bounds [0, 0], no mass required, and no room if the bounds must move
-        std::vector< char > frozen( own.size() );
-        for( size_t k = 0; k < own.size(); ++k )
-            frozen[k] = ( yLow[own[k]] == 0.0 );
         ReproLimiter::Report report;
-        MB_CHK_ERR( m_dualMapLimiter->ApplyTree( lo, hi, ref, y, &report, &frozen ) );
+        if( caasType == QLT_TREE )
+        {
+            // a masked row takes no part: bounds [0, 0], no mass required, and no room if the bounds must move
+            std::vector< char > frozen( own.size() );
+            for( size_t k = 0; k < own.size(); ++k )
+                frozen[k] = ( yLow[own[k]] == 0.0 );
+            MB_CHK_ERR( m_dualMapLimiter->ApplyTree( lo, hi, ref, y, &report, &frozen ) );
+        }
+        else
+        {
+            if( !m_dualMapLimiter->HasNeighbours() || m_neighbourMap != loWeightMap->m_weightsNumber )
+            {
+                // Neighbours are target cells that draw from the same source cell in the low-order map.
+                std::vector< int > cell, source;
+                const WeightMatrix& loW = loWeightMap->m_weightMatrix;
+                for( size_t k = 0; k < own.size(); ++k )
+                    for( WeightMatrix::InnerIterator it( loW, loWeightMap->row_dtoc_dofmap[own[k]] ); it; ++it )
+                        if( it.value() != 0.0 )
+                        {
+                            cell.push_back( (int)k );
+                            source.push_back( (int)loWeightMap->col_gdofmap[it.col()] );
+                        }
+                MB_CHK_ERR( m_dualMapLimiter->SetupNeighbours( cell, source ) );
+                m_neighbourMap = loWeightMap->m_weightsNumber;
+            }
+            MB_CHK_ERR( m_dualMapLimiter->ApplyNearCaas( lo, hi, ref, y, &report ) );
+        }
         this->ReportLimiter( *m_dualMapLimiter, report, caasType, firstUse );
         for( size_t k = 0; k < own.size(); ++k )
             solTTagVals[own[k]] = y[k];
@@ -3432,23 +3458,19 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 
     // MCT stops in shr_reprosum_calc when a summand is NaN or infinite, and so does CAAS_GLOBAL: integer sums
     // of such values have no meaning. All ranks return the error.
-    if( mct )
-    {
-        int bad = 0;
-        for( size_t i = 0; i < nTargetDofs; i++ )
-            bad +=
-                rowGids[i] >= 0 && !( std::isfinite( massLowPerRow[i] ) && std::isfinite( massHiUnclippedPerRow[i] ) &&
-                                      std::isfinite( clipDefectPerRow[i] ) && std::isfinite( capLowPerRow[i] ) &&
-                                      std::isfinite( capHighPerRow[i] ) );
+    int bad = 0;
+    for( size_t i = 0; i < nTargetDofs; i++ )
+        bad += rowGids[i] >= 0 && !( std::isfinite( massLowPerRow[i] ) && std::isfinite( massHiUnclippedPerRow[i] ) &&
+                                     std::isfinite( clipDefectPerRow[i] ) && std::isfinite( capLowPerRow[i] ) &&
+                                     std::isfinite( capHighPerRow[i] ) );
 #ifdef MOAB_HAVE_MPI
-        MPI_Allreduce( MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_SUM, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+    MPI_Allreduce( MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_SUM, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
 #endif
-        if( bad )
-            MB_SET_ERR( moab::MB_FAILURE, "CAAS_GLOBAL with two maps: NaN or infinity reaches "
-                                              << bad
-                                              << " target cells. The source field has to be finite, as in E3SM's "
-                                                 "MCT driver" );
-    }
+    if( bad )
+        MB_SET_ERR( moab::MB_FAILURE, "CAAS_GLOBAL with two maps: NaN or infinity reaches "
+                                          << bad
+                                          << " target cells. The source field has to be finite, as in E3SM's "
+                                             "MCT driver" );
 
     // ----- Step 6: BFB-deterministic global reductions --------------------
 
@@ -3527,25 +3549,23 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // `room/area`, which doesn't algebraically cancel in FP and added two
     // extra roundings per cell. The straightforward `(hi - yc)/cap_g *
     // dM_total` form below matches MCT bit-for-bit.
-    if( dM_total > 0.0 && ( mct ? cap_high_g != 0.0 : cap_high_g > 0.0 ) )
+    if( dM_total > 0.0 && cap_high_g != 0.0 )
     {
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            const double area = tgtAreas[i];
-            const double yc   = solTTagVals[i];
-            if( area > 0.0 || mct ) solTTagVals[i] = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
+            const double yc = solTTagVals[i];
+            solTTagVals[i]  = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
         }
     }
-    else if( dM_total < 0.0 && ( mct ? cap_low_g != 0.0 : cap_low_g > 0.0 ) )
+    else if( dM_total < 0.0 && cap_low_g != 0.0 )
     {
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
-            const double area = tgtAreas[i];
-            const double yc   = solTTagVals[i];
-            if( area > 0.0 || mct ) solTTagVals[i] = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
+            const double yc = solTTagVals[i];
+            solTTagVals[i]  = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
         }
     }
-    else if( mct )
+    else
     {
         // MCT clips inside the two branches above, so with nothing to hand out it keeps the unclipped value
         solTTagVals = yHigh;
@@ -3565,7 +3585,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // coastal coverage cells where wghts is tiny but nonzero.
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
-        if( mct ? yLow[i] == 0.0 : fabs( yLow[i] ) < 1E-40 ) continue;
+        if( yLow[i] == 0.0 ) continue;
         if( solTTagVals[i] < g_lo ) solTTagVals[i] = g_lo;
         if( solTTagVals[i] > g_hi ) solTTagVals[i] = g_hi;
     }

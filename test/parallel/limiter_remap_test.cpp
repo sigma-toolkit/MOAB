@@ -14,7 +14,7 @@
  *     tree    QLT_TREE        quasi-local tree-based limiter (QLT) on a fixed tree
  *     rows    ROW_PROJECTION  row projection, mass moves inside one source cell only
  *     global  CAAS_GLOBAL     as caas, with one pair of bounds for the whole field
- *     caas2   CAAS_LOCAL      with a low-order companion map (ApplyWeightsWithDualMap)
+ *     caas2   CAAS_LOCAL      with a low-order companion map (ApplyWeightsWithDualMap): to neighbours first
  *     tree2   QLT_TREE        with a low-order companion map
  *     global2 CAAS_GLOBAL     with a low-order companion map
  *
@@ -28,7 +28,8 @@
  *                   on cylinders tree beats caas and rows beats tree, on smooth fields no method
  *                   is far from caas.
  *     5. Locality.  tree and rows change fewer cells than caas on Y32_16, and put less of the
- *                   correction on cells that are not next to a violation.
+ *                   correction on cells that are not next to a violation. With two maps CAAS_LOCAL does
+                   so against CAAS_GLOBAL, and has the lower error on bells and cylinders.
  *     6. Types.     Unsupported uses and unknown numbers return an error instead of a wrong field. The
  *                   numbers keep their meaning.
  *     7. Ghosts.    At order 1 every type gives equal bits without ghost cells. Above that, caas, tree and
@@ -217,8 +218,15 @@ void check_quality( const Reference& ref,
         {
             CHECK( err[mTree] < err[mCaas], "%s: tree is not better than caas on cylinders", name.c_str() );
             CHECK( err[mRows] < err[mTree], "%s: rows is not better than tree on cylinders", name.c_str() );
-            CHECK( err[mTree2] < err[mCaas2], "%s: tree2 is not better than caas2 on cylinders", name.c_str() );
+            CHECK( err[mTree2] < err[mGlobal2], "%s: tree2 is not better than global2 on cylinders", name.c_str() );
         }
+        // with two maps CAAS_LOCAL keeps the correction near the clip, CAAS_GLOBAL spreads it over the sphere
+        if( f == kCylinders || f == kBells )
+            CHECK( err[mCaas2] < 0.97 * err[mGlobal2], "%s %s: error of caas2 is %.3f times that of global2",
+                   name.c_str(), kFieldName[f], err[mCaas2] / err[mGlobal2] );
+        if( remote[mGlobal2] > 0.05 )
+            CHECK( remote[mCaas2] < 0.2 * remote[mGlobal2], "%s %s: %.3f of the change is remote, global2 has %.3f",
+                   name.c_str(), kFieldName[f], remote[mCaas2], remote[mGlobal2] );
         if( f == kY22 || f == kY32 || f == kMix )
             CHECK( err[mTree] < 1.5 * err[mCaas] && err[mRows] < 1.5 * err[mCaas],
                    "%s %s: error of tree %.3f and rows %.3f times that of caas", name.c_str(), kFieldName[f],
@@ -275,8 +283,7 @@ void check_parallel( const Reference& ref,
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
         {
-            // the two-map CAAS_LOCAL puts a NaN into its global sums, and what comes out depends on the partition
-            if( refuses( m, f ) || ( m == mCaas2 && f == kNaN ) ) continue;
+            if( refuses( m, f ) ) continue;
             REQUIRE( r.apply( field[f], kMethods[m], y ) );
             int differ = 0;
             for( size_t i = 0; i < y.size(); ++i )
@@ -372,7 +379,7 @@ void check_ghosts( const GlobalMesh& src, const GlobalMesh& tgt, const std::vect
     Pair first( src, tgt, 1, 0 );
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
-            if( !refuses( m, f ) && ( m != mCaas2 || f != kNaN ) ) first.compare( field[f], m, "order 1, no ghosts" );
+            if( !refuses( m, f ) ) first.compare( field[f], m, "order 1, no ghosts" );
 #ifdef MOAB_HAVE_MPI
     if( g_size == 1 ) return;
     Remap without( src, tgt, 2, Blocks, MPI_COMM_WORLD, 0 );

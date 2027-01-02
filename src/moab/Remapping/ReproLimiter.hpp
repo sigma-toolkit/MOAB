@@ -4,7 +4,7 @@
  *   Bounds-preserving, conservative limiters for a remapped field whose result is bit-for-bit
  *   the same on any number of MPI ranks and for any partition of the target cells.
  *
- *   Three limiters share one interface. Each takes, for every target cell this rank owns, the
+ *   Four limiters share one interface. Each takes, for every target cell this rank owns, the
  *   projected value y, its bounds [lo, hi] and the cell area:
  *
  *     ApplyTree  Quasi-local tree-based limiter (QLT). The correction goes to siblings in a tree
@@ -14,6 +14,11 @@
  *                out-of-bounds target moves its own mass among its own pieces, so every source
  *                cell stays conserved. Needs the value of the projection on every piece.
  *     ApplyCaas  Clip-and-assured-sum with IntegerReprosum reductions.
+ *     ApplyNearCaas
+ *                The same after a local step. What the clip cut from a cell goes first to the cells
+ *                that share a source cell with it, in proportion to their room. ApplyCaas spreads the
+ *                rest. One step and no iteration, so the cells near a violation take most of the
+ *                correction, and the cells far away take little.
  *
  *   WHY THE BITS DO NOT DEPEND ON THE PARTITION
  *     Tree: cells are numbered 0..N-1 along a Hilbert curve on the cube (ties by global id) and
@@ -23,6 +28,8 @@
  *     Rows: every rank holding a piece of a source cell holds the values of the whole row, sorted
  *     by target global id, and evaluates the same projection on the same numbers.
  *     Caas: every global sum goes through IntegerReprosum, which adds integers.
+ *     NearCaas: every sum over neighbours runs in the order of their global ids, on the rank that
+ *     owns the cell. The global step is ApplyCaas.
  *     All need what every bit-for-bit path in MOAB needs: inputs (y, lo, hi, areas) that are
  *     themselves identical across partitions, and one binary for all ranks.
  *
@@ -46,6 +53,7 @@
  *     projects the rows that feed a cell still out of bounds. Each row is projected at most once,
  *     and two or three passes are usual.
  *     Caas: two reductions.
+ *     NearCaas: two neighbour exchanges, then two reductions.
  *
  *   NOT FINITE AND HUGE VALUES
  *     A cell whose value, bounds or area is NaN or infinite is left alone and counted in
@@ -58,7 +66,7 @@
  *     ReproLimiter lim( comm );
  *     lim.SetupCells( gids, xyz, areas );           // once per target mesh, collective
  *     lim.ApplyTree( lo, hi, ref, y, &report );     // once per field, collective
- *     For ApplyRows also call SetupRows once per overlap mesh.
+ *     For ApplyRows also call SetupRows once per overlap mesh, for ApplyNearCaas SetupNeighbours once per map.
  *
  *   TESTS
  *     test/parallel/repro_limiter_test.cpp   this class alone, on synthetic data
@@ -96,7 +104,7 @@ class ReproLimiter
     struct Report
     {
         double massTarget    = 0.0;    ///< mass the result must carry
-        double massBefore    = 0.0;    ///< mass of y on entry
+        double massBefore    = 0.0;    ///< mass of y on entry, for ApplyNearCaas after its local step
         double massShortfall = 0.0;    ///< mass the bounds could not hold: > 0 too much, < 0 too little
         long long skipped    = 0;      ///< cells left alone because y, a bound or the area is not finite
         bool holdsMass       = false;  ///< true on the one rank that prints: its masses are the global ones
@@ -189,6 +197,27 @@ class ReproLimiter
                          std::vector< double >& y,
                          Report* report = nullptr );
 
+    /**
+     * Collective, after SetupCells. Say which source cells each owned target cell draws from. Two target
+     * cells are neighbours if they share one. Replaces what SetupRows stored, so an object serves one of the two.
+     * \param cell    index of the owned target cell
+     * \param srcGid  global id of a source cell that it draws from
+     */
+    ErrorCode SetupNeighbours( const std::vector< int >& cell, const std::vector< int >& srcGid );
+
+    bool HasNeighbours() const
+    {
+        return m_hasNeighbours;
+    }
+
+    /// Collective. As ApplyCaas, but what the clip cut from a cell goes to its neighbours first, as far as they
+    /// have room. Parameters as for ApplyTree. Needs SetupNeighbours.
+    ErrorCode ApplyNearCaas( const std::vector< double >& lo,
+                             const std::vector< double >& hi,
+                             const std::vector< double >& ref,
+                             std::vector< double >& y,
+                             Report* report = nullptr );
+
     /// Collective. Share the root's masses with every rank and sum the counters.
     void GlobalizeReport( Report& report ) const;
 
@@ -273,6 +302,10 @@ class ReproLimiter
     Plan m_rowHalo;                         ///< local entries -> ranks sharing the source cell
     Plan m_rowFlag;                         ///< row flags -> ranks sharing the source cell
     std::vector< int > m_flagRow;           ///< received flag -> local row
+
+    // --- neighbours of a cell, itself included: one entry of each, by target global id ---
+    bool m_hasNeighbours = false;
+    std::vector< int > m_nearPtr, m_nearEnt;
 
     // cppcheck-suppress-end unusedStructMember
 };

@@ -27,8 +27,8 @@ are the mass fix and a last clip to the range of the whole field.
 
 **Rule for two maps.** `CAAS_GLOBAL` (1) replicates `seq_nlmap_avNormArr` of E3SM's MCT driver bit for bit, and its
 results must not change. `limiter_remap_test` checks it against a transcription of the Fortran. `CAAS_LOCAL` (2) is
-not tied to the driver. Today it is the same method apart from corner cases, and it may be improved. See
-[Two maps and the MCT driver](#two-maps-and-the-mct-driver).
+not tied to the driver. It moves mass between neighbouring target cells first. See
+[CAAS](#caas-1-2) and [Two maps and the MCT driver](#two-maps-and-the-mct-driver).
 
 **Coming from an older MOAB:**
 
@@ -36,8 +36,10 @@ not tied to the driver. Today it is the same method apart from corner cases, and
   in the last bits only (at most 1.6e-16 of the field maximum in 30 comparisons on one rank).
 - 2 on one map above order 1 has wider bounds, so its values change visibly: by 1e-7 to 4e-2 of the field
   maximum at order 3. It now needs a ghost layer there and returns an error without one.
-- With two maps, 2 did not move. 1 moved in the last bits for a map without `norm8wt`, and changed for fractions
-  below 1e-20. It returns an error for a NaN.
+- With two maps, 2 is now another method than 1, and its values change visibly: by up to a
+  tenth of the field range at a front. It needs one degree of freedom per target cell. **Pass 1 to keep the values that 2 gave before.**
+- With two maps, 1 moved in the last bits for a map without `norm8wt`, and changed for fractions below 1e-20.
+  It returns an error for a NaN.
 - 3 was `CAAS_LOCAL_ADJACENT` and 4 was `CAAS_QLT`. Both are gone. **A script that passes 3 or 4 still
   runs, with another limiter.** The old `CAAS_QLT` was not the tree algorithm of the QLT paper. It changed
   with the partition by up to 4e-2 in relative terms and gave NaN for fields with flat regions.
@@ -50,7 +52,10 @@ not tied to the driver. Today it is the same method apart from corner cases, and
 - **Fields with fronts, maps computed online by MOAB:** row projection (4). It has the lowest error
   on sharp fields and keeps the mass of every source cell where it was. It needs the overlap mesh and
   the reconstruction behind the map, so it is refused for maps read from files.
-- **CAAS with global bounds (1):** lets local overshoots pass if they stay inside the range of the whole field.
+- **Two maps:** CAAS local (2) for fields with fronts or peaks, CAAS global (1) for smooth fields and for the
+  bits of the MCT driver.
+- **One map, CAAS with global bounds (1):** lets local overshoots pass if they stay inside the range of the whole
+  field.
 
 What each path supports:
 
@@ -109,6 +114,11 @@ Clip every cell to its bounds. Sum the mass that is now missing and the room tha
 cells. Give each cell a share in proportion to its room. Every cell with room changes, however far it
 is from a violation. Two global reductions through `IntegerReprosum`.
 
+`CAAS_LOCAL` with two maps has a step before that. Two target cells are neighbours if they draw from the same
+source cell in the low-order map. What the clip cut from a cell is asked of its neighbours in proportion to
+their room, and each gives at most the room it has. The global step then shares out the rest. This is one step
+without iteration. It costs two neighbour exchanges.
+
 ### Tree (3)
 
 After Bradley, Bosler, Guba, Taylor and Barnett, *Communication-efficient property preservation in
@@ -137,7 +147,7 @@ three passes were needed in the study.
   child order, whichever ranks those come from. There is no global floating point sum.
 - **Rows.** Every rank that holds a piece of a source cell receives the whole row, sorted by target
   global id, and solves the same problem on the same numbers.
-- **CAAS.** The global sums add integers.
+- **CAAS.** The global sums add integers. A sum over neighbours runs in the order of their global ids.
 
 This needs inputs that are identical themselves, which MOAB's maps and areas are, and one binary for
 all ranks. Another compiler, other floating point flags or a GPU build can give other bits.
@@ -148,7 +158,7 @@ Mass wins. The lowest upper bounds rise first, or the highest lower bounds fall 
 fits. A warning is printed, at most ten times per map. This cannot happen on the one-map path with
 source values as bounds, apart from roundoff.
 
-CAAS with two maps does what the MCT driver does instead. It lets cells pass their local bounds, clips them
+`CAAS_GLOBAL` with two maps does what the MCT driver does instead. It lets cells pass their local bounds, clips them
 to the range of the whole field, and prints nothing. Mass can be lost in that last clip.
 
 ## Fill values and NaN
@@ -158,8 +168,7 @@ to the range of the whole field, and prints nothing. Mass can be lost in that la
   for most of the field. These are still inside their bounds and **no message is printed**. Row
   projection confines the damage to cells near the bad one.
 - **NaN.** Cells that a NaN reaches stay NaN, the others are limited as usual, and the mass of the NaN
-  cells is left out. CAAS with two maps is the exception. `CAAS_GLOBAL` returns an error on every rank.
-  `CAAS_LOCAL` puts the NaN into its sums, and its other cells can then change with the partition.
+  cells is left out. `CAAS_GLOBAL` with two maps is the exception. It returns an error on every rank.
 
 ## Two maps and the MCT driver
 
@@ -167,9 +176,8 @@ The E3SM source itself (`seq_nlmap_mod.F90` and `shr_reprosum_mod.F90`, with MCT
 fields of MOAB: five map pairs, orders 2 to 4, eleven fields, on 1 and 3 ranks. Each was run without `norm8wt`,
 with `norm8wt` one, with coastal fractions, and with fractions of 1e-25.
 
-- **`CAAS_GLOBAL`** had the bits of the driver in every value of these 220 runs. A NaN stops both.
-- **`CAAS_LOCAL`** has the same bits with `norm8wt` one or coastal, for values above 1e-40. Without `norm8wt` its
-  last bits differ. It takes fractions below 1e-20 for zero.
+`CAAS_GLOBAL` had the bits of the driver in every value of these 220 runs. A NaN stops both. No other type gives
+the values of the driver.
 
 What `CAAS_GLOBAL` does not cover:
 
@@ -180,7 +188,7 @@ What `CAAS_GLOBAL` does not cover:
 
 ## Accuracy, locality and cost
 
-L2 error relative to CAAS with local bounds (2), geometric mean over 16 maps: cubed sphere to hexagons
+**One map.** L2 error relative to CAAS with local bounds (2), geometric mean over 16 maps: cubed sphere to hexagons
 and back, orders 2 to 4, up to 23,042 target cells, exact cell means as source. 2, 3 and 4 have the same
 bounds.
 
@@ -200,12 +208,30 @@ bounds.
 With the overlapped source cells alone as bounds, CAAS with local bounds had an error 1.56 times as large on
 Y22 and 1.06 times on Y32,16.
 
+**Two maps.** The same 16 meshes and orders, each with its order 1 map. L2 error relative to CAAS global (1). All
+three have the same bounds.
+
+| | CAAS global (1) | CAAS local (2) | Tree (3) |
+|---|---|---|---|
+| Y22 | 1 | 1.03 | 1.06 |
+| Y32,16 | 1 | 1.01 | 1.04 |
+| Cosine bells | 1 | 0.82 | 0.96 |
+| Slotted cylinders | 1 | 0.90 | 0.93 |
+| Y22 + cylinders | 1 | 1.00 | 1.00 |
+| Target cells changed, Y32,16, mean | 7729 | 2018 | 710 |
+| Largest relative mass error | 1e-16 | 2e-16 | 1e-15 |
+
+CAAS local was better than CAAS global on all 16 maps for bells and cylinders. On Y22 and Y32,16 it was worse on
+13 and 14 of them, by at most 10%.
+
 On smooth fields every limiter costs accuracy. Without one the Y22 error is about four times smaller.
 
 Time to apply a map of 86,400 to 92,162 cells at order 3, limiter included, on one shared 4 core
 machine: CAAS 25 to 34 ms, tree 24 to 28 ms and rows 35 to 56 ms on one rank, and 5 to 11, 6 to 7 and 9
 to 14 ms on four. The map alone takes 3 ms and 1.2 ms. The tree needs two message rounds per level, 18
-for 92,162 cells. How that compares with two reductions on thousands of ranks has not been measured.
+for 92,162 cells. With two maps of 21,600 to 23,042 cells at order 2, CAAS local takes 1.3 to 1.5 times as
+long as CAAS global, both maps included: 3.3 to 5.1 ms against 2.2 to 3.9 ms on one rank, and 0.9 to 1.3 ms
+against 0.6 to 1.0 ms on four. None of this has been measured on thousands of ranks.
 
 ## Tests
 
@@ -213,7 +239,7 @@ for 92,162 cells. How that compares with two reductions on thousands of ranks ha
 |---|---|
 | `repro_limiter_test` | `ReproLimiter` on synthetic data: bits, mass, bounds, infeasible bounds, NaN, 1e30, cells owned twice |
 | `limiter_remap_test` | whole remaps on meshes built in memory. Prints the table above for two small maps and checks bits, bounds, mass, accuracy order, locality, partly covered targets, and `CAAS_GLOBAL` with two maps against the MCT algorithm |
-| `imoab_dualmap_caas_bfb.sh` | maps read from files, CAAS and tree, through iMOAB |
+| `imoab_dualmap_caas_bfb.sh` | maps read from files, both CAAS types and the tree, through iMOAB |
 
 The first two run on 1, 2, 4 and 5 ranks with `ctest -R "repro_limiter|limiter_remap"`. Each compares
 even, very uneven and scattered partitions, and partitions with empty ranks, with the one-rank result.

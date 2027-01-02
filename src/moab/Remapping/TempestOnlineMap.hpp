@@ -97,8 +97,8 @@ class TempestOnlineMap : public OfflineMap
     /// the filter_type of iMOAB take. Keep the numbers as they are, because callers such as E3SM pass them.
     /// Every limiter gives the same bits on any rank count and partition.
     ///
-    /// The CAAS types clip and then share out the missing mass over all cells with room, near or far. The
-    /// other two keep the mass near the cell that was out of bounds. Bounds of a target cell with one map:
+    /// The CAAS types clip and then share out the missing mass over all cells with room, near or far (but see
+    /// CAAS_LOCAL with two maps below). The other two keep the mass near the cell that was out of bounds. Bounds of a target cell with one map:
     ///
     ///   CAAS_GLOBAL  the smallest and largest source value of the whole field
     ///   all others   those of the source cells it overlaps. For a map of order above 1 also those of the source
@@ -108,7 +108,8 @@ class TempestOnlineMap : public OfflineMap
     /// With a low-order companion map (ApplyWeightsWithDualMap) every type has one pair of bounds per target
     /// cell, from its row in the high-order map. This holds for CAAS_GLOBAL too, in spite of the name.
     /// RULE: CAAS_GLOBAL with two maps replicates the nonlinear map of E3SM's MCT driver bit for bit, and must
-    /// not change. CAAS_LOCAL is the same method today, apart from corner cases, and may be improved.
+    /// not change. CAAS_LOCAL is not tied to the driver. With two maps it moves what it clips from a cell to the
+    /// target cells next to it first, and shares only the rest with all cells.
     ///
     /// Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
     enum CAASType
@@ -591,8 +592,10 @@ class TempestOnlineMap : public OfflineMap
     ///     \p loWeightMap provides the low-order (monotone) map whose per-row stencil defines
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.
-    ///     \p caasType: every CAAS type gives this same filter, in every bit. QLT_TREE puts the tree in its
-    ///     place. ROW_PROJECTION does not apply to a pair of maps and is an error.
+    ///     \p caasType: CAAS_GLOBAL is the filter above. CAAS_LOCAL takes the same bounds and mass, but hands
+    ///     what it clips to target cells that draw from the same source cells first (ReproLimiter::ApplyNearCaas).
+    ///     QLT_TREE puts the tree in its place. Both need one degree of freedom per target cell.
+    ///     ROW_PROJECTION does not apply to a pair of maps and is an error.
     ///	</summary>
     moab::ErrorCode ApplyWeightsWithDualMap( moab::Tag srcSolutionTag,
                                              moab::Tag tgtSolutionTag,
@@ -874,6 +877,12 @@ class TempestOnlineMap : public OfflineMap
     /* Reproducible limiters, set up on first use. The overlap path and the dual-map path take
      * their cell areas from different places, so each has its own. */
     std::shared_ptr< ReproLimiter > m_overlapLimiter, m_dualMapLimiter;
+    /// Number of the weights in this map, new for every map and after every change of its weights. Unlike an
+    /// address it is never used twice, so all ranks agree on whether two maps are the same.
+    unsigned long m_weightsNumber = NextWeightsNumber();
+    static unsigned long NextWeightsNumber();
+    /// Number of the low-order map that the neighbours in m_dualMapLimiter come from.
+    unsigned long m_neighbourMap = 0;
     /// Overlap path: area of each target cell that the source mesh covers. Its whole area if that is all of it.
     std::vector< double > m_limitedArea;
     /// Order of the FV-FV kernel that built this map online, 0 for any other map.

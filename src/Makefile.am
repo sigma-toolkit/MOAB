@@ -332,6 +332,7 @@ if HAVE_TEMPESTREMAP
      Remapping/IntegerReprosum.cpp \
      Remapping/ReproLimiter.cpp \
      Remapping/ReproLimiterTree.cpp \
+     Remapping/ReproLimiterNear.cpp \
      Remapping/ReproLimiterRows.cpp \
      Remapping/ReproLimiterDetail.hpp \
      Remapping/SharedDofDirectory.cpp \
