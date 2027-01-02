@@ -65,8 +65,8 @@ const Method kMethods[] = {  // in the order of the enum below
     { TempestOnlineMap::CAAS_NONE, false },   { TempestOnlineMap::CAAS_LOCAL, false },
     { TempestOnlineMap::QLT_TREE, false },    { TempestOnlineMap::ROW_PROJECTION, false },
     { TempestOnlineMap::CAAS_GLOBAL, false }, { TempestOnlineMap::CAAS_LOCAL, true },
-    { TempestOnlineMap::QLT_TREE, true } };
-const int kNumMethods = 7;
+    { TempestOnlineMap::QLT_TREE, true },     { TempestOnlineMap::CAAS_GLOBAL, true } };
+const int kNumMethods = 8;
 enum
 {
     mNone,
@@ -75,7 +75,8 @@ enum
     mRows,
     mGlobal,
     mCaas2,
-    mTree2
+    mTree2,
+    mGlobal2
 };
 
 class Remap

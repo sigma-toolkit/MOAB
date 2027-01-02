@@ -2881,6 +2881,16 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     //   activates it with a non-null low-order map and a non-CAAS_NONE
     //   filter type.
 
+    // WHICH TYPE REPLICATES MCT
+    //   RULE: CAAS_GLOBAL gives the bits of seq_nlmap_avNormArr for a conservative map, in every case. Where
+    //   `mct` is tested below, the other types differ from the driver: they scale the bounds of a map
+    //   without norm8wt, take tiny weights, fractions and values for zero, always clip, and go on after a
+    //   NaN. Do not change what CAAS_GLOBAL does here. limiter_remap_test holds it to a transcription of the
+    //   Fortran. CAAS_LOCAL is not tied to the driver and may be improved.
+    //   The name is that of the one-map type. Here too the bounds are one pair per target cell, as in the
+    //   driver. Global are the mass fix and the last clip.
+    const bool mct = ( caasType == CAAS_GLOBAL );
+
     const size_t nTargetDofs = solTTagVals.size();
     const size_t nSourceDofs = solSTagVals.size();
 
@@ -3045,12 +3055,12 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             // maps routinely emit explicit zeros. MCT's
             // sMat_avMult_and_calc_bounds explicitly does
             //     if (wgt == 0) cycle
-            // before extending bounds (seq_nlmap_mod.F90:855). We can't use
-            // an exact-zero compare here (FP-fragile), but 1e-50 is below
+            // before extending bounds (seq_nlmap_mod.F90:855), and so does
+            // CAAS_GLOBAL. For the other types 1e-50 is below
             // any physically meaningful map weight while still robust to
             // sign and denormal noise — entries this small can't shift the
             // per-row [lo, hi] enough to cross a clip threshold either.
-            if( fabs( it.value() ) < 1e-50 ) continue;
+            if( mct ? it.value() == 0.0 : fabs( it.value() ) < 1e-50 ) continue;
             const int mc = (int)it.col();
 
             // Hard checks: a nonzero high-order weight at column mc means
@@ -3107,7 +3117,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
             if( hasNorm8wt )
             {
                 const double n = srcNorm8wt[srcIdx];
-                if( fabs(n) < 1E-20 ) continue;
+                if( mct ? n == 0.0 : fabs( n ) < 1E-20 ) continue;
                 v /= n;
             }
             if( v < lcl_lo[i] ) lcl_lo[i] = v;
@@ -3234,7 +3244,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // Step 9 (redistribution) which both use lcl_lo/lcl_hi. Note: g_lo/g_hi
     // were already snapshotted above and remain UNSCALED (matching MCT's
     // gmins/gmaxs which are the global min/max of the unscaled per-row bounds).
-    for( size_t i = 0; i < nTargetDofs; i++ )
+    // Without norm8wt (lnorm false) MCT leaves the bounds alone, and so does CAAS_GLOBAL.
+    for( size_t i = 0; i < nTargetDofs && ( hasNorm8wt || !mct ); i++ )
     {
         const double w = mappedNorm8wt[i];
         lcl_lo[i] *= w;
@@ -3318,10 +3329,8 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // low-order mass as the required total. Rows masked in Step 4 are zero and must stay zero, so they
     // carry no area.
     //
-    // The two CAAS types go on to Step 5 and are one method here, because the pair of maps sets the bounds.
-    // RULE: that code replicates seq_nlmap_avNormArr of E3SM's MCT driver bit for bit. It does not share
-    // ReproLimiter::ApplyCaas with the one-map path on purpose: bounds and arithmetic may be improved there,
-    // and must not change here. limiter_remap_test holds it to a transcription of the Fortran.
+    // The two CAAS types go on to Step 5. They share this code on purpose and not ReproLimiter::ApplyCaas of the
+    // one-map path, because CAAS_GLOBAL has to keep the bits of the MCT driver (see the RULE above).
     if( caasType == QLT_TREE )
     {
         std::vector< moab::EntityHandle > cells;
@@ -3379,6 +3388,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     std::vector< double > clipDefectPerRow( nTargetDofs, 0.0 );
     std::vector< double > capLowPerRow( nTargetDofs, 0.0 );
     std::vector< double > capHighPerRow( nTargetDofs, 0.0 );
+    const std::vector< double > yHigh( solTTagVals );  // before clipping
 
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
@@ -3420,6 +3430,25 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
         solTTagVals[i] = yc;
     }
 
+    // MCT stops in shr_reprosum_calc when a summand is NaN or infinite, and so does CAAS_GLOBAL: integer sums
+    // of such values have no meaning. All ranks return the error.
+    if( mct )
+    {
+        int bad = 0;
+        for( size_t i = 0; i < nTargetDofs; i++ )
+            bad +=
+                rowGids[i] >= 0 && !( std::isfinite( massLowPerRow[i] ) && std::isfinite( massHiUnclippedPerRow[i] ) &&
+                                      std::isfinite( clipDefectPerRow[i] ) && std::isfinite( capLowPerRow[i] ) &&
+                                      std::isfinite( capHighPerRow[i] ) );
+#ifdef MOAB_HAVE_MPI
+        MPI_Allreduce( MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_SUM, m_pcomm ? m_pcomm->comm() : MPI_COMM_SELF );
+#endif
+        if( bad )
+            MB_SET_ERR( moab::MB_FAILURE, "CAAS_GLOBAL with two maps: NaN or infinity reaches "
+                                              << bad
+                                              << " target cells. The source field has to be finite, as in E3SM's "
+                                                 "MCT driver" );
+    }
 
     // ----- Step 6: BFB-deterministic global reductions --------------------
 
@@ -3498,25 +3527,28 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // `room/area`, which doesn't algebraically cancel in FP and added two
     // extra roundings per cell. The straightforward `(hi - yc)/cap_g *
     // dM_total` form below matches MCT bit-for-bit.
-    if( dM_total > 0.0 && cap_high_g > 0.0 )
+    if( dM_total > 0.0 && ( mct ? cap_high_g != 0.0 : cap_high_g > 0.0 ) )
     {
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
             const double area = tgtAreas[i];
             const double yc   = solTTagVals[i];
-            if( area > 0.0 )
-                solTTagVals[i] = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
+            if( area > 0.0 || mct ) solTTagVals[i] = yc + ( ( lcl_hi[i] - yc ) / cap_high_g ) * dM_total;
         }
     }
-    else if( dM_total < 0.0 && cap_low_g > 0.0 )
+    else if( dM_total < 0.0 && ( mct ? cap_low_g != 0.0 : cap_low_g > 0.0 ) )
     {
         for( size_t i = 0; i < nTargetDofs; i++ )
         {
             const double area = tgtAreas[i];
             const double yc   = solTTagVals[i];
-            if( area > 0.0 )
-                solTTagVals[i] = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
+            if( area > 0.0 || mct ) solTTagVals[i] = yc + ( ( yc - lcl_lo[i] ) / cap_low_g ) * dM_total;
         }
+    }
+    else if( mct )
+    {
+        // MCT clips inside the two branches above, so with nothing to hand out it keeps the unclipped value
+        solTTagVals = yHigh;
     }
 
     // Final hard clip for floating-point safety, against UNSCALED global
@@ -3533,7 +3565,7 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
     // coastal coverage cells where wghts is tiny but nonzero.
     for( size_t i = 0; i < nTargetDofs; i++ )
     {
-        if( fabs(yLow[i]) < 1E-40 ) continue;
+        if( mct ? yLow[i] == 0.0 : fabs( yLow[i] ) < 1E-40 ) continue;
         if( solTTagVals[i] < g_lo ) solTTagVals[i] = g_lo;
         if( solTTagVals[i] > g_hi ) solTTagVals[i] = g_hi;
     }

@@ -16,6 +16,7 @@
  *     global  CAAS_GLOBAL     as caas, with one pair of bounds for the whole field
  *     caas2   CAAS_LOCAL      with a low-order companion map (ApplyWeightsWithDualMap)
  *     tree2   QLT_TREE        with a low-order companion map
+ *     global2 CAAS_GLOBAL     with a low-order companion map
  *
  * What is checked, for each map:
  *     1. Bits.      Every value on N ranks equals the one-rank value in every bit, for blocks, very
@@ -29,12 +30,13 @@
  *     5. Locality.  tree and rows change fewer cells than caas on Y32_16, and put less of the
  *                   correction on cells that are not next to a violation.
  *     6. Types.     Unsupported uses and unknown numbers return an error instead of a wrong field. The
- *                   numbers keep their meaning. With two maps both CAAS types give the same bits.
+ *                   numbers keep their meaning.
  *     7. Ghosts.    At order 1 every type gives equal bits without ghost cells. Above that, caas, tree and
  *                   rows take their bounds from neighbours too and are refused without a ghost layer.
  *     8. Coverage.  With a source mesh that leaves part of the target uncovered: equal bits, mass and bounds
  *                   hold, and cells that nothing covers stay zero.
- *     9. MCT.       The CAAS with two maps has the bits of E3SM's MCT driver, on any partition.
+ *     9. MCT.       CAAS_GLOBAL with two maps has the bits of E3SM's MCT driver, on any partition: with
+ *                   and without normalization, with tiny fractions and values, and it stops on a NaN.
  *
  * Run it on 1, 2, 4 and 5 ranks. Without MPI the checks of 1 are skipped.
  */
@@ -55,7 +57,7 @@ namespace
 {
 
 // names of kMethods in the output
-const char* const kMethodName[kNumMethods] = { "none", "caas", "tree", "rows", "global", "caas2", "tree2" };
+const char* const kMethodName[kNumMethods] = { "none", "caas", "tree", "rows", "global", "caas2", "tree2", "global2" };
 
 // ------------------------------------------------------------------------------------------------
 // Checks
@@ -64,6 +66,12 @@ const char* const kMethodName[kNumMethods] = { "none", "caas", "tree", "rows", "
 bool same_bits( double a, double b )
 {
     return 0 == std::memcmp( &a, &b, sizeof( double ) );
+}
+
+// Two-map CAAS_GLOBAL returns an error for a NaN, as the MCT driver stops. Check 9 looks at that.
+bool refuses( int method, int field )
+{
+    return method == mGlobal2 && field == kNaN;
 }
 
 // What one rank gives, in global id order, and what the quality checks need to know about the mesh.
@@ -91,8 +99,8 @@ Reference serial( const GlobalMesh& src,
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
         {
-            REQUIRE( r.apply( field[f], kMethods[m], y ) );
             std::vector< double > g( nt );
+            if( !refuses( m, f ) ) REQUIRE( r.apply( field[f], kMethods[m], y ) );
             for( size_t i = 0; i < y.size(); ++i )
                 g[r.tgtGid[i] - 1] = y[i];
             ref.y[m].push_back( g );
@@ -267,8 +275,8 @@ void check_parallel( const Reference& ref,
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
         {
-            // the two-map CAAS puts a NaN into its global sums, and what comes out depends on the partition
-            if( m == mCaas2 && f == kNaN ) continue;
+            // the two-map CAAS_LOCAL puts a NaN into its global sums, and what comes out depends on the partition
+            if( refuses( m, f ) || ( m == mCaas2 && f == kNaN ) ) continue;
             REQUIRE( r.apply( field[f], kMethods[m], y ) );
             int differ = 0;
             for( size_t i = 0; i < y.size(); ++i )
@@ -323,16 +331,6 @@ void check_refusals( const GlobalMesh& src, const GlobalMesh& tgt, const std::ve
         CHECK( MB_SUCCESS != TempestOnlineMap::GetLimiterType( number, type ) && type == TempestOnlineMap::CAAS_LOCAL,
                "number %d was accepted", number );
     }
-
-    // With two maps the maps set the bounds, so both CAAS types are the same filter.
-    std::vector< double > y2;
-    const Method global2 = { TempestOnlineMap::CAAS_GLOBAL, true };
-    REQUIRE( r.apply( field, kMethods[mCaas2], y2 ) );
-    REQUIRE( r.apply( field, global2, y ) );
-    int differ = 0;
-    for( size_t i = 0; i < y.size(); ++i )
-        differ += !same_bits( y[i], y2[i] );
-    CHECK( differ == 0, "two maps: CAAS_GLOBAL differs from CAAS_LOCAL in %d of %d values", differ, (int)y.size() );
 }
 
 // One remap on one rank, and the same on all of them with scattered cells and no more ghost layers than given.
@@ -374,7 +372,7 @@ void check_ghosts( const GlobalMesh& src, const GlobalMesh& tgt, const std::vect
     Pair first( src, tgt, 1, 0 );
     for( int m = 0; m < kNumMethods; ++m )
         for( int f = 0; f < kNumFields; ++f )
-            if( m != mCaas2 || f != kNaN ) first.compare( field[f], m, "order 1, no ghosts" );
+            if( !refuses( m, f ) && ( m != mCaas2 || f != kNaN ) ) first.compare( field[f], m, "order 1, no ghosts" );
 #ifdef MOAB_HAVE_MPI
     if( g_size == 1 ) return;
     Remap without( src, tgt, 2, Blocks, MPI_COMM_WORLD, 0 );
@@ -454,34 +452,56 @@ void check_partial_coverage( const GlobalMesh& whole, const GlobalMesh& tgt )
     }
 }
 
-// Check 9. The CAAS with two maps has to give the bits of seq_nlmap_avNormArr in E3SM's MCT driver, on any
-// partition. Improve the one-map path as you like, but do not route two maps through it: this check is here to
-// stop that. The reference is a transcription of the Fortran, mct_nlmap() in limiter_remap_utils.hpp.
+// Check 9. CAAS_GLOBAL with two maps has to give the bits of seq_nlmap_avNormArr in E3SM's MCT driver, on any
+// partition. The other types are free to differ and to improve: do not route this one through their code.
+// The reference is a transcription of the Fortran, mct_nlmap() in limiter_remap_utils.hpp.
 void check_mct( const GlobalMesh& src, const GlobalMesh& tgt, int order, const std::vector< std::vector< double > >& field )
 {
     Pair p( src, tgt, order, order + 1 );
     const SparseRows high = p.one.rows( false ), low = p.one.rows( true );
     const std::vector< double > area = p.one.targetAreas();
-    std::vector< double > ones( src.cell.size(), 1.0 ), coast( src.cell.size() );
-    for( size_t s = 0; s < coast.size(); ++s )  // zeros, ones and fractions in between
-        coast[s] = std::min( 1.0, std::max( 0.0, 0.5 + 0.8 * src.node[src.cell[s][0]][0] ) );
-    for( const std::vector< double >& frac : { ones, coast } )
+    const size_t ns                  = src.cell.size();
+    std::vector< double > ones( ns, 1.0 ), coast( ns ), tiny( ns );
+    for( size_t s = 0; s < ns; ++s )  // zeros, ones and fractions in between
     {
-        p.one.setNorm( frac );
-        p.all.setNorm( frac );
-        for( int f = 0; f <= kNumFields; ++f )
+        coast[s] = std::min( 1.0, std::max( 0.0, 0.5 + 0.8 * src.node[src.cell[s][0]][0] ) );
+        tiny[s]  = s % 7 ? coast[s] : 1e-25;
+    }
+    std::vector< std::vector< double > > fields( field );
+    fields.push_back( std::vector< double >( ns, 7.25 ) );
+    fields.push_back( field[kY22] );
+    for( double& v : fields.back() )
+        v *= 1e-45;
+    // no normalization comes first, because it means that there is no norm8wt tag yet
+    for( const std::vector< double >& frac : { std::vector< double >(), ones, coast, tiny } )
+    {
+        if( !frac.empty() )
         {
-            if( f == kNaN ) continue;  // the MCT driver stops the run
-            std::vector< double > x = f < kNumFields ? field[f] : std::vector< double >( src.cell.size(), 7.25 );
-            for( size_t s = 0; s < x.size(); ++s )
+            p.one.setNorm( frac );
+            p.all.setNorm( frac );
+        }
+        for( size_t f = 0; f < fields.size(); ++f )
+        {
+            std::vector< double > x = fields[f], y;
+            for( size_t s = 0; s < frac.size(); ++s )
                 x[s] *= frac[s];
             const std::vector< double > want = mct_nlmap( high, low, area, x, frac );
-            const std::vector< double > have = p.compare( x, mCaas2, "normalized two-map CAAS" );
+            CHECK( want.empty() == ( f == kNaN ), "the reference stops for field %d, or does not stop for NaN",
+                   (int)f );
+            if( want.empty() )
+            {
+                CHECK( MB_SUCCESS != p.one.apply( x, kMethods[mGlobal2], y ) &&
+                           MB_SUCCESS != p.all.apply( x, kMethods[mGlobal2], y ),
+                       "%s", "two-map CAAS_GLOBAL went on after a NaN" );
+                continue;
+            }
+            const std::vector< double > have = p.compare( x, mGlobal2, "two-map CAAS_GLOBAL" );
             int differ = 0;
             for( size_t t = 0; t < want.size(); ++t )
                 differ += !same_bits( want[t], have[t] );
-            CHECK( differ == 0, "two-map CAAS, field %d: %d of %d values differ from the MCT algorithm", f, differ,
-                   (int)want.size() );
+            CHECK( differ == 0,
+                   "two-map CAAS_GLOBAL, order %d, field %d: %d of %d values differ from the MCT algorithm", order,
+                   (int)f, differ, (int)want.size() );
         }
     }
 }
@@ -544,6 +564,8 @@ int main( int argc, char** argv )
         check_refusals( cs, hex, onCs[kCylinders] );
         check_ghosts( cs, hex, onCs );
         check_partial_coverage( cs, hex );
+        if( !g_rank ) printf( "\n(errors about NaN in CAAS_GLOBAL are expected here)\n" ), fflush( stdout );
+        check_mct( cs, hex, 1, onCs );
         check_mct( cs, hex, 3, onCs );
         check_mct( hex, cs, 2, onHex );
     }

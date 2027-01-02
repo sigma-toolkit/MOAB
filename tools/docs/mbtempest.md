@@ -152,7 +152,7 @@ When pairing two different discretizations you must give `--method`, `--order`, 
 | Monotone map | `--monotonicity 1` |
 | Check the bounded (CAAS) application of a map | `--weights --verify --limiter 2` |
 | The same with a local correction | `--weights --verify --limiter 3` (or 4) |
-| MCT-style nonlinear "dual map" CAAS, BfB across rank counts | Compute a low-order monotone map and a high-order map separately, then apply with `--limiter 2`. The iMOAB driver applies these as a `dualMapPID` — see `test/parallel/imoab_dualmap_caas.cpp`. |
+| MCT-style nonlinear "dual map" CAAS, BfB across rank counts | Compute a low-order monotone map and a high-order map separately, then apply with filter type 1 (`CAAS_GLOBAL`). The iMOAB driver applies these as a `dualMapPID` — see `test/parallel/imoab_dualmap_caas.cpp`. |
 
 ## Parallel execution
 

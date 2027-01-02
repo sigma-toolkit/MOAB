@@ -6662,7 +6662,7 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
         for( size_t i = 0; i < srcTagHandles.size(); i++ )
         {
             // Apply high-order projection with dual-map CAAS bounds from low-order map
-            // Types 1 and 2 are the same CAAS here, because the pair of maps sets the bounds
+            // The pair of maps sets the bounds. Type 1 has to give the bits of E3SM's MCT driver
             MB_CHK_ERR(
                 weightMap->ApplyWeightsWithDualMap( srcTagHandles[i], tgtTagHandles[i], loWeightMap, caasType ) );
         }

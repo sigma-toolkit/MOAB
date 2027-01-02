@@ -105,9 +105,10 @@ class TempestOnlineMap : public OfflineMap
     ///                cells around them, because such a map may rightly leave the range of the overlapped ones.
     ///                This needs a ghost layer in the coverage mesh. Without it the limiter returns an error.
     ///
-    /// With a low-order companion map (ApplyWeightsWithDualMap) the pair of maps fixes the bounds, so the two
-    /// CAAS types are one and the same method there. RULE: that method replicates the nonlinear map of E3SM's MCT
-    /// driver bit for bit. Improve the one-map path only, and keep the two apart.
+    /// With a low-order companion map (ApplyWeightsWithDualMap) every type has one pair of bounds per target
+    /// cell, from its row in the high-order map. This holds for CAAS_GLOBAL too, in spite of the name.
+    /// RULE: CAAS_GLOBAL with two maps replicates the nonlinear map of E3SM's MCT driver bit for bit, and must
+    /// not change. CAAS_LOCAL is the same method today, apart from corner cases, and may be improved.
     ///
     /// Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
     enum CAASType
@@ -584,8 +585,9 @@ class TempestOnlineMap : public OfflineMap
     ///		Apply the high-order weight matrix onto the source vector (tag), and then enforce
     ///     bounds computed from the stencil of a separate low-order weight map using the
     ///     Clip-And-Assured-Sum (CAAS) algorithm. This implements the dual-map nonlinear
-    ///     remapping pattern used in E3SM coupling. The CAAS has to give the bits of
-    ///     seq_nlmap_avNormArr in E3SM's driver-mct. limiter_remap_test checks that.
+    ///     remapping pattern used in E3SM coupling. CAAS_GLOBAL has to give the bits of
+    ///     seq_nlmap_avNormArr in E3SM's driver-mct. limiter_remap_test checks that. It returns an error
+    ///     if a NaN or an infinity reaches the target. The tag then holds the plain projection.
     ///     \p loWeightMap provides the low-order (monotone) map whose per-row stencil defines
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.

@@ -21,14 +21,13 @@ One number means the same limiter in `mbtempest --limiter`, in the filter type o
 
 Any other number is an error.
 
-**With two maps** (iMOAB, a high-order map with a low-order companion) the pair of maps sets the bounds.
-So 1 and 2 are one and the same method there, in every bit. This is the CAAS of the E3SM coupler, which
-passes 2.
+**With two maps** (iMOAB, a high-order map with a low-order companion) every type has one pair of bounds per
+target cell, from its row in the high-order map. This holds for `CAAS_GLOBAL` too, in spite of the name: global
+are the mass fix and a last clip to the range of the whole field.
 
-**Rule for two maps.** The CAAS there replicates `seq_nlmap_avNormArr` of E3SM's MCT driver bit for bit. Its
-bounds and its arithmetic must not change. The one-map path has no such tie and can be improved. The two
-have separate code for that reason, and `limiter_remap_test` checks the two-map path against a
-transcription of the Fortran. The cases where the two still differ are listed in
+**Rule for two maps.** `CAAS_GLOBAL` (1) replicates `seq_nlmap_avNormArr` of E3SM's MCT driver bit for bit, and its
+results must not change. `limiter_remap_test` checks it against a transcription of the Fortran. `CAAS_LOCAL` (2) is
+not tied to the driver. Today it is the same method apart from corner cases, and it may be improved. See
 [Two maps and the MCT driver](#two-maps-and-the-mct-driver).
 
 **Coming from an older MOAB:**
@@ -37,7 +36,8 @@ transcription of the Fortran. The cases where the two still differ are listed in
   in the last bits only (at most 1.6e-16 of the field maximum in 30 comparisons on one rank).
 - 2 on one map above order 1 has wider bounds, so its values change visibly: by 1e-7 to 4e-2 of the field
   maximum at order 3. It now needs a ghost layer there and returns an error without one.
-- With two maps nothing moved.
+- With two maps, 2 did not move. 1 moved in the last bits for a map without `norm8wt`, and changed for fractions
+  below 1e-20. It returns an error for a NaN.
 - 3 was `CAAS_LOCAL_ADJACENT` and 4 was `CAAS_QLT`. Both are gone. **A script that passes 3 or 4 still
   runs, with another limiter.** The old `CAAS_QLT` was not the tree algorithm of the QLT paper. It changed
   with the partition by up to 4e-2 in relative terms and gave NaN for fields with flat regions.
@@ -56,7 +56,7 @@ What each path supports:
 
 | | One map computed online (FV to FV) | Two maps, computed or read from files |
 |---|---|---|
-| CAAS (1, 2) | yes | yes, 1 and 2 are the same |
+| CAAS (1, 2) | yes | yes, 1 for the bits of E3SM's MCT driver |
 | Tree (3) | yes | yes |
 | Rows (4) | yes | refused |
 
@@ -158,21 +158,25 @@ to the range of the whole field, and prints nothing. Mass can be lost in that la
   for most of the field. These are still inside their bounds and **no message is printed**. Row
   projection confines the damage to cells near the bad one.
 - **NaN.** Cells that a NaN reaches stay NaN, the others are limited as usual, and the mass of the NaN
-  cells is left out. The exception is CAAS with two maps. It puts the NaN into its sums, and its other cells
-  can then change with the partition.
+  cells is left out. CAAS with two maps is the exception. `CAAS_GLOBAL` returns an error on every rank.
+  `CAAS_LOCAL` puts the NaN into its sums, and its other cells can then change with the partition.
 
 ## Two maps and the MCT driver
 
 The E3SM source itself (`seq_nlmap_mod.F90` and `shr_reprosum_mod.F90`, with MCT) was run on the maps, areas and
-fields of MOAB: five map pairs, orders 2 to 4, eleven fields, on 1 and 3 ranks.
+fields of MOAB: five map pairs, orders 2 to 4, eleven fields, on 1 and 3 ranks. Each was run without `norm8wt`,
+with `norm8wt` one, with coastal fractions, and with fractions of 1e-25.
 
-- **Normalized maps**, with `norm8wt` one or a coastal fraction: every value above 1e-40 has the same bits.
-- **Without `norm8wt`:** last bits differ, by up to 4e-16. MOAB multiplies the bounds by the row sums of the
-  low-order map, and the driver leaves them alone.
-- **Fractions below 1e-20 and field values below 1e-40** count as zero in MOAB and not in the driver.
-- **NaN:** the driver stops the run, unless `reprosum_allow_infnan` is set. MOAB goes on.
-- **State maps** (`smap`, `vmap`): the driver only clips them to the local bounds. MOAB restores the mass
-  as well, for any map that gets a filter type of 1 or 2.
+- **`CAAS_GLOBAL`** had the bits of the driver in every value of these 220 runs. A NaN stops both.
+- **`CAAS_LOCAL`** has the same bits with `norm8wt` one or coastal, for values above 1e-40. Without `norm8wt` its
+  last bits differ. It takes fractions below 1e-20 for zero.
+
+What `CAAS_GLOBAL` does not cover:
+
+- **State maps** (`smap`, `vmap`): the driver only clips them to the local bounds. MOAB restores the mass as well.
+- **`nlmaps_atm2srf_conserve`**: this variant of the driver is not in MOAB.
+- **A `norm8wt` tag left from an earlier call.** MOAB takes a map for normalized if the tag exists. For a map
+  without normalization the tag must not exist.
 
 ## Accuracy, locality and cost
 
@@ -208,7 +212,7 @@ for 92,162 cells. How that compares with two reductions on thousands of ranks ha
 | Test | What it covers |
 |---|---|
 | `repro_limiter_test` | `ReproLimiter` on synthetic data: bits, mass, bounds, infeasible bounds, NaN, 1e30, cells owned twice |
-| `limiter_remap_test` | whole remaps on meshes built in memory. Prints the table above for two small maps and checks bits, bounds, mass, accuracy order, locality, partly covered targets, and two maps against the MCT algorithm |
+| `limiter_remap_test` | whole remaps on meshes built in memory. Prints the table above for two small maps and checks bits, bounds, mass, accuracy order, locality, partly covered targets, and `CAAS_GLOBAL` with two maps against the MCT algorithm |
 | `imoab_dualmap_caas_bfb.sh` | maps read from files, CAAS and tree, through iMOAB |
 
 The first two run on 1, 2, 4 and 5 ranks with `ctest -R "repro_limiter|limiter_remap"`. Each compares

@@ -223,7 +223,7 @@ typedef std::vector< std::vector< std::pair< int, double > > > SparseRows;
 
 /**
  * Transcription of seq_nlmap_avNormArr and sMat_avMult_and_calc_bounds, driver-mct/main/seq_nlmap_mod.F90 of
- * E3SM (A. M. Bradley), for one field of a conservative map with lnorm true and a2s_cons false. On one rank.
+ * E3SM (A. M. Bradley), for one field of a conservative map with a2s_cons false. On one rank.
  * Keep the order of the operations: it decides the last bit. The global sums are exact sums rounded once, for
  * which moab::IntegerReprosum stands in for shr_reprosum_calc.
  *
@@ -231,7 +231,8 @@ typedef std::vector< std::vector< std::pair< int, double > > > SparseRows;
  * \param low   low-order map
  * \param area  aream of the target cells
  * \param x     source field, already multiplied by \p frac
- * \param frac  norm8wt of the source cells
+ * \param frac  norm8wt of the source cells. Empty: a map without normalization, lnorm false
+ * \return       target field, empty where the driver stops the run because a sum has a NaN or an infinity in it
  */
 inline std::vector< double > mct_nlmap( const SparseRows& high,
                                         const SparseRows& low,
@@ -240,19 +241,20 @@ inline std::vector< double > mct_nlmap( const SparseRows& high,
                                         const std::vector< double >& frac )
 {
     const size_t n = high.size();
+    const bool lnorm = !frac.empty();
     std::vector< double > ylow( n, 0.0 ), norm( n, 0.0 ), y( n, 0.0 ), lo( n, 1e300 ), hi( n, -1e300 );
     for( size_t j = 0; j < n; ++j )
     {
         for( const auto& e : low[j] )
         {
             ylow[j] += e.second * x[e.first];
-            norm[j] += e.second * frac[e.first];
+            if( lnorm ) norm[j] += e.second * frac[e.first];
         }
         for( const auto& e : high[j] )
         {
             y[j] += e.second * x[e.first];
-            if( e.second == 0.0 || frac[e.first] == 0.0 ) continue;
-            const double v = x[e.first] / frac[e.first];
+            if( e.second == 0.0 || ( lnorm && frac[e.first] == 0.0 ) ) continue;
+            const double v = lnorm ? x[e.first] / frac[e.first] : x[e.first];
             lo[j]          = std::min( lo[j], v );
             hi[j]          = std::max( hi[j], v );
         }
@@ -264,6 +266,7 @@ inline std::vector< double > mct_nlmap( const SparseRows& high,
     {
         gmin = std::min( gmin, lo[j] );
         gmax = std::max( gmax, hi[j] );
+        if( !lnorm ) continue;
         lo[j] *= norm[j];
         hi[j] *= norm[j];
     }
@@ -285,6 +288,7 @@ inline std::vector< double > mct_nlmap( const SparseRows& high,
         }
         down[j] = ( v - lo[j] ) * area[j];
         up[j]   = ( hi[j] - v ) * area[j];
+        if( !std::isfinite( massLow[j] + massHigh[j] + clip[j] + down[j] + up[j] ) ) return std::vector< double >();
     }
 #ifdef MOAB_HAVE_MPI
     const moab::IntegerReprosum exact( MPI_COMM_SELF );
