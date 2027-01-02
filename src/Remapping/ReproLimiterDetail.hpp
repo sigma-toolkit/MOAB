@@ -32,6 +32,8 @@ namespace limiter_detail
     /// Work arrays of share_mass, kept by the caller so that they are allocated once per sweep.
     struct ShareScratch
     {
+        // used in the ReproLimiter*.cpp files; header-only analysis misses those reads
+        // cppcheck-suppress unusedStructMember
         std::vector< double > breakpoints, zero, inf;
     };
 
