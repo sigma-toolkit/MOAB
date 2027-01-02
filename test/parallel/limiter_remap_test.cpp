@@ -482,7 +482,7 @@ void check_mct( const GlobalMesh& src, const GlobalMesh& tgt, int order, const s
         }
         for( size_t f = 0; f < fields.size(); ++f )
         {
-            std::vector< double > x = fields[f], y;
+            std::vector< double > x = fields[f];
             for( size_t s = 0; s < frac.size(); ++s )
                 x[s] *= frac[s];
             const std::vector< double > want = mct_nlmap( high, low, area, x, frac );
@@ -490,6 +490,7 @@ void check_mct( const GlobalMesh& src, const GlobalMesh& tgt, int order, const s
                    (int)f );
             if( want.empty() )
             {
+                std::vector< double > y;
                 CHECK( MB_SUCCESS != p.one.apply( x, kMethods[mGlobal2], y ) &&
                            MB_SUCCESS != p.all.apply( x, kMethods[mGlobal2], y ),
                        "%s", "two-map CAAS_GLOBAL went on after a NaN" );
