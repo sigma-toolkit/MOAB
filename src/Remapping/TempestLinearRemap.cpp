@@ -511,11 +511,11 @@ static std::vector< size_t > sort_indexes( const std::vector< T >& v )
     return idx;
 }
 
-double moab::TempestOnlineMap::QLTLimiter( int caasIteration,
-                                           std::vector< double >& dataCorrectedField,
-                                           std::vector< double >& dataLowerBound,
-                                           std::vector< double >& dataUpperBound,
-                                           std::vector< double >& dMassDefect )
+double moab::TempestOnlineMap::SpreadRankLocalLimiter( int caasIteration,
+                                                       std::vector< double >& dataCorrectedField,
+                                                       std::vector< double >& dataLowerBound,
+                                                       std::vector< double >& dataUpperBound,
+                                                       std::vector< double >& dMassDefect )
 {
     const size_t nrows = dataCorrectedField.size();
     double dMassL      = 0.0;
@@ -789,7 +789,7 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
     // Compute the adjacent faces to the source face
     // However, calling MOAB to do this does not work correctly as we need ixS to be the index
     // Cannot just iterate over all entities in the source covering mesh
-    if( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT )
+    if( caasType == SPREAD_RANK_LOCAL || caasType == CAAS_LOCAL_ADJACENT )
     {
         if( useMOABAdjacencies )
         {
@@ -826,7 +826,7 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
 #ifndef USE_ComputeAdjacencyRelations
         // Compute the adjacent faces to the target face
         vecSourceOvTarget[ixT].insert( ixS );  // map target face to source face
-        if( ( caasType == CAAS_QLT || caasType == CAAS_LOCAL_ADJACENT ) )
+        if( ( caasType == SPREAD_RANK_LOCAL || caasType == CAAS_LOCAL_ADJACENT ) )
         {
             if( useMOABAdjacencies )
             {
@@ -950,11 +950,12 @@ std::pair< double, double > moab::TempestOnlineMap::ApplyBoundsLimiting( std::ve
             }
         }  // caasType == CAAS_LOCAL
 
-        // Invoke CAAS or QLT application on the map. Both reduce over all ranks, so the decision to
+        // Invoke CAAS or the rank-local spreading on the map. Both reduce over all ranks, so the decision to
         // call them must be the global one taken above, never this rank's own defect: a rank whose
         // share happens to be exactly zero would skip the reduction and mismatch the next one.
-        if( caasType == CAAS_QLT )
-            dMassDiff = QLTLimiter( caasIteration, dataOutDouble, dataLowerBound, dataUpperBound, massVector );
+        if( caasType == SPREAD_RANK_LOCAL )
+            dMassDiff =
+                SpreadRankLocalLimiter( caasIteration, dataOutDouble, dataLowerBound, dataUpperBound, massVector );
         else
             CAASLimiter( dataOutDouble, dataLowerBound, dataUpperBound, dMassDiff );
 

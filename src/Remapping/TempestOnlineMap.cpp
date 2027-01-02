@@ -2523,6 +2523,40 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeights( moab::Tag srcSolutionTag,
     return moab::MB_SUCCESS;
 }
 
+const char* moab::TempestOnlineMap::GetLimiterDescription( CAASType type )
+{
+    switch( type )
+    {
+        case CAAS_NONE:
+            return "no limiter";
+        case CAAS_GLOBAL:
+            return "CAAS, global bounds";
+        case CAAS_LOCAL:
+            return "CAAS, bounds from the overlapped source cells";
+        case CAAS_LOCAL_ADJACENT:
+            return "CAAS, bounds from the overlapped source cells and those around them";
+        case SPREAD_RANK_LOCAL:
+            return "rank-local defect spreading, values depend on the partition (use 5)";
+        case QLT_TREE:
+            return "quasi-local tree-based limiter (QLT), same bits on any rank count";
+        case ROW_PROJECTION:
+            return "row projection, same bits on any rank count";
+        case CAAS_REPRODUCIBLE:
+            return "CAAS, same bits on any rank count";
+    }
+    return "unknown limiter";
+}
+
+moab::ErrorCode moab::TempestOnlineMap::GetLimiterType( int number, CAASType& type )
+{
+    if( number < CAAS_NONE || number > CAAS_REPRODUCIBLE )
+        MB_SET_ERR( MB_UNSUPPORTED_OPERATION, "unknown limiter " << number << ": expected a number from "
+                                                                 << (int)CAAS_NONE << " (none) to "
+                                                                 << (int)CAAS_REPRODUCIBLE );
+    type = static_cast< CAASType >( number );
+    return moab::MB_SUCCESS;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Limiters whose bits do not depend on the partition. The methods live in ReproLimiter; the functions
 // below hand them the cells, bounds and masses of this map. tools/docs/remap_limiters.md is the guide.
@@ -2545,7 +2579,7 @@ moab::ErrorCode moab::TempestOnlineMap::CheckReproLimiter( CAASType type, bool t
     if( m_eInputType != DiscretizationType_FV || m_eOutputType != DiscretizationType_FV || m_meshOverlap == nullptr ||
         m_remapper->point_cloud_source || m_remapper->point_cloud_target )
         MB_SET_ERR( MB_NOT_IMPLEMENTED, "this limiter needs an FV to FV map and its overlap mesh" );
-    if( type == LIMITER_ROWS && m_fvKernelOrder < 1 )
+    if( type == ROW_PROJECTION && m_fvKernelOrder < 1 )
         MB_SET_ERR( MB_NOT_IMPLEMENTED,
                     "the row limiter needs the projection onto each overlap piece, which only maps built online by "
                     "the conservative FV-FV kernel have; use the tree or CAAS limiter for a map read from a file" );
@@ -2594,14 +2628,16 @@ void moab::TempestOnlineMap::ReportLimiter( const ReproLimiter& limiter, ReproLi
     if( firstUse && m_remapper->verbose )
     {
         limiter.GlobalizeReport( report );
-        if( is_root && type == LIMITER_ROWS )  // mass is kept source cell by source cell, there is no global total
-            printf( "Limiter %d: passes %d, cells skipped (not finite) %lld, messages %lld, bytes %lld, reductions %d\n",
-                    (int)type, report.passes, report.skipped, report.messages, report.bytes, report.reductions );
+        if( is_root && type == ROW_PROJECTION )  // mass is kept source cell by source cell, there is no global total
+            printf( "Limiter %d (%s): passes %d, cells skipped (not finite) %lld, messages %lld, bytes %lld, "
+                    "reductions %d\n",
+                    (int)type, GetLimiterDescription( type ), report.passes, report.skipped, report.messages,
+                    report.bytes, report.reductions );
         else if( is_root )
-            printf( "Limiter %d: mass before %.15e, required %.15e, not held by the bounds %.3e, cells skipped "
+            printf( "Limiter %d (%s): mass before %.15e, required %.15e, not held by the bounds %.3e, cells skipped "
                     "(not finite) %lld, messages %lld, bytes %lld, reductions %d\n",
-                    (int)type, report.massBefore, report.massTarget, report.massShortfall, report.skipped,
-                    report.messages, report.bytes, report.reductions );
+                    (int)type, GetLimiterDescription( type ), report.massBefore, report.massTarget,
+                    report.massShortfall, report.skipped, report.messages, report.bytes, report.reductions );
     }
     // Infeasible bounds are never silent, but do not flood the log of a long run either.
     if( holdsMass && shortfall != 0.0 && m_nLimiterWarnings < 10 )
@@ -2667,9 +2703,9 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyReproLimiter( const std::vector< do
         if( lo[i] > hi[i] ) lo[i] = hi[i] = tgtVals[i];  // covered by nothing: leave it
 
     ReproLimiter::Report report;
-    if( type == LIMITER_TREE )
+    if( type == QLT_TREE )
         MB_CHK_ERR( m_overlapLimiter->ApplyTree( lo, hi, ref, tgtVals, &report ) );
-    else if( type == LIMITER_CAAS )
+    else if( type == CAAS_REPRODUCIBLE )
         MB_CHK_ERR( m_overlapLimiter->ApplyCaas( lo, hi, ref, tgtVals, &report ) );
     else
     {
@@ -2709,8 +2745,11 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
                                                                   TempestOnlineMap* loWeightMap,
                                                                   CAASType caasType )
 {
-    if( caasType == LIMITER_ROWS )
+    if( caasType == ROW_PROJECTION )
         MB_SET_ERR( MB_NOT_IMPLEMENTED, "the row limiter needs overlap pieces and does not apply to a pair of maps" );
+    if( caasType == SPREAD_RANK_LOCAL )
+        MB_SET_ERR( MB_NOT_IMPLEMENTED, "limiter 4 (rank-local spreading) does not apply to a pair of maps; use the "
+                                        "tree limiter (5) or any of the CAAS types, which are the same here" );
 
     // Setup entity ranges (same pattern as ApplyWeights(Tag, Tag))
     std::vector< double > solSTagVals, solTTagVals;
@@ -3306,9 +3345,10 @@ moab::ErrorCode moab::TempestOnlineMap::ApplyWeightsWithDualMap( moab::Tag srcSo
 
     // ----- Tree limiter in place of Steps 5 to 9 ---------------------------
     // Same inputs as the CAAS below: the unclipped high-order values, the scaled per-row bounds and the
-    // low-order mass as the required total. LIMITER_CAAS needs no branch, the steps below are already
-    // reproducible. Rows masked in Step 4 are zero and must stay zero, so they carry no area.
-    if( caasType == LIMITER_TREE )
+    // low-order mass as the required total. The CAAS types need no branch: their bounds come from the
+    // maps and the steps below are already reproducible, so they are one method here. Rows masked in
+    // Step 4 are zero and must stay zero, so they carry no area.
+    if( caasType == QLT_TREE )
     {
         std::vector< moab::EntityHandle > cells;
         std::vector< int > own, gids;

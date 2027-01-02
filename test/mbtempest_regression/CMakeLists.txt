@@ -1858,6 +1858,13 @@ foreach(limiter 5 6 7)
     DEPENDS "")
 endforeach()
 
+# A limiter number that does not exist is an error, not "no limiter".
+add_mbtempest_test(NAME mbtempest_remap_unknown_limiter NORECORD
+  ARGS -t 5 -l cs10.h5m -l icod10.h5m -w --verify --limiter 8
+  LABELS "mbtempest_remap;mbtempest_options"
+  DEPENDS "")
+set_tests_properties(mbtempest_remap_unknown_limiter PROPERTIES PASS_REGULAR_EXPRESSION "unknown limiter 8")
+
 # ==============================================================================
 # Category 9: Advanced Options
 # ==============================================================================

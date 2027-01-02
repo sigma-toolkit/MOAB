@@ -10,11 +10,11 @@
  *     Y22, Y32_16, two cosine bells, two slotted cylinders, Y22 + cylinders.
  *
  * Limiters, by the name used in the table this test prints:
- *     caas    LIMITER_CAAS    clip-and-assured-sum, one global correction
- *     tree    LIMITER_TREE    quasi-local tree-based limiter (QLT) on a fixed tree
- *     rows    LIMITER_ROWS    row projection, mass moves inside one source cell only
- *     caas2   CAAS_LOCAL      with a low-order companion map (ApplyWeightsWithDualMap)
- *     tree2   LIMITER_TREE    with a low-order companion map
+ *     caas    CAAS_REPRODUCIBLE  clip-and-assured-sum, one global correction
+ *     tree    QLT_TREE           quasi-local tree-based limiter (QLT) on a fixed tree
+ *     rows    ROW_PROJECTION     row projection, mass moves inside one source cell only
+ *     caas2   CAAS_LOCAL         with a low-order companion map (ApplyWeightsWithDualMap)
+ *     tree2   QLT_TREE           with a low-order companion map
  *
  * What is checked, for each map:
  *     1. Bits.      Every value on N ranks equals the one-rank value in every bit, for blocks, very
@@ -27,8 +27,9 @@
  *                   is far from caas.
  *     5. Locality.  tree and rows change fewer cells than caas on Y32_16, and put less of the
  *                   correction on cells that are not next to a violation.
- *     6. Refusals.  Unsupported uses return an error instead of a wrong field.
- *     7. Old modes. CAAS_GLOBAL and CAAS_LOCAL run to the end when a rank has no mass defect of
+ *     6. Types.     Unsupported uses and unknown numbers return an error instead of a wrong field. The
+ *                   numbers keep their meaning. With two maps every CAAS type gives the same bits.
+ *     7. Old types. CAAS_GLOBAL and CAAS_LOCAL run to the end when a rank has no mass defect of
  *                   its own, and agree with one rank to roundoff. They are not expected to be
  *                   bit-for-bit. Before the collective was made unconditional this aborted.
  *                   Left out where a rank owns no target cell, which they do not support.
@@ -99,9 +100,9 @@ struct Method
     bool dual;  // apply with the low-order companion map
 };
 const Method kMethods[] = {
-    { "none", TempestOnlineMap::CAAS_NONE, false },    { "caas", TempestOnlineMap::LIMITER_CAAS, false },
-    { "tree", TempestOnlineMap::LIMITER_TREE, false }, { "rows", TempestOnlineMap::LIMITER_ROWS, false },
-    { "caas2", TempestOnlineMap::CAAS_LOCAL, true },   { "tree2", TempestOnlineMap::LIMITER_TREE, true } };
+    { "none", TempestOnlineMap::CAAS_NONE, false }, { "caas", TempestOnlineMap::CAAS_REPRODUCIBLE, false },
+    { "tree", TempestOnlineMap::QLT_TREE, false },  { "rows", TempestOnlineMap::ROW_PROJECTION, false },
+    { "caas2", TempestOnlineMap::CAAS_LOCAL, true }, { "tree2", TempestOnlineMap::QLT_TREE, true } };
 const int kNumMethods = 6;
 enum
 {
@@ -502,11 +503,46 @@ void check_refusals( const GlobalMesh& src, const GlobalMesh& tgt, const std::ve
 #else
     Remap r( src, tgt, 2, Blocks );
 #endif
-    if( !g_rank ) printf( "\n(two error messages about limiters are expected here)\n" ), fflush( stdout );
+    if( !g_rank ) printf( "\n(five error messages about limiters are expected here)\n" ), fflush( stdout );
     std::vector< double > y;
-    const Method rowsWithTwoMaps = { "rows2", TempestOnlineMap::LIMITER_ROWS, true };
+    const Method rowsWithTwoMaps   = { "rows2", TempestOnlineMap::ROW_PROJECTION, true };
+    const Method spreadWithTwoMaps = { "spread2", TempestOnlineMap::SPREAD_RANK_LOCAL, true };
     CHECK( MB_SUCCESS != r.apply( field, rowsWithTwoMaps, y ), "%s", "rows accepted a pair of maps" );
-    CHECK( MB_SUCCESS != r.applyTransposed( TempestOnlineMap::LIMITER_TREE ), "%s", "tree accepted a transposed map" );
+    CHECK( MB_SUCCESS != r.apply( field, spreadWithTwoMaps, y ), "%s", "type 4 accepted a pair of maps" );
+    CHECK( MB_SUCCESS != r.applyTransposed( TempestOnlineMap::QLT_TREE ), "%s", "tree accepted a transposed map" );
+
+    // The numbers that mbtempest and iMOAB take. They are fixed, because callers pass them as integers.
+    const TempestOnlineMap::CAASType types[] = {
+        TempestOnlineMap::CAAS_NONE,           TempestOnlineMap::CAAS_GLOBAL,       TempestOnlineMap::CAAS_LOCAL,
+        TempestOnlineMap::CAAS_LOCAL_ADJACENT, TempestOnlineMap::SPREAD_RANK_LOCAL, TempestOnlineMap::QLT_TREE,
+        TempestOnlineMap::ROW_PROJECTION,      TempestOnlineMap::CAAS_REPRODUCIBLE };
+    for( int number = 0; number < 8; ++number )
+    {
+        TempestOnlineMap::CAASType type = TempestOnlineMap::CAAS_NONE;
+        CHECK( MB_SUCCESS == TempestOnlineMap::GetLimiterType( number, type ) && type == types[number],
+               "number %d gives type %d", number, (int)type );
+    }
+    for( int number : { -1, 8 } )
+    {
+        TempestOnlineMap::CAASType type = TempestOnlineMap::CAAS_LOCAL;
+        CHECK( MB_SUCCESS != TempestOnlineMap::GetLimiterType( number, type ) && type == TempestOnlineMap::CAAS_LOCAL,
+               "number %d was accepted", number );
+    }
+
+    // With two maps the maps set the bounds, so every CAAS type is the same filter.
+    std::vector< double > y2;
+    REQUIRE( r.apply( field, kMethods[mCaas2], y2 ) );
+    for( auto type : { TempestOnlineMap::CAAS_GLOBAL, TempestOnlineMap::CAAS_LOCAL_ADJACENT,
+                       TempestOnlineMap::CAAS_REPRODUCIBLE } )
+    {
+        const Method m = { "caas2", type, true };
+        REQUIRE( r.apply( field, m, y ) );
+        int differ = 0;
+        for( size_t i = 0; i < y.size(); ++i )
+            differ += !same_bits( y[i], y2[i] );
+        CHECK( differ == 0, "two maps: type %d differs from CAAS_LOCAL in %d of %d values", (int)type, differ,
+               (int)y.size() );
+    }
 }
 
 // The reference is needed in every bit on every rank; one rank computes it.

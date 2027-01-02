@@ -4,21 +4,39 @@ A high-order conservative map overshoots near sharp features: a tracer between 0
 at 1.05. A limiter moves the projected field back inside bounds taken from the source field and keeps
 the global mass. It is applied to the field after the projection. The weights of the map never change.
 
-MOAB has two generations of limiters. All are off by default.
+All limiters are off by default.
 
-| `mbtempest --limiter`, iMOAB filter type | `TempestOnlineMap::CAASType` | Method | Same bits on any rank count |
-|---|---|---|---|
-| 0 | `CAAS_NONE` | no limiter | yes |
-| 1, 2, 3 | `CAAS_GLOBAL`, `CAAS_LOCAL`, `CAAS_LOCAL_ADJACENT` | clip and assured sum (CAAS) | no, last bits differ |
-| 4 (`mbtempest` only) | `CAAS_QLT` | spreads each defect over neighbours on the same rank | **no, values differ** |
-| 5 | `LIMITER_TREE` | quasi-local tree-based limiter (QLT) | **yes** |
-| 6 | `LIMITER_ROWS` | row projection | **yes** |
-| 7 | `LIMITER_CAAS` | CAAS with reproducible sums | **yes** |
-| 1, 2 or 3 with two maps (iMOAB) | `ApplyWeightsWithDualMap` | CAAS of the E3SM coupler | yes |
+## The types
 
-Modes 1 to 4 are kept as they were. Mode 4 is not the tree algorithm of the QLT paper. Its result
-changes with the partition by up to 4e-2 in relative terms in the study below, and it gave NaN for fields
-with flat regions. Use 5 instead.
+One number means the same limiter in `mbtempest --limiter`, in the filter type of iMOAB and in
+`TempestOnlineMap::CAASType`. The prefix of the name is the method.
+
+| Number | Name | Method | Bounds with one map | Same bits on any rank count, one map |
+|---|---|---|---|---|
+| 0 | `CAAS_NONE` | no limiter | | yes |
+| 1 | `CAAS_GLOBAL` | clip and assured sum (CAAS) | one pair for the whole field | no, last bits differ |
+| 2 | `CAAS_LOCAL` | CAAS | source cells under the target cell | no, last bits differ |
+| 3 | `CAAS_LOCAL_ADJACENT` | CAAS | those and the cells around them, one more ring per iteration | no, last bits differ |
+| 4 | `SPREAD_RANK_LOCAL` | spreads each defect over neighbours on the same rank | as 3 | **no, values differ** |
+| 5 | `QLT_TREE` | quasi-local tree-based limiter (QLT) | as 2 and, above order 1, one ring of cells around them | **yes** |
+| 6 | `ROW_PROJECTION` | row projection | as 5 | **yes** |
+| 7 | `CAAS_REPRODUCIBLE` | CAAS with integer sums | as 5 | **yes** |
+
+Any other number is an error.
+
+**With two maps** (iMOAB, a high-order map with a low-order companion) the pair of maps sets the bounds,
+and the CAAS there has always used integer sums. So 1, 2, 3 and 7 are one and the same method, in every
+bit, and their result does not depend on the rank count. This is the CAAS of the E3SM coupler, which
+passes 2.
+
+**2 and 7 are not merged for one map.** 7 is what 2 would be with reproducible sums, but moving 2 to it
+would change the last bits of existing results.
+
+**Type 4 is kept for old scripts only.** It used to be called `CAAS_QLT`, and that name still compiles, but
+it is not the tree algorithm of the QLT paper. Its result changes with the partition by up to 4e-2 in
+relative terms in the study below, and it gave NaN for fields with flat regions. Use 5 instead.
+`mbtempest` runs it with a warning. iMOAB never ran it and now says so with an error. It is also refused
+with two maps.
 
 ## Which one to use
 
@@ -35,7 +53,7 @@ What each path supports:
 |---|---|---|
 | Tree (5) | yes | yes |
 | Rows (6) | yes | refused |
-| CAAS (7) | yes | yes, this is the existing CAAS |
+| CAAS (7) | yes | yes, the same as 1, 2 and 3 |
 
 Other discretizations, point clouds and transposed maps are refused with an error before any field is
 changed. Order above 1 needs ghost layers, which `mbtempest` adds by itself.
@@ -54,7 +72,7 @@ int filter = 5;
 iMOAB_ApplyScalarProjectionWeights( pid, &filter, "ho_scalar", "src_field", "tgt_field" );
 
 // C++
-map.ApplyWeights( srcTag, tgtTag, false, moab::TempestOnlineMap::LIMITER_TREE );
+map.ApplyWeights( srcTag, tgtTag, false, moab::TempestOnlineMap::QLT_TREE );
 ```
 
 `moab::ReproLimiter` (`src/moab/Remapping/ReproLimiter.hpp`) is the class underneath. It takes plain
@@ -67,7 +85,7 @@ upwards and *a (y - lo)* downwards.
 
 **Bounds.** With one map: the smallest and largest source value among the source cells that *i*
 overlaps and, for order above 1, the cells that share a vertex with those. With two maps: the source
-values in the whole row of the high-order map, as in the existing CAAS. Results on the two paths are
+values in the whole row of the high-order map, for the tree as for CAAS. Results on the two paths are
 therefore not comparable with each other. In the study, the choice of bounds changed the error more
 than the choice of method.
 
@@ -126,7 +144,7 @@ source values as bounds, apart from roundoff.
   for most of the field. These are still inside their bounds and **no message is printed**. Row
   projection confines the damage to cells near the bad one.
 - **NaN.** With 5, 6 and 7 the cells that a NaN reaches stay NaN, the others are limited as usual, and
-  the mass of the NaN cells is left out. The existing CAAS with two maps puts the NaN into its sums. Its
+  the mass of the NaN cells is left out. CAAS with two maps (1, 2, 3 and 7) puts the NaN into its sums. Its
   other cells can then change with the partition.
 
 ## Accuracy, locality and cost

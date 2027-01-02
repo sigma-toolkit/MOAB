@@ -94,25 +94,50 @@ class TempestOnlineMap : public OfflineMap
         DiscretizationType_PCLOUD = 3
     };
 
-    // Type of limiter
+    /// Nonlinear limiter applied to a projected field. The number is the one that `mbtempest --limiter` and
+    /// the filter_type of iMOAB take. Numbers are never reused, because callers such as E3SM pass them.
+    ///
+    /// The prefix names the method. The CAAS types all clip and then share out the missing mass. They differ
+    /// in where the bounds come from and in how the sums are formed:
+    ///
+    ///   type                 bounds with one map                            sums
+    ///   CAAS_GLOBAL          smallest and largest source value              floating point
+    ///   CAAS_LOCAL           source cells under the target cell             floating point
+    ///   CAAS_LOCAL_ADJACENT  the same and the cells around them, one ring   floating point
+    ///                        more in every iteration
+    ///   CAAS_REPRODUCIBLE    as CAAS_LOCAL at order 1, with the cells       integer, same bits on any
+    ///                        around them above order 1                      partition
+    ///
+    /// With a low-order companion map (ApplyWeightsWithDualMap) the pair of maps fixes the bounds and the
+    /// sums are always integer. The four CAAS types are then one and the same method.
+    ///
+    /// QLT_TREE, ROW_PROJECTION and CAAS_REPRODUCIBLE take the same bounds and give the same bits on any
+    /// rank count and partition. Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
     enum CAASType
     {
-        CAAS_NONE           = 0,
-        CAAS_GLOBAL         = 1,
-        CAAS_LOCAL          = 2,
-        CAAS_LOCAL_ADJACENT = 3,
-        CAAS_QLT            = 4,  ///< spreads each defect over neighbours on the same rank: depends on the partition
-        // The result of these three has the same bits on any rank count and partition. One pass, no iteration.
-        // Method: ReproLimiter.hpp. How to choose: tools/docs/remap_limiters.md.
-        LIMITER_TREE = 5,  ///< quasi-local tree-based limiter (QLT) over the target cells
-        LIMITER_ROWS = 6,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
-        LIMITER_CAAS = 7   ///< clip-and-assured-sum with reproducible sums
+        CAAS_NONE           = 0,  ///< no limiter
+        CAAS_GLOBAL         = 1,  ///< CAAS, one pair of bounds for the whole field
+        CAAS_LOCAL          = 2,  ///< CAAS, bounds from the source cells under the target cell
+        CAAS_LOCAL_ADJACENT = 3,  ///< CAAS, bounds from those cells and the ones around them
+        SPREAD_RANK_LOCAL   = 4,  ///< spreads each defect over neighbours on the same rank. Values depend on the
+                                  ///< partition and can be NaN. Kept for old scripts, use QLT_TREE instead
+        QLT_TREE            = 5,  ///< quasi-local tree-based limiter (QLT) over the target cells
+        ROW_PROJECTION      = 6,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
+        CAAS_REPRODUCIBLE   = 7,  ///< CAAS with integer sums
+        CAAS_QLT            = SPREAD_RANK_LOCAL  ///< old name of 4, which is not the tree method of the QLT paper
     };
+
+    /// Turn a limiter number into its type. Any other number than those above is an error, which names the valid
+    /// ones, and leaves \p type alone. The one lookup behind mbtempest and iMOAB.
+    static moab::ErrorCode GetLimiterType( int number, CAASType& type );
+
+    /// A few words that say what a limiter does, for messages and help texts.
+    static const char* GetLimiterDescription( CAASType type );
 
     /// True for the limiters implemented by ReproLimiter, whose bits do not depend on the partition.
     static bool IsReproLimiter( CAASType type )
     {
-        return type == LIMITER_TREE || type == LIMITER_ROWS || type == LIMITER_CAAS;
+        return type == QLT_TREE || type == ROW_PROJECTION || type == CAAS_REPRODUCIBLE;
     }
 
     ///	<summary>
@@ -599,11 +624,13 @@ class TempestOnlineMap : public OfflineMap
     ///	<summary>
     ///		Apply the high-order weight matrix onto the source vector (tag), and then enforce
     ///     bounds computed from the stencil of a separate low-order weight map using the
-    ///     Clip-And-Assert-Sum (CAAS) algorithm. This implements the dual-map nonlinear
+    ///     Clip-And-Assured-Sum (CAAS) algorithm. This implements the dual-map nonlinear
     ///     remapping pattern used in E3SM coupling.
     ///     \p loWeightMap provides the low-order (monotone) map whose per-row stencil defines
     ///     the min/max bounds. The CAAS filter clips the high-order result to those bounds
     ///     and redistributes mass proportionally to maintain conservation.
+    ///     \p caasType: every CAAS type gives this same filter, in every bit. QLT_TREE puts the tree in its
+    ///     place. SPREAD_RANK_LOCAL and ROW_PROJECTION do not apply to a pair of maps and are an error.
     ///	</summary>
     moab::ErrorCode ApplyWeightsWithDualMap( moab::Tag srcSolutionTag,
                                              moab::Tag tgtSolutionTag,
@@ -687,11 +714,11 @@ class TempestOnlineMap : public OfflineMap
                       std::vector< double >& dataLowerBound,
                       std::vector< double >& dataUpperBound,
                       double& dMass );
-    double QLTLimiter( int caasIteration,
-                       std::vector< double >& dataCorrectedField,
-                       std::vector< double >& dataLowerBound,
-                       std::vector< double >& dataUpperBound,
-                       std::vector< double >& dMassDefect );
+    double SpreadRankLocalLimiter( int caasIteration,
+                                   std::vector< double >& dataCorrectedField,
+                                   std::vector< double >& dataLowerBound,
+                                   std::vector< double >& dataUpperBound,
+                                   std::vector< double >& dMassDefect );
 
     /**
      * Limit a projected FV field with one of the ReproLimiter methods, on the overlap-based path.
@@ -703,7 +730,7 @@ class TempestOnlineMap : public OfflineMap
      *
      * \param srcVals  source values in the order of the covering mesh
      * \param tgtVals  projected values in the order of the target mesh, limited in place
-     * \param type     LIMITER_TREE, LIMITER_ROWS or LIMITER_CAAS
+     * \param type     QLT_TREE, ROW_PROJECTION or CAAS_REPRODUCIBLE
      */
     moab::ErrorCode ApplyReproLimiter( const std::vector< double >& srcVals,
                                        std::vector< double >& tgtVals,
@@ -894,7 +921,7 @@ class TempestOnlineMap : public OfflineMap
     std::shared_ptr< ReproLimiter > m_overlapLimiter, m_dualMapLimiter;
     /// Order of the FV-FV kernel that built this map online, 0 for any other map.
     int m_fvKernelOrder = 0;
-    /// Projection onto overlap pieces, filled on the first use of LIMITER_ROWS. Compressed rows:
+    /// Projection onto overlap pieces, filled on the first use of ROW_PROJECTION. Compressed rows:
     /// piece i is overlap face m_pieceFace[i] and holds the mass sum of m_pieceVal[k] * source[m_pieceCol[k]]
     /// for k from m_piecePtr[i] to m_piecePtr[i + 1] - 1. Ghost pieces are left out.
     std::vector< int > m_pieceFace, m_piecePtr, m_pieceCol;
