@@ -299,6 +299,18 @@ if ( MOAB_HAVE_MPI AND MPI_FOUND )
       set_tests_properties( gll_assembly_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
     endforeach()
 
+    # ReproLimiter: limited values must carry the bits of the one-rank result for even, uneven,
+    # scattered and partly empty partitions, so each rank count compares against its own serial run.
+    add_executable( repro_limiter_test parallel/repro_limiter_test.cpp )
+    set_target_properties( repro_limiter_test PROPERTIES COMPILE_FLAGS "${TEST_COMP_FLAGS} ${MOAB_DEFINES} -DTEST" )
+    target_link_libraries( repro_limiter_test MOAB )
+    foreach( np 1 2 4 5 )
+      add_test( NAME repro_limiter_test_np${np}
+                COMMAND ${MPIEXEC} ${MPIEXEC_NUMPROC_FLAG} ${np} ${MPIEXEC_PREFLAGS}
+                        ${EXECUTABLE_OUTPUT_PATH}/repro_limiter_test ${MPIEXEC_POSTFLAGS} )
+      set_tests_properties( repro_limiter_test_np${np} PROPERTIES LABELS "mbtempest_se" PROCESSORS ${np} TIMEOUT 120 )
+    endforeach()
+
     # TempestRemapper::AppendCoverageEntities keeps the TempestRemap coverage mesh in step with
     # the coverage entity list (the row assembly of a continuous-GLL target extends both).
     add_executable( coverage_extend_test ${CMAKE_SOURCE_DIR}/test/TestUtil.hpp parallel/coverage_extend_test.cpp )

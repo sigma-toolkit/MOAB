@@ -78,7 +78,12 @@ if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --digest_prefix dige
     cat step1b.log >&2
     exit 1
 fi
-for f in digest_lo_1.txt digest_hi_1.txt digest_dual_1.txt ; do
+if ! mpirun -n 1 "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 5 --digest_prefix tree >step1b_tree.log 2>&1 ; then
+    echo "FAIL: serial tree limiter step exited non-zero. See $WORKDIR/step1b_tree.log" >&2
+    cat step1b_tree.log >&2
+    exit 1
+fi
+for f in digest_lo_1.txt digest_hi_1.txt digest_dual_1.txt tree_dual_1.txt ; do
     if [ ! -s "$f" ]; then
         echo "FAIL: expected serial digest '$f' missing or empty" >&2
         exit 1
@@ -97,18 +102,24 @@ for n in "${RANKS[@]}" ; do
         cat step2_n${n}.log >&2
         exit 1
     fi
-    echo "  n=$n digests:     digest_{lo,hi,dual}_${n}.txt"
+    if ! mpirun -n "$n" "$EXE" -l baseline_lo.nc -h baseline_hi.nc --limiter 5 \
+                                --digest_prefix tree >step2_tree_n${n}.log 2>&1 ; then
+        echo "FAIL: parallel tree limiter run at n=$n exited non-zero. See $WORKDIR/step2_tree_n${n}.log" >&2
+        cat step2_tree_n${n}.log >&2
+        exit 1
+    fi
+    echo "  n=$n digests:     digest_{lo,hi,dual}_${n}.txt tree_dual_${n}.txt"
 done
 
 # Step 3: strict byte-for-byte diff against serial baseline
 echo ""
 echo "--- Step 3: strict cmp vs serial (n=1) baseline ---"
 fail=0
-for kernel in lo hi dual ; do
+for kernel in digest_lo digest_hi digest_dual tree_dual ; do
     for n in "${RANKS[@]}" ; do
         if [ "$n" = "1" ]; then continue ; fi
-        a="digest_${kernel}_1.txt"
-        b="digest_${kernel}_${n}.txt"
+        a="${kernel}_1.txt"
+        b="${kernel}_${n}.txt"
         if cmp -s "$a" "$b" ; then
             echo "  PASS  $b == $a"
         else

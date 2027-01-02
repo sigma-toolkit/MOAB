@@ -122,8 +122,16 @@ moab::ErrorCode moab::TempestOnlineMap::LinearRemapNN_MOAB( bool use_GID_matchin
 
 ///////////////////////////////////////////////////////////////////////////////
 
-void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
+void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder, bool piecesOnly )
 {
+    if( piecesOnly )
+    {
+        m_pieceFace.clear();
+        m_pieceCol.clear();
+        m_pieceVal.clear();
+        m_piecePtr.assign( 1, 0 );
+    }
+
     // First order is a special case in the native kernel (LinearRemapFVtoFV_np1): the weight of
     // a piece is its area over the target area, added directly, with no fit array, no quadrature
     // and no constraint. Going through the general path instead gives the same weights to
@@ -144,6 +152,14 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
                 const int ixFirstFace  = m_meshOverlap->vecSourceFaceIx[j];
                 const int ixSecondFace = m_meshOverlap->vecTargetFaceIx[j];
                 if( ixSecondFace < 0 ) continue;  // ghost target: owned by another rank
+                if( piecesOnly )
+                {
+                    m_pieceFace.push_back( (int)j );
+                    m_pieceCol.push_back( ixFirstFace );
+                    m_pieceVal.push_back( m_meshOverlap->vecFaceArea[j] );
+                    m_piecePtr.push_back( (int)m_pieceCol.size() );
+                    continue;
+                }
                 smatMap( ixSecondFace, ixFirstFace ) +=
                     m_meshOverlap->vecFaceArea[j] / m_meshOutput->vecFaceArea[ixSecondFace];
             }
@@ -317,6 +333,24 @@ void moab::TempestOnlineMap::LinearRemapFVtoFV_Tempest_MOAB( int nOrder )
             {
                 dComposedArray( 0, j ) += dIntArray( 0, j );
             }
+        }
+
+        if( piecesOnly )
+        {
+            // the same numbers, kept per overlap piece instead of summed into target rows
+            for( unsigned j = 0; j < nOverlapFaces; j++ )
+            {
+                if( m_meshOverlap->vecTargetFaceIx[ixOverlap + j] < 0 ) continue;
+                m_pieceFace.push_back( ixOverlap + (int)j );
+                for( unsigned i = 0; i < vecAdjFaces.size(); i++ )
+                {
+                    m_pieceCol.push_back( vecAdjFaces[i].first );
+                    m_pieceVal.push_back( dComposedArray[i][j] );
+                }
+                m_piecePtr.push_back( (int)m_pieceCol.size() );
+            }
+            ixOverlap += nOverlapFaces;
+            continue;
         }
 
         // Put composed array into map

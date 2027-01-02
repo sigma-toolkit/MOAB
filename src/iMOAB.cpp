@@ -6654,6 +6654,15 @@ ErrCode iMOAB_ApplyScalarProjectionWeights(
             case 3:
                 caasType = moab::TempestOnlineMap::CAAS_LOCAL_ADJACENT;
                 break;
+            case 5:
+                caasType = moab::TempestOnlineMap::LIMITER_TREE;
+                break;
+            case 6:
+                caasType = moab::TempestOnlineMap::LIMITER_ROWS;
+                break;
+            case 7:
+                caasType = moab::TempestOnlineMap::LIMITER_CAAS;
+                break;
             default:
                 caasType = moab::TempestOnlineMap::CAAS_NONE;
         }

@@ -14,7 +14,9 @@
 #endif
 
 #include "moab/Remapping/TempestRemapper.hpp"
+#include "moab/Remapping/ReproLimiter.hpp"
 #include <map>
+#include <memory>
 
 // Tempest includes
 #pragma GCC diagnostic push
@@ -99,8 +101,18 @@ class TempestOnlineMap : public OfflineMap
         CAAS_GLOBAL         = 1,
         CAAS_LOCAL          = 2,
         CAAS_LOCAL_ADJACENT = 3,
-        CAAS_QLT            = 4
+        CAAS_QLT            = 4,
+        // Same bits on any rank count and partition, one pass, see ReproLimiter.hpp
+        LIMITER_TREE = 5,  ///< quasi-local tree-based limiter (QLT) over the target cells
+        LIMITER_ROWS = 6,  ///< row projection on overlap pieces; maps built online by the FV-FV kernel only
+        LIMITER_CAAS = 7   ///< clip-and-assured-sum with reproducible sums
     };
+
+    /// True for the limiters implemented by ReproLimiter.
+    static bool IsReproLimiter( CAASType type )
+    {
+        return type == LIMITER_TREE || type == LIMITER_ROWS || type == LIMITER_CAAS;
+    }
 
     ///	<summary>
     ///		Generate the offline map, given the source and target mesh and discretization details.
@@ -206,7 +218,8 @@ class TempestOnlineMap : public OfflineMap
     ///		Compute the remapping weights for a FV field defined on the source to a
     ///     FV field defined on the target mesh.
     ///	</summary>
-    void LinearRemapFVtoFV_Tempest_MOAB( int nOrder );
+    /// \param piecesOnly  leave the map alone and store the projection onto every overlap piece instead
+    void LinearRemapFVtoFV_Tempest_MOAB( int nOrder, bool piecesOnly = false );
 
     ///	<summary>
     ///		Bilinear FV->FV interpolation on the dual of the source mesh, computed from the
@@ -676,6 +689,16 @@ class TempestOnlineMap : public OfflineMap
                        std::vector< double >& dataUpperBound,
                        std::vector< double >& dMassDefect );
 
+    /// Collective. Limit a projected FV field with one of the ReproLimiter methods (overlap-based path).
+    moab::ErrorCode ApplyReproLimiter( const std::vector< double >& srcVals,
+                                       std::vector< double >& tgtVals,
+                                       CAASType type );
+    /// Collective. Set up a limiter over the given target entities.
+    moab::ErrorCode SetupReproLimiter( const std::vector< moab::EntityHandle >& cells,
+                                       const std::vector< int >& gids,
+                                       const std::vector< double >& areas,
+                                       std::shared_ptr< ReproLimiter >& limiter );
+
     ///	<summary>
     ///		Apply the weight matrix onto the source vector provided as input, and return the column
     /// vector (solution projection) after the map application
@@ -832,6 +855,17 @@ class TempestOnlineMap : public OfflineMap
     ///     with the local weight matrix, and MB_SUCCESS when there is genuinely nothing to do.
     /// </summary>
     moab::ErrorCode CheckEmptyApplyContext( size_t nCovSrcEnts, size_t nTgtEnts, const char* caller );
+
+    void ReportLimiter( const ReproLimiter& limiter, ReproLimiter::Report& report, CAASType type, bool firstUse );
+    int m_nLimiterWarnings = 0;
+    /* Reproducible limiters, set up on first use. The overlap path and the dual-map path take
+     * their cell areas from different places, so each has its own. */
+    std::shared_ptr< ReproLimiter > m_overlapLimiter, m_dualMapLimiter;
+    /// Order of the FV-FV kernel that built this map online, 0 for any other map.
+    int m_fvKernelOrder = 0;
+    /// Projection onto overlap pieces, compressed rows: piece -> (covering source face, weight * area).
+    std::vector< int > m_pieceFace, m_piecePtr, m_pieceCol;
+    std::vector< double > m_pieceVal;
 
     /// Limits the empty-partition notice to one line per rank per map instance.
     bool m_warnedEmptyApply = false;

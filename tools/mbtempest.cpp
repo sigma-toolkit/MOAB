@@ -413,7 +413,8 @@ class ToolContext
         opts.addOpt< int >(
             "limiter",
             "With --verify, apply a CAAS nonlinear filter to the projected field: 0 = none (default), "
-            "1 = global, 2 = local, 3 = local with adjacent cells, 4 = QLT",
+            "1 = global, 2 = local, 3 = local with adjacent cells, 4 = QLT; same bits on any rank count: "
+            "5 = tree QLT, 6 = row projection, 7 = local CAAS",
             &useCAAS );
 
         opts.addOpt< std::string >( "baseline", "With --verify on one rank: write the projected field to this file",
@@ -503,6 +504,15 @@ class ToolContext
                 break;
             case 4:
                 this->cassType = moab::TempestOnlineMap::CAAS_QLT;
+                break;
+            case 5:
+                this->cassType = moab::TempestOnlineMap::LIMITER_TREE;
+                break;
+            case 6:
+                this->cassType = moab::TempestOnlineMap::LIMITER_ROWS;
+                break;
+            case 7:
+                this->cassType = moab::TempestOnlineMap::LIMITER_CAAS;
                 break;
             default:
                 this->cassType = moab::TempestOnlineMap::CAAS_NONE;
@@ -686,7 +696,10 @@ class ToolContext
                   << "                           1 = Global CAAS limiting\n"
                   << "                           2 = Local CAAS limiting\n"
                   << "                           3 = Local CAAS limiting with adjacent cells\n"
-                  << "                           4 = Quasi-Local Tree-based (QLT) limiting\n\n"
+                  << "                           4 = Quasi-Local Tree-based (QLT) limiting\n"
+                  << "                           5 = QLT on a fixed tree, same bits on any rank count\n"
+                  << "                           6 = Row projection, same bits on any rank count\n"
+                  << "                           7 = Local CAAS, same bits on any rank count\n\n"
                   << "Intersection Options:\n"
                   << "  --area_method NAME    Spherical area formula (default: vos):\n"
                   << "                           vos = Van Oosterom-Strackee, lhuiller, girard,\n"
